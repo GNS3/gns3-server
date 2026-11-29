@@ -48,6 +48,7 @@ here as middleware:
 The stock ``create_agent`` tool loop (model node + ToolNode) is used as-is.
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -465,7 +466,14 @@ class CopilotRequestMiddleware(AgentMiddleware):
         return handler(request)
 
     async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Any]) -> Any:
-        self._prepare_request(request)
+        # The preparation does blocking work: the topology fetch is a
+        # synchronous loopback HTTP call to this very server, so running it
+        # on the event loop would deadlock the request it waits for (30s
+        # read timeout, seen in the field). Run it in a worker thread like
+        # the old sync graph node was. asyncio.to_thread copies the
+        # contextvars, so the request-scoped LLM config and JWT stay
+        # reachable from the thread.
+        await asyncio.to_thread(self._prepare_request, request)
         return await handler(request)
 
 

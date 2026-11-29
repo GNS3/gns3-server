@@ -213,3 +213,31 @@ class TestCopilotRequestMiddleware:
 
         assert request.tools == []
         assert request.messages[-1].content == mw.BUDGET_WRAPUP_INSTRUCTION
+
+    @pytest.mark.asyncio
+    async def test_async_preparation_runs_off_the_event_loop(self, monkeypatch):
+        """The preparation fetches the topology with a synchronous loopback
+        HTTP call to this very server: on the event loop it would deadlock
+        the request it waits for (30s read timeout, seen in the field)."""
+        import threading
+
+        captured: dict = {}
+        monkeypatch.setattr(mw, "get_current_llm_config", _llm_config)
+        monkeypatch.setattr(mw, "load_system_prompt", lambda config: "system")
+        monkeypatch.setattr(mw, "create_base_model", lambda config: "fake-model")
+        monkeypatch.setattr(mw, "bindable_tools", lambda mode_tools, visible: [])
+        monkeypatch.setattr(
+            type(mw.CopilotRequestMiddleware()),
+            "_prepare_request",
+            lambda self, request: captured.update(thread=threading.get_ident()),
+        )
+
+        request = mw.ModelRequest(model="placeholder", messages=[HumanMessage(content="hi")], state={})
+
+        async def handler(r):
+            return "HANDLER_RESULT"
+
+        result = await mw.CopilotRequestMiddleware().awrap_model_call(request, handler)
+
+        assert result == "HANDLER_RESULT"
+        assert captured["thread"] != threading.get_ident()  # not the event loop thread
