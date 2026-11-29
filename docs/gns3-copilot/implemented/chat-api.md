@@ -447,7 +447,6 @@ See [Skills Repository](skills-repository.md) for details on the reload process 
 | message | string | Yes | User message content |
 | session_id | string | No | Session ID (creates new session if not provided) |
 | stream | boolean | No | Enable streaming response (default true) |
-| temperature | float | No | LLM temperature (reserved, currently unused) |
 | mode | string | No | Interaction mode (fixed as "text", reserved for future expansion) |
 
 **Request Example**:
@@ -667,7 +666,6 @@ Stream ends → yields aborted tool_end events → done
 - message: str - User message content
 - session_id: Optional[str] - Session ID (optional)
 - stream: bool - Enable streaming response (default true)
-- temperature: Optional[float] - LLM temperature parameter (Note: currently unused, reserved for future runtime override implementation. Current temperature is read from user's database LLM configuration)
 - mode: Literal["text"] - Interaction mode
 
 ### ChatSession
@@ -1100,24 +1098,16 @@ const displayTime = timestamp ? new Date(timestamp).toLocaleString() : 'Unknown'
 
 #### Runtime LLM Parameter Override
 
-Current LLM configuration (including temperature, max_tokens, etc.) is read from user's database configuration. Future support for overriding these parameters at request time:
+The LLM configuration is read from the user's database configuration. Sampling parameters (temperature and similar) are never sent to providers: the Anthropic API rejects them on every model and the OpenAI reasoning models reject temperature, so a runtime sampling override is not planned. A runtime override for non-sampling knobs (e.g. max_tokens, if it ever ships) would follow the same request-scoped pattern:
 
-**Implementation Plan**:
+**Implementation Sketch**:
 ```python
 # In chat.py's stream_chat function
-if request.temperature is not None:
-    llm_config["temperature"] = str(request.temperature)
 if request.max_tokens is not None:
     llm_config["max_tokens"] = str(request.max_tokens)
 ```
 
-**Current Status**:
-- `temperature` parameter already added to ChatRequest schema, but override logic not implemented
-- Parameter reserved in API for backward compatibility
-- TODO comments added in code to mark implementation location
-
 **Notes**:
-- Need to validate parameter ranges (e.g., temperature: 0.0-2.0)
 - Need to consider whether to record override values to statistics
 - Need to provide corresponding settings in frontend UI
 

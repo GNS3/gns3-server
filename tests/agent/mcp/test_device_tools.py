@@ -224,6 +224,20 @@ class TestDeviceToolErrorContract:
         assert result[0]["status"] == "failed"
         assert "Template rendering failed" in result[0]["error"]
 
+    def test_template_accepts_plain_device_name_strings(self):
+        """Models sometimes pass ["R1", "R2"] instead of objects; the names
+        become name-only entries instead of an AttributeError."""
+        from gns3server.agent.gns3_copilot.utils.device_configs import render_device_template
+
+        result = render_device_template(
+            "show ip route {{ protocol }}",
+            [{"device_name": "R1", "vars": {"protocol": "ospf"}}, "R2"],
+            commands_field="commands",
+        )
+        by_name = {entry["device_name"]: entry for entry in result}
+        assert by_name["R1"]["commands"] == ["show ip route ospf"]
+        assert by_name["R2"]["commands"] == []
+
     def test_template_flows_through_the_config_runner(self):
         """The optional Jinja2 template reaches the execution layer rendered."""
         from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
