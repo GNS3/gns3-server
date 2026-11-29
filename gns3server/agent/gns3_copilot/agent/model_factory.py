@@ -57,7 +57,14 @@ _STREAM_USAGE_PROVIDERS = frozenset({"openai", "deepseek", "anthropic"})
 # SDK retried on a fresh connection and got 200 OK in under a second).
 # 120s is long enough for a slow first token and short enough to fail fast.
 DEFAULT_REQUEST_TIMEOUT_S = 120.0
-DEFAULT_MAX_RETRIES = 1
+
+# 4 retries (5 attempts total) absorbs the transient transport cuts seen on
+# flaky network paths (TLS EOF, stalled reads, 429/5xx). The SDK retries
+# connection errors, timeouts and 5xx/429 with exponential backoff, never
+# 4xx client errors. Deliberately not higher: every timeout retry can burn
+# another 120s, so 10 attempts would mean a single model call could sit
+# ~20 minutes before surfacing an error.
+DEFAULT_MAX_RETRIES = 4
 
 
 def _request_controls(llm_config: Optional[dict[str, Any]]) -> dict[str, Any]:
