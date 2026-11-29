@@ -10,7 +10,7 @@ See LICENSE file for licensing information.
 
 ## Overview
 
-This API provides LLM model configuration management for users and user groups with inheritance support.
+This API provides LLM model configuration management for users and user groups with inheritance support, plus two helper endpoints that let the web UI render a dynamic provider form and fetch each provider's live model catalog.
 
 ### Key Features
 
@@ -20,6 +20,9 @@ This API provides LLM model configuration management for users and user groups w
 - **Default configuration**: Both users and groups can set a default configuration
 - **API Key Encryption**: API keys are automatically encrypted in the database
 - **Optimistic Locking**: Prevents concurrent modification conflicts using version tracking
+- **Provider schema endpoint**: Declares, per provider, which form fields to render and which capabilities the provider has
+- **Live model catalog**: Fetches model names directly from the provider's models API — model names are never hardcoded server-side
+- **No sampling parameters**: Requests never carry temperature/top_p; the Anthropic API rejects them on every model and the OpenAI reasoning models reject temperature, so every provider runs at its default temperature
 
 ### Inheritance Logic
 
@@ -48,7 +51,7 @@ User's own config > User's group config
 | `config_id` | UUID | Primary key |
 | `name` | VARCHAR(100) | Configuration name (table-level for indexing) |
 | `model_type` | VARCHAR(50) | Model type (table-level for filtering) |
-| `config` | JSON (JSONB on PostgreSQL) | Configuration data (provider, base_url, model, temperature, api_key, etc.) |
+| `config` | JSON (JSONB on PostgreSQL) | Configuration data (provider, base_url, model, api_key, etc.) |
 | `user_id` | UUID (nullable) | Foreign key to users table |
 | `group_id` | UUID (nullable) | Foreign key to user_groups table |
 | `is_default` | BOOLEAN | Default configuration flag |
@@ -79,96 +82,94 @@ The `model_type` field accepts the following values:
 
 ## Supported Providers
 
-GNS3-Copilot uses LangChain's `init_chat_model` function, which supports the following LLM providers:
+Providers are declared in a registry (`gns3server/agent/gns3_copilot/provider_schema.py`) as metadata: fields, capabilities, base_url semantics and defaults. A provider is offered to clients only when it is **declared AND its LangChain integration package is installed**. Adding a provider means declaring metadata + adding the integration package to `ai-requirements.txt` — no hardcoded model names anywhere; model names always come live from the provider's models API.
 
-### Provider List
+### Declared Providers
 
-| Provider | Provider Value | Default base_url | base_url Required? | Notes |
+| Provider Value | Integration Package | base_url Default | base_url Format | Notes |
 |----------|---------------|------------------|-------------------|-------|
-| OpenAI | `openai` | `https://api.openai.com/v1` | ✅ Yes (planned optional) | Most popular, supports GPT-4, GPT-3.5 |
-| Anthropic | `anthropic` | `https://api.anthropic.com` | ✅ Yes (planned optional) | Claude 3.5 Sonnet, Claude 3 Opus |
-| Google | `google` | `https://generativelanguage.googleapis.com` | ✅ Yes (planned optional) | Gemini Pro, Gemini Flash |
-| AWS Bedrock | `aws` | Varies by region | ✅ Yes | Requires AWS configuration |
-| Ollama | `ollama` | `http://localhost:11434` | ✅ Yes | Local models, typically running on localhost |
-| DeepSeek | `deepseek` | `https://api.deepseek.com` | ✅ Yes (planned optional) | DeepSeek Chat, DeepSeek Coder |
-| xAI | `xai` | `https://api.x.ai` | ✅ Yes (planned optional) | Grok models |
+| `deepseek` | `langchain-deepseek` | `https://api.deepseek.com/v1` | URL with `/v1` | |
+| `anthropic` | `langchain-anthropic` | `https://api.anthropic.com` | **Bare origin only** — the SDK appends the API path (e.g. `/v1/messages`) | The API rejects sampling parameters on every model |
+| `openai` | `langchain-openai` | `https://api.openai.com/v1` | URL with `/v1` | Reasoning models reject `temperature` |
+| `google_genai` | `langchain-google-genai` | `https://generativelanguage.googleapis.com` | Bare origin | The SDK sets no HTTP read timeout by itself; the server always sends `timeout`/`max_retries` |
 
-> **Note:** The `base_url` field is currently **required** in the API schema for all providers. Entries marked "planned optional" indicate providers where `base_url` may become optional in a future release (see [Future Enhancements](#optional-base_url-field)). For now, use the default endpoint URL listed in the table.
+Legacy configurations with an unknown provider (e.g. `ollama`) keep working at runtime if the integration package is present, but they cannot be re-saved to another unknown provider, and they get no entry in the provider schema endpoint.
 
-### When to Specify `base_url`
+### Provider Capabilities
 
-You only need to specify the `base_url` parameter in these scenarios:
+Each declared provider carries capability flags that drive which form blocks the web UI renders:
 
-1. **Using Ollama**: Always required (e.g., `http://localhost:11434`)
-2. **Using AWS Bedrock**: Required, depends on your AWS region configuration
-3. **Using a proxy or custom endpoint**: If you're accessing the provider through a proxy
-4. **Using OpenAI-compatible services**: Such as Azure OpenAI, local deployments, or third-party APIs
-5. **Self-hosted or custom deployments**: When running your own model server
+| Capability | Meaning |
+|------------|---------|
+| `request_controls` | The provider's chat model accepts `timeout`/`max_retries`; when false the `request_timeout` field is hidden |
+| `reasoning_toggle` | The provider has a reasoning/thinking mode toggle (reserved) |
+
+All four declared providers currently have `request_controls: true`. There is no `sampling` capability and no temperature field for any provider — see the overview.
+
+### When to Customize `base_url`
+
+The `base_url` field is required in the API schema. The provider schema endpoint supplies each provider's default so the web UI can pre-fill it; you only need to change it when:
+
+1. **Using Ollama or a local endpoint**: e.g., `http://localhost:11434`
+2. **Using a proxy or custom endpoint**: If you're accessing the provider through a proxy
+3. **Using OpenAI-compatible services**: Such as Azure OpenAI, local deployments, or third-party APIs
+4. **Self-hosted or custom deployments**: When running your own model server
 
 ### Example Configurations by Provider
 
-#### OpenAI (No base_url needed)
+#### DeepSeek
 ```json
 {
-  "name": "GPT-4o",
+  "name": "DeepSeek Flash",
   "model_type": "text",
-  "provider": "openai",
-  "model": "gpt-4o",
-  "temperature": 0.7,
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "base_url": "https://api.deepseek.com/v1",
   "context_limit": 128,
   "api_key": "sk-..."
 }
 ```
 
-#### Anthropic (No base_url needed)
+#### Anthropic
 ```json
 {
-  "name": "Claude-3.5 Sonnet",
+  "name": "Claude Opus",
   "model_type": "text",
   "provider": "anthropic",
-  "model": "claude-3-5-sonnet-20241022",
-  "temperature": 0.7,
-  "context_limit": 200,
+  "model": "claude-opus-5-5",
+  "base_url": "https://api.anthropic.com",
+  "context_limit": 1000,
   "api_key": "sk-ant-..."
 }
 ```
 
-#### Ollama (base_url required)
+#### OpenAI
 ```json
 {
-  "name": "Llama-3-Local",
+  "name": "GPT-6",
   "model_type": "text",
-  "provider": "ollama",
-  "base_url": "http://localhost:11434",
-  "model": "llama3",
-  "temperature": 0.7,
-  "context_limit": 8
+  "provider": "openai",
+  "model": "gpt-6.2-sol",
+  "base_url": "https://api.openai.com/v1",
+  "context_limit": 1000,
+  "api_key": "sk-..."
 }
 ```
 
-#### Azure OpenAI (custom base_url)
+#### Google Gemini
 ```json
 {
-  "name": "Azure-GPT-4",
+  "name": "Gemini 4",
   "model_type": "text",
-  "provider": "openai",
-  "base_url": "https://your-resource.openai.azure.com/openai/deployments/your-deployment",
-  "model": "gpt-4",
-  "temperature": 0.7,
-  "context_limit": 128,
+  "provider": "google_genai",
+  "model": "gemini-4-hydrogen",
+  "base_url": "https://generativelanguage.googleapis.com",
+  "context_limit": 1000,
   "api_key": "..."
 }
 ```
 
-### Adding New Providers
-
-To add support for additional LangChain providers:
-
-1. Install the corresponding LangChain provider package (e.g., `langchain-<provider>`)
-2. Add the package to `ai-requirements.txt`
-3. Use the provider's identifier value in the `provider` field
-
-For a complete list of LangChain-supported providers, see: https://python.langchain.com/docs/integrations/providers/
+> **Note:** Model names in these examples are illustrative. Catalogs change frequently; fetch the current names from the provider models endpoint instead of copying them from documentation.
 
 ---
 
@@ -178,13 +179,15 @@ For a complete list of LangChain-supported providers, see: https://python.langch
 
 | Method | Path | Description | Privilege |
 |--------|------|-------------|-----------|
-| GET | `/v3/access/users/{user_id}/llm-model-configs` | Get user's effective configs (own + inherited) | User.Audit |
-| GET | `/v3/access/users/{user_id}/llm-model-configs/own` | Get user's own configs only (returns `List[LLMModelConfigResponse]`, a plain array) | User.Audit |
-| GET | `/v3/access/users/{user_id}/llm-model-configs/default` | Get user's default configuration | User.Audit |
-| POST | `/v3/access/users/{user_id}/llm-model-configs` | Create a new configuration | User.Modify |
-| PUT | `/v3/access/users/{user_id}/llm-model-configs/{config_id}` | Update a configuration | User.Modify |
-| DELETE | `/v3/access/users/{user_id}/llm-model-configs/{config_id}` | Delete a configuration | User.Modify |
-| PUT | `/v3/access/users/{user_id}/llm-model-configs/default/{config_id}` | Set default configuration | User.Modify |
+| GET | `/v3/access/llm-model-configs/provider-schema` | Declared provider form schemas (fields + capabilities) | LLMConfig.Audit |
+| POST | `/v3/access/llm-model-configs/provider-models` | Fetch one provider's live model catalog | LLMConfig.Audit |
+| GET | `/v3/access/users/{user_id}/llm-model-configs` | Get user's effective configs (own + inherited) | LLMConfig.Audit |
+| GET | `/v3/access/users/{user_id}/llm-model-configs/own` | Get user's own configs only (returns `List[LLMModelConfigResponse]`, a plain array) | LLMConfig.Audit |
+| GET | `/v3/access/users/{user_id}/llm-model-configs/default` | Get user's default configuration | LLMConfig.Audit |
+| POST | `/v3/access/users/{user_id}/llm-model-configs` | Create a new configuration | LLMConfig.Modify |
+| PUT | `/v3/access/users/{user_id}/llm-model-configs/{config_id}` | Update a configuration | LLMConfig.Modify |
+| DELETE | `/v3/access/users/{user_id}/llm-model-configs/{config_id}` | Delete a configuration | LLMConfig.Modify |
+| PUT | `/v3/access/users/{user_id}/llm-model-configs/default/{config_id}` | Set default configuration | LLMConfig.Modify |
 
 ### Group Configuration Endpoints
 
@@ -201,6 +204,110 @@ For a complete list of LangChain-supported providers, see: https://python.langch
 
 ---
 
+## Provider Schema Endpoint
+
+`GET /v3/access/llm-model-configs/provider-schema` returns the renderable form schema for every declared+installed provider, optionally filtered with `?provider=<value>`.
+
+**Response:**
+
+```json
+{
+  "providers": [
+    {
+      "provider": "deepseek",
+      "display_name": "DeepSeek",
+      "integration_module": "langchain_deepseek",
+      "capabilities": {"request_controls": true, "reasoning_toggle": true},
+      "fields": [
+        {
+          "name": "model",
+          "type": "string",
+          "required": true,
+          "label": "Model",
+          "help": "Model name as spelled by the provider, e.g. deepseek-flash, claude-opus-5-5",
+          "placeholder": "deepseek-flash"
+        },
+        {
+          "name": "base_url",
+          "type": "string",
+          "required": true,
+          "label": "Base URL",
+          "placeholder": "https://api.deepseek.com/v1",
+          "default": "https://api.deepseek.com/v1"
+        },
+        {
+          "name": "context_limit",
+          "type": "int",
+          "required": true,
+          "label": "Context limit (K tokens)",
+          "help": "Model context window in K tokens (1000 = 1,000,000 tokens). Check the provider docs for the current value.",
+          "default": 1000
+        }
+      ]
+    }
+  ],
+  "total": 4
+}
+```
+
+**Field descriptor keys:** `name`, `type` (`string`/`int`/`float`/`bool`/`secret`/`select`), `required`, `label`, `help`, `placeholder`, `default`, `options` (for select), `advanced` (fold into the advanced section of the form).
+
+**`default` vs `placeholder`:** `default` is a real pre-fill value the web UI should put into the form (e.g. the provider's base URL, `context_limit: 1000`); `placeholder` is greyed hint text only, never data. Every declared provider currently ships a base_url default, and `context_limit` defaults to 1000 (= 1,000,000 tokens, the current flagship standard).
+
+---
+
+## Provider Models Endpoint
+
+`POST /v3/access/llm-model-configs/provider-models` fetches one provider's live model catalog, so the web UI can offer a model dropdown instead of free-text input. Model names are never hardcoded server-side; this endpoint is the single source of truth.
+
+**Request:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `provider` | string | Required. One of the declared provider values |
+| `base_url` | string (optional) | Overrides the provider's default origin (e.g. a proxy) |
+| `api_key` | string (optional) | Provider API key. **Request-scoped**: forwarded to the provider for this one call, never stored or logged |
+| `config_id` | UUID (optional) | Edit flow: use the API key stored in this saved configuration when `api_key` is omitted |
+
+```bash
+curl -X POST http://localhost:3080/v3/access/llm-model-configs/provider-models \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"provider": "deepseek", "api_key": "sk-..."}'
+```
+
+**Response:**
+
+```json
+{
+  "provider": "deepseek",
+  "models": [
+    {"id": "deepseek-flash", "display_name": "DeepSeek Flash", "max_input_tokens": 131072},
+    {"id": "deepseek-v4-pro", "display_name": "DeepSeek V4 Pro", "max_input_tokens": 131072}
+  ],
+  "total": 2
+}
+```
+
+`max_input_tokens` is present only when the provider reports it (Anthropic and Google do; OpenAI-style catalogs list bare ids). For Google the value can be fed straight into `context_limit` after converting to K (`1000000 → 1000`).
+
+**Edit flow (stored key fallback):** when editing an existing configuration the client no longer needs to re-paste the API key — pass `config_id` and omit `api_key`. The server decrypts the stored key of that configuration and uses it. The fallback is **strictly owner-only**: a configuration that belongs to another user is rejected with 400, and there is no superadmin bypass — decrypting and replaying a stored key is an owner-only operation by design. The stored key is also only used when the saved configuration's provider matches the requested `provider`.
+
+**Error mapping:**
+
+| Situation | Result |
+|-----------|--------|
+| Provider answers 401/403 | 400 with "the provider rejected the API key" |
+| Provider answers other non-200 (e.g. 404 for a retired base URL) | 400 carrying the provider's HTTP status; Google's message for retired models names the replacement model |
+| Provider unreachable / slower than 10s | 400 "Could not reach ..." |
+| No key available (no `api_key`, no usable `config_id`) | 400 "An API key is required to fetch the provider's model list" |
+| Unknown `config_id` | 404 |
+| Unknown `provider` | 400 |
+
+Surface these messages to the user verbatim — for a retired model name Google's response includes the replacement model, which is exactly what the user needs to fix the configuration.
+
+---
+
 ## Request/Response Schemas
 
 ### LLMModelConfigCreate
@@ -211,10 +318,9 @@ For a complete list of LangChain-supported providers, see: https://python.langch
 |-------|------|-------------|
 | `name` | string | Configuration name (1-100 chars) |
 | `model_type` | string | Model type (text, vision, stt, tts, multimodal, embedding, reranking, other) |
-| `provider` | string | LLM provider (e.g., "openai", "anthropic", "ollama"). See [Supported Providers](#supported-providers) below |
-| `base_url` | string | API base URL (required). For mainstream providers, use their official endpoint. See [Supported Providers](#supported-providers) for default URLs |
-| `model` | string | Model name |
-| `temperature` | float | Temperature (0.0-2.0, default: 0.7) |
+| `provider` | string | LLM provider (deepseek, anthropic, openai, google_genai). See [Supported Providers](#supported-providers) |
+| `base_url` | string | API base URL. The provider schema endpoint supplies the default value to pre-fill |
+| `model` | string | Model name — fetch live candidates from the [provider models endpoint](#provider-models-endpoint) |
 | `context_limit` | integer | **Model context window limit in K tokens** (e.g., 128 = 128K = 128,000 tokens) |
 
 **Optional Fields:**
@@ -226,16 +332,14 @@ For a complete list of LangChain-supported providers, see: https://python.langch
 | `context_strategy` | string | Context trimming strategy: "conservative" (60%), "balanced" (75%), "aggressive" (85%). Default: "balanced" |
 | `copilot_mode` | string | GNS3-Copilot mode: "teaching_assistant" (diagnostics only, default) or "lab_automation_assistant" (full configuration access) |
 | `max_steps` | integer | Step budget of one copilot turn, as the LangGraph recursion limit (1 LLM call + 1 tool run = 2 steps). Defaults: 25 teaching_assistant, 50 lab_automation_assistant, 100 troubleshooting_injection |
-| `request_timeout` | number | LLM request timeout in seconds (openai/deepseek/anthropic/xai). Default 120. A silent connection fails fast instead of waiting for the SDK default of 600s |
+| `request_timeout` | number | LLM request timeout in seconds (all four declared providers). Default 120. A silent connection fails fast instead of waiting for the SDK default of 600s |
 | `is_default` | boolean | Set as default (default: false) |
 
 **Important Notes:**
 
+- **No temperature field.** Sampling parameters were removed: Anthropic rejects them on every model and OpenAI reasoning models reject temperature. Requests run at each provider's default temperature. A `temperature` key still present in legacy stored configurations is ignored.
 - **`context_limit` is required**: You must specify the model's context window limit. Refer to the model provider's official documentation for the current value.
-- **Unit is K tokens**: The value is in thousands of tokens (1 K = 1,000 tokens). For example:
-  - GPT-4o: 128,000 tokens → configure as `"context_limit": 128`
-  - Claude 3.5 Sonnet: 200,000 tokens → configure as `"context_limit": 200`
-  - Gemini 1.5 Pro: 2,800,000 tokens → configure as `"context_limit": 2800`
+- **Unit is K tokens**: The value is in thousands of tokens (1 K = 1,000 tokens).
 
 **Extra Fields:** Any custom fields are supported for future extensibility.
 
@@ -248,7 +352,6 @@ For a complete list of LangChain-supported providers, see: https://python.langch
 | `provider` | string (optional) | LLM provider |
 | `base_url` | string (optional) | API base URL |
 | `model` | string (optional) | Model name |
-| `temperature` | float (optional) | Temperature |
 | `api_key` | string (optional) | API key |
 | `max_tokens` | integer or string (optional) | **⚠️ Reserved for future use, not currently implemented**. Accepts integers, null, or the string "null" (which will be converted to null) |
 | `context_limit` | integer (optional) | Model context window limit in K tokens |
@@ -274,7 +377,7 @@ For a complete list of LangChain-supported providers, see: https://python.langch
 | `config_id` | UUID | Configuration ID |
 | `name` | string | Configuration name |
 | `model_type` | string | Model type |
-| `config` | LLMModelConfigData | Configuration data (provider, base_url, model, temperature, etc.) |
+| `config` | LLMModelConfigData | Configuration data (provider, base_url, model, api_key-hidden, etc.) |
 | `user_id` | UUID (nullable) | Owner user ID |
 | `group_id` | UUID (nullable) | Owner group ID |
 | `is_default` | boolean | Default flag |
@@ -316,7 +419,7 @@ For a complete list of LangChain-supported providers, see: https://python.langch
 | `config_id` | UUID | Configuration ID |
 | `name` | string | Configuration name |
 | `model_type` | string | Model type |
-| `config` | LLMModelConfigData | Configuration data (provider, base_url, model, temperature, etc.) |
+| `config` | LLMModelConfigData | Configuration data (provider, base_url, model, etc.) |
 | `user_id` | UUID (nullable) | Owner user ID |
 | `group_id` | UUID (nullable) | Owner group ID |
 | `is_default` | boolean | Default flag |
@@ -337,12 +440,11 @@ curl -X POST http://localhost:3080/v3/access/users/{user_id}/llm-model-configs \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "GPT-4o",
+    "name": "DeepSeek Flash",
     "model_type": "text",
-    "provider": "openai",
-    "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o",
-    "temperature": 0.7,
+    "provider": "deepseek",
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-flash",
     "context_limit": 128,
     "context_strategy": "balanced",
     "api_key": "sk-xxx",
@@ -354,30 +456,29 @@ curl -X POST http://localhost:3080/v3/access/users/{user_id}/llm-model-configs \
 **Important:**
 - `context_limit` is **required** and specified in K tokens (e.g., 128 = 128K = 128,000 tokens)
 - Refer to the model provider's official documentation for the current context window size
-- **`base_url` is required** - you must provide a value. For mainstream providers (OpenAI, Anthropic, Google, DeepSeek, xAI), use their official endpoints listed in [Supported Providers](#supported-providers)
+- **`base_url` is required** - use the provider's default from the schema endpoint, or your own proxy endpoint
 
 **Response:**
 ```json
 {
   "config_id": "uuid-1",
-  "name": "GPT-4o",
+  "name": "DeepSeek Flash",
   "model_type": "text",
   "config": {
-    "provider": "openai",
-    "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o",
-    "temperature": 0.7,
+    "provider": "deepseek",
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-flash",
     "context_limit": 128,
     "context_strategy": "balanced",
     "api_key": null,
-    "copilot_mode": null
+    "copilot_mode": "teaching_assistant"
   },
   "user_id": "uuid-user",
   "group_id": null,
   "is_default": true,
   "version": 0,
-  "created_at": "2026-03-03T12:00:00Z",
-  "updated_at": "2026-03-03T12:00:00Z"
+  "created_at": "2026-11-29T12:00:00Z",
+  "updated_at": "2026-11-29T12:00:00Z"
 }
 ```
 
@@ -390,13 +491,12 @@ curl -X POST http://localhost:3080/v3/access/groups/{group_id}/llm-model-configs
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "Claude-3.5 Sonnet",
+    "name": "Claude Opus",
     "model_type": "text",
     "provider": "anthropic",
     "base_url": "https://api.anthropic.com",
-    "model": "claude-3-5-sonnet-20241022",
-    "temperature": 0.7,
-    "context_limit": 200,
+    "model": "claude-opus-5-5",
+    "context_limit": 1000,
     "context_strategy": "balanced",
     "api_key": "sk-ant-xxx",
     "copilot_mode": "lab_automation_assistant",
@@ -417,13 +517,12 @@ curl -X GET http://localhost:3080/v3/access/users/{user_id}/llm-model-configs \
   "configs": [
     {
       "config_id": "uuid-1",
-      "name": "GPT-4o",
+      "name": "DeepSeek Flash",
       "model_type": "text",
       "config": {
-        "provider": "openai",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o",
-        "temperature": 0.7,
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-flash",
         "context_limit": 128,
         "context_strategy": "balanced",
         "api_key": null,
@@ -433,21 +532,20 @@ curl -X GET http://localhost:3080/v3/access/users/{user_id}/llm-model-configs \
       "group_id": null,
       "is_default": true,
       "version": 0,
-      "created_at": "2026-03-03T14:32:48.158880Z",
-      "updated_at": "2026-03-03T14:32:48.158880Z",
+      "created_at": "2026-11-29T14:32:48.158880Z",
+      "updated_at": "2026-11-29T14:32:48.158880Z",
       "source": "user",
       "group_name": null
     },
     {
       "config_id": "uuid-2",
-      "name": "Claude-3.5 Sonnet",
+      "name": "Claude Opus",
       "model_type": "text",
       "config": {
         "provider": "anthropic",
         "base_url": "https://api.anthropic.com",
-        "model": "claude-3-5-sonnet-20241022",
-        "temperature": 0.7,
-        "context_limit": 200,
+        "model": "claude-opus-5-5",
+        "context_limit": 1000,
         "context_strategy": "balanced",
         "api_key": null,
         "copilot_mode": null
@@ -456,31 +554,22 @@ curl -X GET http://localhost:3080/v3/access/users/{user_id}/llm-model-configs \
       "group_id": "uuid-group",
       "is_default": true,
       "version": 0,
-      "created_at": "2026-03-03T14:32:48.158880Z",
-      "updated_at": "2026-03-03T14:32:48.158880Z",
+      "created_at": "2026-11-29T14:32:48.158880Z",
+      "updated_at": "2026-11-29T14:32:48.158880Z",
       "source": "group",
       "group_name": "Developers"
     }
   ],
   "default_config": {
     "config_id": "uuid-1",
-    "name": "GPT-4o",
+    "name": "DeepSeek Flash",
     "model_type": "text",
-    "config": {
-      "provider": "openai",
-      "base_url": "https://api.openai.com/v1",
-      "model": "gpt-4o",
-      "temperature": 0.7,
-      "context_limit": 128,
-      "context_strategy": "balanced",
-      "api_key": null,
-      "copilot_mode": "lab_automation_assistant"
-    },
+    "config": { "..." : "..." },
     "user_id": "uuid-user",
     "group_id": null,
     "is_default": true,
     "version": 0,
-    ...
+    "...": "..."
   },
   "total": 2
 }
@@ -500,72 +589,7 @@ curl -X GET http://localhost:3080/v3/access/groups/{group_id}/llm-model-configs 
   -H "Authorization: Bearer <token>"
 ```
 
-**Response:**
-```json
-{
-  "configs": [
-    {
-      "config_id": "uuid-1",
-      "name": "Claude-3",
-      "model_type": "text",
-      "config": {
-        "provider": "anthropic",
-        "base_url": "https://api.anthropic.com",
-        "model": "claude-3-opus-20240229",
-        "temperature": 0.7,
-        "context_limit": 200,
-        "context_strategy": "balanced",
-        "api_key": null,
-        "copilot_mode": null
-      },
-      "user_id": null,
-      "group_id": "uuid-group",
-      "is_default": true,
-      "version": 0,
-      "created_at": "2026-03-03T12:00:00Z",
-      "updated_at": "2026-03-03T12:00:00Z"
-    },
-    {
-      "config_id": "uuid-2",
-      "name": "GPT-4",
-      "model_type": "text",
-      "config": {
-        "provider": "openai",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4",
-        "temperature": 0.7,
-        "context_limit": 128,
-        "context_strategy": "balanced",
-        "api_key": null,
-        "copilot_mode": null
-      },
-      "user_id": null,
-      "group_id": "uuid-group",
-      "is_default": false,
-      "version": 0,
-      "created_at": "2026-03-03T12:00:00Z",
-      "updated_at": "2026-03-03T12:00:00Z"
-    }
-  ],
-  "default_config": {
-    "config_id": "uuid-1",
-    "name": "Claude-3",
-    "model_type": "text",
-    "config": {
-      "provider": "anthropic",
-      ...
-    },
-    "user_id": null,
-    "group_id": "uuid-group",
-    "is_default": true,
-    "version": 0,
-    ...
-  },
-  "total": 2
-}
-```
-
-**Note:** The response structure is the same as user endpoints, with `configs`, `default_config`, and `total` fields. All `api_key` values are `null` for security.
+The response structure is the same as user endpoints, with `configs`, `default_config`, and `total` fields. All `api_key` values are `null` for security.
 
 ### 5. Update a configuration (without optimistic locking)
 
@@ -574,8 +598,7 @@ curl -X PUT http://localhost:3080/v3/access/users/{user_id}/llm-model-configs/{c
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d '{
-    "temperature": 0.9,
-    "max_tokens": 4000,
+    "model": "deepseek-v4-pro",
     "context_strategy": "aggressive"
   }'
 ```
@@ -596,8 +619,7 @@ curl -X PUT http://localhost:3080/v3/access/users/{user_id}/llm-model-configs/{c
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d '{
-    "temperature": 0.9,
-    "max_tokens": 4000,
+    "model": "deepseek-v4-pro",
     "expected_version": 5
   }'
 
@@ -636,33 +658,6 @@ curl -X GET http://localhost:3080/v3/access/users/{user_id}/llm-model-configs/de
 ```
 
 **Note:** This endpoint only returns configurations explicitly marked with `is_default: true`. If no configuration is marked as default, it returns 404.
-
-**Response:**
-```json
-{
-  "config_id": "uuid-1",
-  "name": "GPT-4o",
-  "model_type": "text",
-  "config": {
-    "provider": "openai",
-    "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o",
-    "temperature": 0.7,
-    "context_limit": 128,
-    "context_strategy": "balanced",
-    "api_key": null,
-    "copilot_mode": null
-  },
-  "user_id": "uuid-user",
-  "group_id": null,
-  "is_default": true,
-  "version": 0,
-  "created_at": "2026-03-03T18:15:00Z",
-  "updated_at": "2026-03-03T18:15:00Z"
-}
-```
-
-**Note:** The `api_key` field is always `null` in responses for security.
 
 **If no default configuration is set:**
 
@@ -739,9 +734,6 @@ This API uses **optimistic locking** to prevent concurrent modification conflict
 
 **Skip `expected_version` when:**
 - You're sure no one else is modifying the config
-- Performance is more important than data integrity (not recommended)
-
-
 
 ---
 
@@ -754,8 +746,8 @@ All API keys are encrypted using Fernet symmetric encryption (AES-128-CBC). Encr
 ### Access Control
 
 All endpoints require appropriate privileges:
-- **User.Audit**: View user configurations
-- **User.Modify**: Create, update, delete user configurations
+- **LLMConfig.Audit**: View configurations, fetch provider schemas and provider model catalogs
+- **LLMConfig.Modify**: Create, update, delete user configurations
 - **Group.Audit**: View group configurations
 - **Group.Modify**: Create, update, delete group configurations
 
@@ -775,93 +767,20 @@ The API implements strict API key visibility controls to protect sensitive crede
 **Rules:**
 1. **All API responses**: `api_key` field is **always set to `null`** in all API responses
 2. **Database storage**: API keys are encrypted using Fernet symmetric encryption before storage
-3. **Internal use only**: API keys are only decrypted internally by the system (e.g., when the Copilot Agent makes LLM API calls)
-4. **Super admins**: Can access the database directly and decrypt any API key using the encryption key - this is by design as super admins have system-level access
+3. **Internal use only**: API keys are only decrypted internally by the system (e.g., when the Copilot Agent makes LLM API calls, or the owner's provider-models fetch reuses their stored key)
+4. **Super admins**: Can access the database directly and decrypt any API key using the encryption key - this is by design as super admins have system-level access. Note this does **not** extend to the stored-key fallback of the provider models endpoint, which is strictly owner-only (see below)
 
-**Important Notes:**
-- API keys are stored in the database in **encrypted** format using Fernet symmetric encryption
-- **No API endpoint returns API keys** - the `api_key` field is always `null` in responses
-- API keys can still be **created and updated** via POST/PUT endpoints
-- The system internally decrypts API keys when needed (e.g., for making LLM API calls)
-- Super admins with database access can retrieve & decrypt any API key - this is intentional and reflects their system-level privileges
+**Stored-key fallback is owner-only:** the edit flow of the provider models endpoint decrypts and replays a stored key only when the configuration belongs to the requesting user. A superadmin editing another user's configuration must paste an API key like anyone else — there is no bypass, by design.
 
 **⚠️ Security First Design**
 > **API keys are never exposed through the application API.**
 >
 > - All GET endpoints return `api_key: null`
 > - POST/PUT endpoints accept API keys for storage, but responses still return `api_key: null`
+> - The provider-models endpoint accepts an `api_key` per request and forwards it to the provider for that single call — it is never stored or logged
 > - This prevents API keys from being leaked through logs, browser devtools, or network monitoring
-> - API keys are only decrypted internally by the system when making actual LLM API calls
 >
 > **Design Rationale**: This defense-in-depth approach ensures that even if someone gains access to API logs or responses, they will never find valid API keys.
-
-**Example:**
-```json
-// User viewing their own configs
-{
-  "configs": [
-    {
-      "config_id": "uuid-1",
-      "name": "GPT-4",
-      "source": "user",
-      "config": {
-        "api_key": null  // Always hidden, even for own configs
-      }
-    },
-    {
-      "config_id": "uuid-2",
-      "name": "Claude-3",
-      "source": "group",
-      "config": {
-        "api_key": null  // Always hidden
-      }
-    }
-  ]
-}
-
-// Admin viewing another user's configs
-{
-  "configs": [
-    {
-      "config_id": "uuid-1",
-      "name": "GPT-4",
-      "source": "user",
-      "config": {
-        "api_key": null  // Always hidden
-      }
-    }
-  ]
-}
-
-// User with Group.Audit viewing group configs directly
-{
-  "configs": [
-    {
-      "config_id": "uuid-3",
-      "name": "Gemini Pro",
-      "config": {
-        "api_key": null  // Always hidden
-      }
-    }
-  ]
-}
-
-// Creating a new config (request includes api_key)
-POST /users/{user_id}/llm-model-configs
-{
-  "name": "GPT-4",
-  "api_key": "sk-xxxxx"  // Sent in request
-}
-
-// Response (api_key is filtered)
-{
-  "config_id": "uuid-1",
-  "name": "GPT-4",
-  "config": {
-    "api_key": null  // Always null in responses
-  }
-}
-```
 
 ---
 
@@ -883,6 +802,7 @@ The old user settings API (`/v3/access/users/{user_id}/profiles`) stored configu
 - **Transparent encryption**: API keys auto-encrypted/decrypted by the API
 - **Model type support**: New `model_type` field for categorizing models (text, vision, stt, tts, multimodal, embedding, reranking, other)
 - **Table-level indexing**: `name` and `model_type` stored as table columns for efficient filtering and querying
+- **Removed parameters**: `temperature` is no longer accepted or used (providers reject sampling parameters); legacy stored values are ignored
 
 ---
 
@@ -925,12 +845,7 @@ The `context_limit` field specifies the maximum context window size for an LLM m
 
 ### Why is it required?
 
-Model providers frequently update their models and change context window sizes:
-- OpenAI GPT-4o: 128K tokens (may change)
-- Anthropic Claude 3.5: 200K tokens (may change)
-- Google Gemini 1.5: 2.8M tokens (may change)
-
-Hardcoding these values in the system would quickly become outdated. Requiring users to configure this field ensures that the system always uses the correct, up-to-date values.
+Model providers frequently update their models and change context window sizes. Hardcoding these values in the system would quickly become outdated. Requiring users to configure this field ensures that the system always uses the correct, up-to-date values. The provider schema endpoint pre-fills the form with 1000 (1,000,000 tokens), the current flagship standard, but check the catalog for the model you picked.
 
 ### Unit: K tokens
 
@@ -939,34 +854,23 @@ The `context_limit` value is specified in **K tokens** (thousands of tokens) to 
 | Official Documentation | API Configuration |
 |---------------------|-------------------|
 | 128,000 tokens | `"context_limit": 128` |
-| 200,000 tokens | `"context_limit": 200` |
-| 2,800,000 tokens | `"context_limit": 2800` |
+| 1,000,000 tokens | `"context_limit": 1000` |
 
 ### How to find the correct value
 
-1. **Check the official documentation** for your model:
+1. **Check the official documentation** for your model, or fetch the provider's catalog via the provider models endpoint — Anthropic and Google entries carry `max_input_tokens` when reported:
    - OpenAI: https://platform.openai.com/docs/models
-   - Anthropic: https://docs.anthropic.com/claude/docs/models-overview
+   - Anthropic: https://platform.claude.com/docs/en/api/models/list
    - Google: https://ai.google.dev/gemini-api/docs/models
-   - DeepSeek: https://platform.deepseek.com/api-docs/
+   - DeepSeek: https://api-docs.deepseek.com/
 
 2. **Convert from tokens to K**:
    ```
    context_limit = official_value_in_tokens / 1000
 
    Example:
-   GPT-4o: 128,000 tokens / 1000 = 128
+   1,000,000 tokens / 1000 = 1000
    ```
-
-### Example: Common Models
-
-| Model | Official Value | Configuration |
-|-------|---------------|--------------|
-| GPT-4o | 128,000 | `"context_limit": 128` |
-| GPT-3.5 Turbo | 16,385 | `"context_limit": 17` |
-| Claude 3.5 Sonnet | 200,000 | `"context_limit": 200` |
-| Gemini 1.5 Pro | 2,800,000 | `"context_limit": 2800` |
-| DeepSeek Chat | 128,000 | `"context_limit": 128` |
 
 ### Context Strategy
 
@@ -988,71 +892,3 @@ HTTP 400 Bad Request
   "detail": "context_limit is required (unit: K tokens, e.g., 128 = 128K = 128,000 tokens). Please check your model provider's documentation for the current context window size and specify it in the configuration."
 }
 ```
-
----
-
-## Future Enhancements
-
-### Optional `base_url` Field
-
-**Current Behavior:**
-The `base_url` field is currently required for all configurations, even for mainstream providers (OpenAI, Anthropic, Google, DeepSeek, xAI) that have well-known, stable endpoints.
-
-**Proposed Enhancement:**
-Make `base_url` an optional field that automatically uses provider defaults when not specified.
-
-**Benefits:**
-- Simplified configuration for common use cases
-- Reduced user error (typos in URLs)
-- Better user experience for mainstream providers
-
-**Proposed Implementation:**
-
-1. **Schema Changes** (`gns3server/schemas/controller/llm_model_configs.py`):
-   ```python
-   # Current
-   base_url: str = Field(..., description="API base URL")
-
-   # Proposed
-   base_url: Optional[str] = Field(None, description="API base URL (optional, uses provider default if not specified)")
-   ```
-
-2. **Model Factory Changes** (`gns3server/agent/gns3_copilot/agent/model_factory.py`):
-   - Handle `None` or empty `base_url` by passing it to LangChain's `init_chat_model`
-   - LangChain will automatically use the provider's default endpoint
-
-3. **Backward Compatibility:**
-   - Existing configurations with explicit `base_url` continue to work
-   - No migration required
-
-**Example After Enhancement:**
-
-```json
-// Mainstream provider - no base_url needed
-{
-  "name": "GPT-4o",
-  "provider": "openai",
-  "model": "gpt-4o",
-  "context_limit": 128
-}
-
-// Ollama - base_url still required
-{
-  "name": "Llama-3-Local",
-  "provider": "ollama",
-  "base_url": "http://localhost:11434",
-  "model": "llama3",
-  "context_limit": 8
-}
-
-// Custom endpoint - base_url specified
-{
-  "name": "Azure-GPT-4",
-  "provider": "openai",
-  "base_url": "https://your-resource.openai.azure.com/...",
-  "model": "gpt-4",
-  "context_limit": 128
-}
-```
-
-**Implementation Status:** Not yet implemented. Documented for future reference.

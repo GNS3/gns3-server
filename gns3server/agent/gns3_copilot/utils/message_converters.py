@@ -46,6 +46,28 @@ def _ensure_string(content: Any) -> str:
         return str(content)
 
 
+def _flatten_content(content: Any) -> str:
+    """Flatten message content to plain display text.
+
+    Current providers return content as a list of typed blocks instead of a
+    string (Anthropic native content blocks, the OpenAI Responses API), and
+    that shape is what gets stored in the checkpoints. The history API speaks
+    OpenAI-compatible string content, so text blocks are joined in order and
+    non-text blocks (tool_use, thinking, signatures) contribute nothing.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return _ensure_string(content)
+
+
 def convert_langchain_to_openai(lc_message) -> Dict[str, Any]:
     """
     Convert LangChain message to OpenAI-compatible format.
@@ -72,10 +94,10 @@ def convert_langchain_to_openai(lc_message) -> Dict[str, Any]:
 
     # Convert based on message type
     if isinstance(lc_message, HumanMessage):
-        return {**base_msg, "role": "user", "content": lc_message.content}
+        return {**base_msg, "role": "user", "content": _flatten_content(lc_message.content)}
 
     elif isinstance(lc_message, AIMessage):
-        msg = {**base_msg, "role": "assistant", "content": lc_message.content}
+        msg = {**base_msg, "role": "assistant", "content": _flatten_content(lc_message.content)}
 
         # Handle tool calls - convert to OpenAI format
         if hasattr(lc_message, "tool_calls") and lc_message.tool_calls:
@@ -107,7 +129,7 @@ def convert_langchain_to_openai(lc_message) -> Dict[str, Any]:
         }
 
     elif isinstance(lc_message, SystemMessage):
-        return {**base_msg, "role": "system", "content": lc_message.content}
+        return {**base_msg, "role": "system", "content": _flatten_content(lc_message.content)}
 
     else:
         # Fallback for unknown message types
