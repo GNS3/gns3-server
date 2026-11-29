@@ -20,6 +20,10 @@ langgraph-checkpoint-postgres>=3.0.4
 # when declaring a new provider there.
 langchain-anthropic>=1.7.10
 langchain-deepseek>=1.1.1
+# openai and google_genai integrations are installed for manual testing;
+# they stay hidden in the web UI until declared in provider_schema.py
+langchain-openai>=1.7.3
+langchain-google-genai>=4.4.2
 
 # Token Counting
 tiktoken>=0.14.0
