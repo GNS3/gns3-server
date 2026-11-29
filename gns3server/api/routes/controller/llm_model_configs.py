@@ -39,6 +39,7 @@ from gns3server.controller.controller_error import (
 )
 from gns3server.db.repositories.llm_model_configs import LLMModelConfigsRepository
 from gns3server.db.repositories.users import UsersRepository
+from gns3server.utils.encryption import decrypt, is_encrypted
 
 from .dependencies.database import get_repository
 from .dependencies.rbac import has_privilege
@@ -127,14 +128,19 @@ async def _fetch_provider_models(url: str, headers: dict[str, str]) -> dict:
     response_model=schemas.ProviderModelsResponse,
     dependencies=[Depends(has_privilege("LLMConfig.Audit"))],
 )
-async def fetch_llm_provider_models(request: schemas.ProviderModelsRequest) -> schemas.ProviderModelsResponse:
+async def fetch_llm_provider_models(
+    request: schemas.ProviderModelsRequest,
+    current_user: schemas.User = Depends(has_privilege("LLMConfig.Audit")),
+    llm_repo: LLMModelConfigsRepository = Depends(get_repository(LLMModelConfigsRepository)),
+) -> schemas.ProviderModelsResponse:
     """
     Fetch a provider's model catalog live through the server, so the web
     UI can offer a model dropdown without hardcoding model names.
 
-    The API key from the request body is forwarded to the provider for
-    this one call; it is never stored or logged. Model fields in the
-    schema stay free text so a failed fetch can still be typed by hand.
+    The API key comes from the request body or, when the UI is editing a
+    saved configuration, from that config's stored key (pass config_id
+    and leave api_key empty). It is never stored or logged. Model fields
+    in the schema stay free text so a failed fetch can still be typed.
 
     Required privilege: LLMConfig.Audit
     """
@@ -142,10 +148,30 @@ async def fetch_llm_provider_models(request: schemas.ProviderModelsRequest) -> s
         raise ControllerBadRequestError(
             f"Unsupported LLM provider '{request.provider}'. Declared providers: {', '.join(declared_provider_names())}"
         )
-    if not request.api_key:
+
+    api_key = request.api_key
+    if not api_key and request.config_id:
+        stored_config = await llm_repo.get_user_config(request.config_id)
+        if stored_config is None:
+            raise ControllerNotFoundError(f"LLM model configuration '{request.config_id}' not found")
+        if stored_config.user_id != current_user.user_id and not current_user.is_superadmin:
+            raise ControllerBadRequestError("The configuration belongs to another user")
+        config_data = stored_config.config or {}
+        # A key saved for another provider is useless here: after switching
+        # providers in the edit form a fresh key is still required
+        if config_data.get("provider") == request.provider:
+            raw_key = config_data.get("api_key")
+            if raw_key:
+                try:
+                    api_key = decrypt(raw_key) if is_encrypted(raw_key) else raw_key
+                except Exception:
+                    log.error("Failed to decrypt the stored API key for the model list fetch")
+                    api_key = None
+
+    if not api_key:
         raise ControllerBadRequestError("An API key is required to fetch the provider's model list")
 
-    built = build_models_request(request.provider, request.api_key, request.base_url)
+    built = build_models_request(request.provider, api_key, request.base_url)
     if built is None:
         raise ControllerBadRequestError(f"Provider '{request.provider}' does not publish a model list API")
     url, headers = built

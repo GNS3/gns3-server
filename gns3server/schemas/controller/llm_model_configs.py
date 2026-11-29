@@ -342,6 +342,10 @@ class ProviderModelsRequest(BaseModel):
     provider: str = Field(..., description="LLM provider")
     base_url: Optional[str] = Field(None, description="Provider API base URL; defaults to the provider's known origin")
     api_key: Optional[str] = Field(None, description="Provider API key (request-scoped, not stored)")
+    config_id: Optional[UUID] = Field(
+        None,
+        description="Saved user config whose stored API key is used when api_key is omitted (edit flow)",
+    )
 
 
 class ProviderModelInfo(BaseModel):

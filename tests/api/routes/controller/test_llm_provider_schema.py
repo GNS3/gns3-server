@@ -15,6 +15,8 @@ import pytest_asyncio
 from gns3server.api.routes.controller import llm_model_configs as llm_routes
 from gns3server.config import Config
 from gns3server.controller.controller_error import ControllerBadRequestError
+from gns3server.schemas.controller.rbac import ACECreate
+from gns3server.services import auth_service
 from gns3server.services.authentication import DEFAULT_JWT_SECRET_KEY
 
 pytestmark = pytest.mark.asyncio
@@ -172,6 +174,22 @@ class TestProviderValidationOnSave:
 
 
 class TestProviderModelsEndpoint:
+    @staticmethod
+    async def _create_config(client, app, user_id, name: str, api_key: str) -> dict:
+        url = app.url_path_for("create_user_llm_model_config", user_id=str(user_id))
+        payload = {
+            "name": name,
+            "model_type": "text",
+            "provider": "deepseek",
+            "base_url": "https://api.deepseek.com/v1",
+            "model": "deepseek-flash",
+            "api_key": api_key,
+            "context_limit": 1000,
+        }
+        response = await client.post(url, json=payload)
+        assert response.status_code == 201, response.text
+        return response.json()
+
     async def test_rejects_undeclared_provider(self, client, app) -> None:
         url = app.url_path_for("fetch_llm_provider_models")
         response = await client.post(url, json={"provider": "ollama", "api_key": "k"})
@@ -244,3 +262,69 @@ class TestProviderModelsEndpoint:
         with pytest.raises(ControllerBadRequestError) as exc_info:
             await llm_routes._fetch_provider_models("https://example.com/models", {})
         assert "rejected the API key" in str(exc_info.value)
+
+    async def test_uses_stored_key_and_rejects_provider_switch(self, client, app, test_user, monkeypatch) -> None:
+        # The encryption key lives in the per-test secrets dir, so the config
+        # must be created in the same test that decrypts it.
+        config = await self._create_config(client, app, str(test_user.user_id), "cfg-fetch", "stored-key-123")
+        captured: dict = {}
+
+        async def fake_fetch(url: str, headers: dict) -> dict:
+            captured["headers"] = headers
+            return {"data": [{"id": "deepseek-flash"}]}
+
+        monkeypatch.setattr(llm_routes, "_fetch_provider_models", fake_fetch)
+        url = app.url_path_for("fetch_llm_provider_models")
+
+        response = await client.post(url, json={"provider": "deepseek", "config_id": config["config_id"]})
+        assert response.status_code == 200, response.text
+        # The stored key is encrypted at rest; the endpoint decrypts it
+        assert captured["headers"]["Authorization"] == "Bearer stored-key-123"
+
+        # After switching providers in the edit form the old key is useless
+        response = await client.post(url, json={"provider": "anthropic", "config_id": config["config_id"]})
+        assert response.status_code == 400
+        assert "API key" in response.json()["message"]
+
+    async def test_unknown_config_id_is_404(self, client, app) -> None:
+        url = app.url_path_for("fetch_llm_provider_models")
+        response = await client.post(
+            url, json={"provider": "deepseek", "config_id": "00000000-0000-0000-0000-000000000000"}
+        )
+
+        assert response.status_code == 404
+        assert "not found" in response.json()["message"]
+
+    async def test_rejects_config_of_another_user(self, client, app, test_user) -> None:
+        # Grant test_user LLMConfig.Audit on the LLM config path, otherwise
+        # the privilege dependency denies before the ownership check runs.
+        roles_response = await client.get(app.url_path_for("get_roles"))
+        assert roles_response.status_code == 200, roles_response.text
+        user_role_id = next(r["role_id"] for r in roles_response.json() if r["name"] == "User")
+        ace = ACECreate(
+            path="/access/llm-model-configs/provider-models",
+            ace_type="user",
+            user_id=test_user.user_id,
+            role_id=user_role_id,
+        )
+        ace_response = await client.post(app.url_path_for("create_ace"), json=ace.model_dump(mode="json"))
+        assert ace_response.status_code == 201, ace_response.text
+
+        # Admin saves a config for themselves; a plain user may not reuse its key
+        users_response = await client.get(app.url_path_for("get_users"))
+        assert users_response.status_code == 200, users_response.text
+        admin_id = next(u["user_id"] for u in users_response.json() if u["username"] == "admin")
+        config = await self._create_config(client, app, admin_id, "cfg-admin", "admin-secret-key")
+
+        # test_user's own token, sent per request so the shared client's
+        # admin header is overridden (fixture order-independence)
+        token = auth_service.create_access_token(test_user.username, secret_key=DEFAULT_JWT_SECRET_KEY)
+        url = app.url_path_for("fetch_llm_provider_models")
+        response = await client.post(
+            url,
+            json={"provider": "deepseek", "config_id": config["config_id"]},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == 400
+        assert "another user" in response.json()["message"]
