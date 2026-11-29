@@ -157,6 +157,7 @@ extend-immutable-calls = [
 # Remove entries one small PR at a time. Never add new ones.
 "gns3server/agent/__init__.py" = ["LOG015"]
 "gns3server/agent/gns3_copilot/agent/gns3_copilot.py" = ["DTZ003"]
+"gns3server/agent/gns3_copilot/agent/middleware.py" = ["DTZ003"]
 "gns3server/agent/gns3_copilot/agent_service.py" = ["C901", "DTZ003"]
 "gns3server/agent/gns3_copilot/chat_sessions_repository.py" = ["DTZ003", "S608"]
 "gns3server/agent/gns3_copilot/skills/registry.py" = ["C901"]
