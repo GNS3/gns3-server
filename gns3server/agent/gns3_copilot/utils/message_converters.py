@@ -33,7 +33,7 @@ import json
 import uuid
 from typing import Any, Dict
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
 
 
 def _ensure_string(content: Any) -> str:
@@ -237,6 +237,10 @@ def convert_stream_event_to_openai(event: Dict[str, Any]) -> Dict[str, Any]:
 
     elif event_type == "on_tool_end":
         tool_output = event.get("data", {}).get("output", "")
+        # The create_agent ToolNode produces ToolMessage outputs (the tool
+        # result is already JSON-serialized in their content); unwrap them.
+        if isinstance(tool_output, BaseMessage):
+            tool_output = tool_output.content
         # Convert dict or list output to JSON string for serialization
         if isinstance(tool_output, (dict, list)):
             tool_output = json.dumps(tool_output, ensure_ascii=False, indent=2)

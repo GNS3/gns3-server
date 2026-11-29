@@ -40,7 +40,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from uuid import uuid4
 
 import aiosqlite
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from gns3server.agent.gns3_copilot.agent.gns3_copilot import (
@@ -538,12 +538,14 @@ class AgentService:
             }
 
         elif event_type == "on_tool_end":
-            # Tool execution completed
-            # Extract tool output and convert to JSON string
+            # Tool execution completed. The create_agent ToolNode invokes
+            # tools with the full tool-call shape, and langchain 1.x answers
+            # that input with a ToolMessage whose content is the tool result
+            # already JSON-serialized. Unwrap it; raw dict/list outputs
+            # (direct tool invocation shape) are JSON-serialized here.
             output = data.get("output", "")
-            # Convert output to JSON string if it's not already a string
-            # This ensures dict/list outputs are properly serialized for
-            # frontend parsing
+            if isinstance(output, BaseMessage):
+                output = output.content
             if not isinstance(output, str):
                 output = json.dumps(output, ensure_ascii=False, indent=2)
             return {
