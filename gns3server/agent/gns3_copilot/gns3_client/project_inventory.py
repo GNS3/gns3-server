@@ -75,7 +75,10 @@ def build_links_summary(nodes: list[dict[str, Any]], links: list[dict[str, Any]]
     """
     Build a human/LLM-friendly link list resolving node and port names.
 
-    Shape (per link): {link_id, node_a, port_a, node_b, port_b}.
+    Shape (per link): {link_id, node_a, port_a, node_b, port_b, filters,
+    suspend}. filters/suspend carry the link's packet filters and suspended
+    state so a single topology call answers "what impairments does this
+    link already have" (defaults {} / False when the source omits them).
     Links whose endpoints cannot be resolved are skipped, mirroring the
     original Project.links_summary behavior.
     """
@@ -111,6 +114,8 @@ def build_links_summary(nodes: list[dict[str, Any]], links: list[dict[str, Any]]
                     "port_a": port_a,
                     "node_b": name_b,
                     "port_b": port_b,
+                    "filters": link.get("filters", {}),
+                    "suspend": link.get("suspend", False),
                 }
             )
         except (StopIteration, KeyError, AttributeError):

@@ -136,6 +136,7 @@ LAB_AUTOMATION_ASSISTANT_MODE_TOOLS = [
             "node_create",
             "node_update",
             "node_list",
+            "link_list",
             "node_start",
             "node_stop",
             "node_suspend",
@@ -160,12 +161,17 @@ LAB_AUTOMATION_ASSISTANT_MODE_TOOLS = [
 ]
 
 # Troubleshooting injection mode: fault injection plus the capture loop
-# (inject → capture the link → verify with the downloaded pcap)
+# (inject → capture the link → verify with the downloaded pcap). link_list/
+# link_get let the model read back the filters and suspend state already on
+# a link — otherwise impairments set outside the current conversation
+# (Web UI, a previous session) are invisible to it.
 TROUBLESHOOTING_INJECTION_MODE_TOOLS = [
     *adapted_mcp_tools(
         names=[
             "device_show_run",
             "device_config_send",
+            "link_list",
+            "link_get",
             "link_update",
             "link_available_filters",
             "link_capture_start",

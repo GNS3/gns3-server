@@ -140,7 +140,8 @@ def test_llm_call_binds_only_visible_mcp_tools(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(mw, "_fetch_topology", lambda project_id: None)
 
     request = mw.ModelRequest(model="placeholder", messages=[HumanMessage(content="hi")], state={})
-    mw.CopilotRequestMiddleware()._prepare_request(request)
+    # ModelRequest is immutable: the prepared request is the return value
+    request = mw.CopilotRequestMiddleware()._prepare_request(request)
 
     tools = {tool.name for tool in request.tools}
     assert "node_list" in tools
@@ -303,6 +304,7 @@ class TestModeToolsets:
             "node_create",
             "node_update",
             "node_list",
+            "link_list",
             "node_start",
             "node_stop",
             "node_suspend",
