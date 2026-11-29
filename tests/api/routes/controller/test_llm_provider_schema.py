@@ -42,6 +42,8 @@ class TestProviderSchemaEndpoint:
         assert data["total"] == len(data["providers"])
         assert "deepseek" in providers
         assert "anthropic" in providers
+        assert "openai" in providers
+        assert "google_genai" in providers
         # Not declared in the registry: never offered, installed or not
         assert "ollama" not in providers
         assert "aws" not in providers
@@ -62,14 +64,16 @@ class TestProviderSchemaEndpoint:
         assert response.json() == {"providers": [], "total": 0}
 
     async def test_base_url_and_context_limit_carry_defaults(self, client, app) -> None:
-        """The web UI pre-fills from field.default; placeholder is hint text only."""
+        """The web UI pre-fills from field.default; placeholder is hint text
+        only. context_limit defaults are per provider (GPT-5 is 400K, the
+        rest of the current catalogs are 1M)."""
         response = await client.get(app.url_path_for("get_llm_provider_schemas"))
 
         assert response.status_code == 200
         for provider in response.json()["providers"]:
             fields = {f["name"]: f for f in provider["fields"]}
             assert fields["base_url"]["default"]
-            assert fields["context_limit"]["default"] == 1000
+            assert fields["context_limit"]["default"] in (400, 1000)
 
     async def test_model_field_is_free_text(self, client, app) -> None:
         """Model names are never hardcoded; the catalog comes from the

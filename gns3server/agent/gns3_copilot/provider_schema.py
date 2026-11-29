@@ -194,6 +194,53 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             "auth": "x-api-key",
         },
     },
+    "openai": {
+        "display_name": "OpenAI",
+        "integration_module": "langchain_openai",
+        "capabilities": {
+            "sampling": True,
+            "request_controls": True,
+            "reasoning_toggle": False,
+        },
+        "placeholders": {
+            "model": "gpt-5.2",
+            "base_url": "https://api.openai.com/v1",
+        },
+        # Pre-filled values (placeholder is only greyed hint text, never data)
+        "defaults": {
+            "base_url": "https://api.openai.com/v1",
+            # GPT-5 family: 400K total context (272K input + 128K output),
+            # so the shared 1M default would over-trim nothing but overflow
+            "context_limit": 400,
+        },
+        "models_api": {
+            "path": "/models",
+            "auth": "bearer",
+        },
+    },
+    "google_genai": {
+        "display_name": "Google Gemini",
+        "integration_module": "langchain_google_genai",
+        # The google-genai chat model rejects unknown kwargs at construction
+        # time, so it gets no timeout/retry controls.
+        "capabilities": {
+            "sampling": True,
+            "request_controls": False,
+            "reasoning_toggle": False,
+        },
+        "placeholders": {
+            "model": "gemini-4-hydrogen",
+            "base_url": "https://generativelanguage.googleapis.com",
+        },
+        # Pre-filled values (placeholder is only greyed hint text, never data)
+        "defaults": {
+            "base_url": "https://generativelanguage.googleapis.com",
+        },
+        "models_api": {
+            "path": "/v1beta/models",
+            "auth": "x-goog-api-key",
+        },
+    },
 }
 
 
@@ -287,10 +334,13 @@ def build_models_request(
 
     origin = (base_url or entry.get("defaults", {}).get("base_url", "")).rstrip("/")
     headers: dict[str, str] = {"Accept": "application/json"}
-    if models_api["auth"] == "x-api-key":
+    auth = models_api["auth"]
+    if auth == "x-api-key":  # Anthropic
         headers["x-api-key"] = api_key
         headers["anthropic-version"] = ANTHROPIC_MODELS_API_VERSION
-    else:  # bearer: OpenAI-style catalogs (e.g. DeepSeek)
+    elif auth == "x-goog-api-key":  # Google Generative Language API
+        headers["x-goog-api-key"] = api_key
+    else:  # bearer: OpenAI-style catalogs (OpenAI, DeepSeek)
         headers["Authorization"] = f"Bearer {api_key}"
     return f"{origin}{models_api['path']}", headers
 
@@ -298,17 +348,31 @@ def build_models_request(
 def normalize_models_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten a provider models payload into UI-friendly descriptors.
 
-    Handles the Anthropic shape (id/display_name/max_input_tokens) and
-    the OpenAI shape (id only). Entries without an id are skipped.
+    Handles three catalog shapes: Anthropic and OpenAI (``{"data": [...]}``
+    keyed by ``id``) and Google (``{"models": [...]}`` keyed by ``name``,
+    prefixed with ``models/``). Google also lists image, TTS and embedding
+    models; only entries that can generate chat content are kept.
     """
+    entries = payload.get("data")
+    if entries is None:
+        entries = payload.get("models", [])
     models: list[dict[str, Any]] = []
-    for item in payload.get("data", []):
-        if not isinstance(item, dict) or not item.get("id"):
+    for item in entries:
+        if not isinstance(item, dict):
             continue
-        model: dict[str, Any] = {"id": str(item["id"])}
-        if item.get("display_name"):
-            model["display_name"] = str(item["display_name"])
-        if item.get("max_input_tokens"):
-            model["max_input_tokens"] = int(item["max_input_tokens"])
+        model_id = item.get("id") or item.get("name")
+        if not model_id:
+            continue
+        model_id = str(model_id).removeprefix("models/")
+        if methods := item.get("supportedGenerationMethods"):
+            if "generateContent" not in methods:
+                continue
+        model: dict[str, Any] = {"id": model_id}
+        display = item.get("display_name") or item.get("displayName")
+        if display:
+            model["display_name"] = str(display)
+        context = item.get("max_input_tokens") or item.get("inputTokenLimit")
+        if context:
+            model["max_input_tokens"] = int(context)
         models.append(model)
     return models

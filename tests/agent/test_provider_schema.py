@@ -60,6 +60,40 @@ def test_unknown_provider_has_no_schema() -> None:
     assert provider_schema.provider_schema("mistral") is None
 
 
+def test_openai_schema_prefills_v1_origin_and_context() -> None:
+    schema = provider_schema.provider_schema("openai")
+
+    assert schema is not None
+    field_names = [f["name"] for f in schema["fields"]]
+    assert "temperature" in field_names
+    assert "request_timeout" in field_names
+
+    base_url = next(f for f in schema["fields"] if f["name"] == "base_url")
+    assert base_url["default"] == "https://api.openai.com/v1"
+    # GPT-5 family: 400K total context, not the shared 1M default
+    context_limit = next(f for f in schema["fields"] if f["name"] == "context_limit")
+    assert context_limit["default"] == 400
+
+    model = next(f for f in schema["fields"] if f["name"] == "model")
+    assert model["placeholder"] == "gpt-5.2"
+
+
+def test_google_genai_schema_hides_request_controls() -> None:
+    schema = provider_schema.provider_schema("google_genai")
+
+    assert schema is not None
+    field_names = [f["name"] for f in schema["fields"]]
+    # The google-genai chat model rejects unknown kwargs at construction
+    assert "request_timeout" not in field_names
+    assert "temperature" in field_names
+
+    base_url = next(f for f in schema["fields"] if f["name"] == "base_url")
+    assert base_url["default"] == "https://generativelanguage.googleapis.com"
+
+    model = next(f for f in schema["fields"] if f["name"] == "model")
+    assert model["placeholder"] == "gemini-4-hydrogen"
+
+
 def test_available_schemas_is_declared_intersect_installed(monkeypatch) -> None:
     installed = {"langchain_deepseek": True, "langchain_anthropic": False}
 
@@ -128,6 +162,16 @@ def test_build_models_request_unknown_provider_is_none() -> None:
     assert provider_schema.build_models_request("ollama", "sk-test") is None
 
 
+def test_build_models_request_google_genai_uses_x_goog_api_key() -> None:
+    built = provider_schema.build_models_request("google_genai", "sk-test")
+
+    assert built is not None
+    url, headers = built
+    assert url == "https://generativelanguage.googleapis.com/v1beta/models"
+    assert headers["x-goog-api-key"] == "sk-test"
+    assert "Authorization" not in headers
+
+
 def test_normalize_models_payload_handles_both_shapes() -> None:
     anthropic_payload = {
         "data": [
@@ -146,3 +190,23 @@ def test_normalize_models_payload_handles_both_shapes() -> None:
 def test_normalize_models_payload_skips_garbage_entries() -> None:
     assert provider_schema.normalize_models_payload({}) == []
     assert provider_schema.normalize_models_payload({"data": [None, {"id": ""}, "junk"]}) == []
+
+
+def test_normalize_models_payload_handles_google_shape() -> None:
+    """Google keys entries by prefixed name and lists non-chat models;
+    only generateContent-capable entries survive."""
+    google_payload = {
+        "models": [
+            {
+                "name": "models/gemini-4-carbon",
+                "displayName": "Gemini 4 Carbon",
+                "inputTokenLimit": 1000000,
+                "supportedGenerationMethods": ["generateContent"],
+            },
+            {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+            {"name": "models/lyria-3.5", "supportedGenerationMethods": ["predictLongRunning"]},
+        ]
+    }
+    models = provider_schema.normalize_models_payload(google_payload)
+
+    assert models == [{"id": "gemini-4-carbon", "display_name": "Gemini 4 Carbon", "max_input_tokens": 1000000}]
