@@ -263,41 +263,11 @@ class TestProviderModelsEndpoint:
             await llm_routes._fetch_provider_models("https://example.com/models", {})
         assert "rejected the API key" in str(exc_info.value)
 
-    async def test_uses_stored_key_and_rejects_provider_switch(self, client, app, test_user, monkeypatch) -> None:
-        # The encryption key lives in the per-test secrets dir, so the config
-        # must be created in the same test that decrypts it.
-        config = await self._create_config(client, app, str(test_user.user_id), "cfg-fetch", "stored-key-123")
-        captured: dict = {}
-
-        async def fake_fetch(url: str, headers: dict) -> dict:
-            captured["headers"] = headers
-            return {"data": [{"id": "deepseek-flash"}]}
-
-        monkeypatch.setattr(llm_routes, "_fetch_provider_models", fake_fetch)
-        url = app.url_path_for("fetch_llm_provider_models")
-
-        response = await client.post(url, json={"provider": "deepseek", "config_id": config["config_id"]})
-        assert response.status_code == 200, response.text
-        # The stored key is encrypted at rest; the endpoint decrypts it
-        assert captured["headers"]["Authorization"] == "Bearer stored-key-123"
-
-        # After switching providers in the edit form the old key is useless
-        response = await client.post(url, json={"provider": "anthropic", "config_id": config["config_id"]})
-        assert response.status_code == 400
-        assert "API key" in response.json()["message"]
-
-    async def test_unknown_config_id_is_404(self, client, app) -> None:
-        url = app.url_path_for("fetch_llm_provider_models")
-        response = await client.post(
-            url, json={"provider": "deepseek", "config_id": "00000000-0000-0000-0000-000000000000"}
-        )
-
-        assert response.status_code == 404
-        assert "not found" in response.json()["message"]
-
-    async def test_rejects_config_of_another_user(self, client, app, test_user) -> None:
-        # Grant test_user LLMConfig.Audit on the LLM config path, otherwise
-        # the privilege dependency denies before the ownership check runs.
+    async def test_stored_key_fallback_rules(self, client, app, test_user, monkeypatch) -> None:
+        """The stored-key fallback works for the owner only: own config plus
+        matching provider. Superadmins get no bypass here either."""
+        # Grant test_user LLMConfig.Audit on the endpoint, otherwise the
+        # privilege dependency denies before the fallback rules run.
         roles_response = await client.get(app.url_path_for("get_roles"))
         assert roles_response.status_code == 200, roles_response.text
         user_role_id = next(r["role_id"] for r in roles_response.json() if r["name"] == "User")
@@ -310,21 +280,59 @@ class TestProviderModelsEndpoint:
         ace_response = await client.post(app.url_path_for("create_ace"), json=ace.model_dump(mode="json"))
         assert ace_response.status_code == 201, ace_response.text
 
-        # Admin saves a config for themselves; a plain user may not reuse its key
         users_response = await client.get(app.url_path_for("get_users"))
         assert users_response.status_code == 200, users_response.text
         admin_id = next(u["user_id"] for u in users_response.json() if u["username"] == "admin")
-        config = await self._create_config(client, app, admin_id, "cfg-admin", "admin-secret-key")
 
-        # test_user's own token, sent per request so the shared client's
-        # admin header is overridden (fixture order-independence)
+        # Cross-user saving is allowed (create/update keep the existing
+        # rules); only the stored-key fallback is strictly owner-only.
+        own_config = await self._create_config(client, app, str(test_user.user_id), "cfg-fetch", "stored-key-123")
+        admin_config = await self._create_config(client, app, admin_id, "cfg-admin", "admin-secret-key")
+
+        # The encryption key lives in the per-test secrets dir, so the config
+        # must be decrypted within the same test that created it.
         token = auth_service.create_access_token(test_user.username, secret_key=DEFAULT_JWT_SECRET_KEY)
+        headers = {"Authorization": f"Bearer {token}"}
         url = app.url_path_for("fetch_llm_provider_models")
-        response = await client.post(
-            url,
-            json={"provider": "deepseek", "config_id": config["config_id"]},
-            headers={"Authorization": f"Bearer {token}"},
-        )
+        captured: dict = {}
 
+        async def fake_fetch(url: str, headers: dict) -> dict:
+            captured["headers"] = headers
+            return {"data": [{"id": "deepseek-flash"}]}
+
+        monkeypatch.setattr(llm_routes, "_fetch_provider_models", fake_fetch)
+
+        # Own config + matching provider: the stored key is used, decrypted
+        response = await client.post(
+            url, json={"provider": "deepseek", "config_id": own_config["config_id"]}, headers=headers
+        )
+        assert response.status_code == 200, response.text
+        assert captured["headers"]["Authorization"] == "Bearer stored-key-123"
+
+        # Own config but the provider was switched: the old key is useless
+        response = await client.post(
+            url, json={"provider": "anthropic", "config_id": own_config["config_id"]}, headers=headers
+        )
+        assert response.status_code == 400
+        assert "API key" in response.json()["message"]
+
+        # Another user's config: denied for regular users...
+        response = await client.post(
+            url, json={"provider": "deepseek", "config_id": admin_config["config_id"]}, headers=headers
+        )
         assert response.status_code == 400
         assert "another user" in response.json()["message"]
+
+        # ...and denied for superadmins too
+        response = await client.post(url, json={"provider": "deepseek", "config_id": own_config["config_id"]})
+        assert response.status_code == 400
+        assert "another user" in response.json()["message"]
+
+    async def test_unknown_config_id_is_404(self, client, app) -> None:
+        url = app.url_path_for("fetch_llm_provider_models")
+        response = await client.post(
+            url, json={"provider": "deepseek", "config_id": "00000000-0000-0000-0000-000000000000"}
+        )
+
+        assert response.status_code == 404
+        assert "not found" in response.json()["message"]

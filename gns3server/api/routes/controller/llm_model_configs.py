@@ -139,7 +139,8 @@ async def fetch_llm_provider_models(
 
     The API key comes from the request body or, when the UI is editing a
     saved configuration, from that config's stored key (pass config_id
-    and leave api_key empty). It is never stored or logged. Model fields
+    and leave api_key empty; the config must be the requester's own,
+    superadmins included). It is never stored or logged. Model fields
     in the schema stay free text so a failed fetch can still be typed.
 
     Required privilege: LLMConfig.Audit
@@ -154,7 +155,9 @@ async def fetch_llm_provider_models(
         stored_config = await llm_repo.get_user_config(request.config_id)
         if stored_config is None:
             raise ControllerNotFoundError(f"LLM model configuration '{request.config_id}' not found")
-        if stored_config.user_id != current_user.user_id and not current_user.is_superadmin:
+        # Strictly own configs only - no superadmin bypass: decrypting and
+        # replaying a stored key is an owner-only operation
+        if stored_config.user_id != current_user.user_id:
             raise ControllerBadRequestError("The configuration belongs to another user")
         config_data = stored_config.config or {}
         # A key saved for another provider is useless here: after switching
