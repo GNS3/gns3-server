@@ -526,8 +526,10 @@ class AgentService:
         if event_type == "on_tool_start":
             # Tool execution started
             # Extract tool_call_id from event metadata to associate with
-            # tool_call event
-            tool_call_id = event.get("metadata", {}).get("tool_call_id", "")
+            # the tool_call event. The ToolNode runtime carries the id but
+            # does not surface it in the event metadata, so the chunk keeps
+            # the empty string the web UI has always received.
+            tool_call_id = event.get("metadata", {}).get("tool_call_id") or ""
             return {
                 "type": "tool_start",
                 "tool_name": event.get("name", ""),
