@@ -38,10 +38,15 @@ from langchain.chat_models import init_chat_model
 
 logger = logging.getLogger(__name__)
 
-# Request controls for providers whose chat models accept the OpenAI-style
-# parameters. Others (ollama, google-genai, ...) reject unknown kwargs at
-# construction time, so the parameters are added only where they work.
-_REQUEST_CONTROL_PROVIDERS = frozenset({"openai", "deepseek", "anthropic", "xai"})
+# Request controls for providers whose chat models accept timeout/retry
+# parameters. google_genai accepts both (its SDK sets no HTTP read timeout
+# by default, so a wedged connection hangs the turn forever without one);
+# the OpenAI-style stream_usage flag is only accepted by a subset.
+_REQUEST_CONTROL_PROVIDERS = frozenset({"openai", "deepseek", "anthropic", "xai", "google_genai"})
+
+# Providers whose chat models accept the stream_usage flag (keeps
+# usage_metadata available while streaming).
+_STREAM_USAGE_PROVIDERS = frozenset({"openai", "deepseek", "anthropic", "xai"})
 
 # The Anthropic API (2026-10-21+) rejects sampling parameters
 # (temperature/top_p/top_k) on every model with a 400 "`temperature` is
@@ -74,7 +79,10 @@ def _request_controls(llm_config: Optional[dict[str, Any]]) -> dict[str, Any]:
         timeout = DEFAULT_REQUEST_TIMEOUT_S
     if timeout <= 0:
         timeout = DEFAULT_REQUEST_TIMEOUT_S
-    return {"timeout": timeout, "max_retries": DEFAULT_MAX_RETRIES, "stream_usage": True}
+    controls: dict[str, Any] = {"timeout": timeout, "max_retries": DEFAULT_MAX_RETRIES}
+    if config.get("provider") in _STREAM_USAGE_PROVIDERS:
+        controls["stream_usage"] = True
+    return controls
 
 
 def _load_llm_config(

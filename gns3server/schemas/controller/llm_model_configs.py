@@ -68,7 +68,7 @@ class LLMModelConfigData(BaseModel):
         gt=0,
         le=3600,
         description=(
-            "LLM request timeout in seconds (openai/deepseek/anthropic/xai providers). "
+            "LLM request timeout in seconds (openai/deepseek/anthropic/xai/google_genai providers). "
             "Default 120. A silent connection fails fast instead of waiting 600s"
         ),
     )
@@ -116,7 +116,7 @@ class LLMModelConfigCreate(BaseModel):
         gt=0,
         le=3600,
         description=(
-            "LLM request timeout in seconds (openai/deepseek/anthropic/xai providers). "
+            "LLM request timeout in seconds (openai/deepseek/anthropic/xai/google_genai providers). "
             "Default 120. A silent connection fails fast instead of waiting 600s"
         ),
     )
@@ -165,7 +165,7 @@ class LLMModelConfigUpdate(BaseModel):
         gt=0,
         le=3600,
         description=(
-            "LLM request timeout in seconds (openai/deepseek/anthropic/xai providers). "
+            "LLM request timeout in seconds (openai/deepseek/anthropic/xai/google_genai providers). "
             "Default 120. A silent connection fails fast instead of waiting 600s"
         ),
     )
@@ -233,7 +233,7 @@ class LLMModelConfigDataWithoutSecret(BaseModel):
         gt=0,
         le=3600,
         description=(
-            "LLM request timeout in seconds (openai/deepseek/anthropic/xai providers). "
+            "LLM request timeout in seconds (openai/deepseek/anthropic/xai/google_genai providers). "
             "Default 120. A silent connection fails fast instead of waiting 600s"
         ),
     )

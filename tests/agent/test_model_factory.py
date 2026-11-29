@@ -61,11 +61,24 @@ def test_invalid_request_timeout_falls_back(captured: dict[str, Any], value: Any
 
 
 def test_providers_without_request_controls_get_none(captured: dict[str, Any]) -> None:
-    """Ollama and google-genai reject these kwargs at construction."""
+    """Ollama rejects these kwargs at construction."""
     model_factory.create_base_model(_config(provider="ollama", base_url="http://localhost:11434"))
 
     assert "timeout" not in captured
     assert "max_retries" not in captured
+    assert "stream_usage" not in captured
+
+
+def test_google_genai_gets_timeout_but_not_stream_usage(captured: dict[str, Any]) -> None:
+    """google_genai accepts timeout/max_retries (its SDK sets no read
+    timeout by default, so a wedged connection would hang the turn
+    forever) but not the OpenAI-style stream_usage flag."""
+    model_factory.create_base_model(
+        _config(provider="google_genai", base_url="https://generativelanguage.googleapis.com")
+    )
+
+    assert captured["timeout"] == model_factory.DEFAULT_REQUEST_TIMEOUT_S
+    assert captured["max_retries"] == model_factory.DEFAULT_MAX_RETRIES
     assert "stream_usage" not in captured
 
 

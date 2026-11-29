@@ -79,13 +79,14 @@ def test_openai_schema_prefills_v1_origin_and_context() -> None:
     assert model["placeholder"] == "gpt-6.2-sol"
 
 
-def test_google_genai_schema_hides_request_controls() -> None:
+def test_google_genai_schema_gets_request_controls() -> None:
     schema = provider_schema.provider_schema("google_genai")
 
     assert schema is not None
     field_names = [f["name"] for f in schema["fields"]]
-    # The google-genai chat model rejects unknown kwargs at construction
-    assert "request_timeout" not in field_names
+    # The timeout bounds the request: the google SDK sets no read timeout
+    # on its own, so a wedged connection would hang the turn forever
+    assert "request_timeout" in field_names
     assert "temperature" in field_names
 
     base_url = next(f for f in schema["fields"] if f["name"] == "base_url")

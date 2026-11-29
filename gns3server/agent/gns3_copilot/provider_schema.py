@@ -218,11 +218,11 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
     "google_genai": {
         "display_name": "Google Gemini",
         "integration_module": "langchain_google_genai",
-        # The google-genai chat model rejects unknown kwargs at construction
-        # time, so it gets no timeout/retry controls.
+        # Accepts timeout/max_retries: without them its SDK sets no HTTP
+        # read timeout and a wedged connection hangs the turn forever.
         "capabilities": {
             "sampling": True,
-            "request_controls": False,
+            "request_controls": True,
             "reasoning_toggle": False,
         },
         "placeholders": {
