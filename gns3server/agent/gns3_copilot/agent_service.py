@@ -437,6 +437,14 @@ class AgentService:
                     # Use stateless converter for other events
                     converted = self._convert_event_to_chunk(event, session_id)
                     if converted:
+                        # The ToolNode runtime does not surface the tool
+                        # call id in the event metadata; recover it from the
+                        # streamed tool call so the web UI can match the
+                        # executing/completed state to the tool call card.
+                        if converted.get("type") in ("tool_start", "tool_end"):
+                            converted["tool_call_id"] = tool_call_accumulator.tool_call_id_for(
+                                converted.get("tool_name", "")
+                            )
                         log.debug("Yielding chunk: type=%s", converted.get("type"))
                         yield converted
 

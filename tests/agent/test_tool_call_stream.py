@@ -45,3 +45,46 @@ def test_chunk_without_text_emits_nothing() -> None:
     chunks = accumulator.process_event(_stream_event(chunk))
 
     assert chunks == []
+
+
+def test_tool_call_id_is_tracked_per_tool_name() -> None:
+    """The tool_call id is only in the streamed chunks, not in the
+    on_tool_start/end event metadata — stream_chat recovers it from here to
+    put the real id on the tool_start/tool_end SSE chunks."""
+    accumulator = ToolCallStreamAccumulator()
+
+    start = AIMessageChunk(
+        content="",
+        tool_calls=[{"name": "node_start", "args": {}, "id": "call_1", "type": "tool_call"}],
+        tool_call_chunks=[{"name": "node_start", "args": "", "id": "call_1", "index": 0, "type": "tool_call_chunk"}],
+    )
+    accumulator.process_event(_stream_event(start))
+
+    assert accumulator.tool_call_id_for("node_start") == "call_1"
+    assert accumulator.tool_call_id_for("node_list") == ""  # unknown tool name
+
+
+def test_latest_id_wins_for_repeated_tool_name() -> None:
+    accumulator = ToolCallStreamAccumulator()
+    for call_id in ("call_1", "call_2"):
+        chunk = AIMessageChunk(
+            content="",
+            tool_calls=[{"name": "node_start", "args": {}, "id": call_id, "type": "tool_call"}],
+            tool_call_chunks=[{"name": "node_start", "args": "", "id": call_id, "index": 0, "type": "tool_call_chunk"}],
+        )
+        accumulator.process_event(_stream_event(chunk))
+
+    assert accumulator.tool_call_id_for("node_start") == "call_2"
+
+
+def test_reset_clears_the_id_registry() -> None:
+    accumulator = ToolCallStreamAccumulator()
+    chunk = AIMessageChunk(
+        content="",
+        tool_calls=[{"name": "node_start", "args": {}, "id": "call_1", "type": "tool_call"}],
+        tool_call_chunks=[{"name": "node_start", "args": "", "id": "call_1", "index": 0, "type": "tool_call_chunk"}],
+    )
+    accumulator.process_event(_stream_event(chunk))
+    accumulator.reset()
+
+    assert accumulator.tool_call_id_for("node_start") == ""
