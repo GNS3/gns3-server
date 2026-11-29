@@ -8,7 +8,7 @@ changelog:
       - ci
       - style
     authors:
-      - dependabot
+      - dependabot[bot]
   categories:
     - title: Breaking Changes
       labels:
