@@ -42,11 +42,11 @@ logger = logging.getLogger(__name__)
 # parameters. google_genai accepts both (its SDK sets no HTTP read timeout
 # by default, so a wedged connection hangs the turn forever without one);
 # the OpenAI-style stream_usage flag is only accepted by a subset.
-_REQUEST_CONTROL_PROVIDERS = frozenset({"openai", "deepseek", "anthropic", "xai", "google_genai"})
+_REQUEST_CONTROL_PROVIDERS = frozenset({"openai", "deepseek", "anthropic", "google_genai"})
 
 # Providers whose chat models accept the stream_usage flag (keeps
 # usage_metadata available while streaming).
-_STREAM_USAGE_PROVIDERS = frozenset({"openai", "deepseek", "anthropic", "xai"})
+_STREAM_USAGE_PROVIDERS = frozenset({"openai", "deepseek", "anthropic"})
 
 # Sampling parameters are never sent to any provider: the Anthropic API
 # rejects them on every model and the OpenAI reasoning models reject
