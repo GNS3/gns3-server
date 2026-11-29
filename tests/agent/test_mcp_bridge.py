@@ -331,6 +331,8 @@ class TestModeToolsets:
         assert modes["injection"] == {
             "device_show_run",
             "device_config_send",
+            "link_list",
+            "link_get",
             "link_update",
             "link_available_filters",
             "link_capture_start",

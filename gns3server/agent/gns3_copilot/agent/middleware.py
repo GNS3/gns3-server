@@ -415,7 +415,7 @@ class CopilotRequestMiddleware(AgentMiddleware):
     wrap_model_call is not callable from the async runtime.
     """
 
-    def _prepare_request(self, request: ModelRequest) -> None:
+    def _prepare_request(self, request: ModelRequest) -> ModelRequest:
         llm_config = get_current_llm_config()
         if not llm_config:
             logger.error("LLM config not found in request context")
@@ -446,12 +446,6 @@ class CopilotRequestMiddleware(AgentMiddleware):
                 llm_config.get("model"),
             )
 
-        # Fresh model instance from the database config on every call. The
-        # factory binds nothing; the executor below binds request.tools to
-        # request.model.
-        request.model = create_base_model(llm_config)
-        request.tools = [] if budget_exhausted else mode_tools
-
         # System prompt with a fresh topology snapshot; replayed thinking
         # blocks dropped; history trimmed to the context budget. The budget
         # instruction is appended after trimming so it is never cut.
@@ -464,12 +458,20 @@ class CopilotRequestMiddleware(AgentMiddleware):
         if budget_exhausted:
             prepared.append(SystemMessage(content=BUDGET_WRAPUP_INSTRUCTION))
 
-        request.messages = prepared
-        request.system_message = system_message
+        # ModelRequest is immutable by contract: direct attribute assignment
+        # is deprecated (and warns) in langchain 1.5 — override() returns the
+        # replacement the hooks hand to the handler. The model instance is
+        # fresh from the database config on every call; the factory binds
+        # nothing, the executor binds override tools to it.
+        return request.override(
+            model=create_base_model(llm_config),
+            tools=[] if budget_exhausted else mode_tools,
+            messages=prepared,
+            system_message=system_message,
+        )
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Any]) -> Any:
-        self._prepare_request(request)
-        return handler(request)
+        return handler(self._prepare_request(request))
 
     async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Any]) -> Any:
         # The preparation does blocking work: the topology fetch is a
@@ -479,8 +481,8 @@ class CopilotRequestMiddleware(AgentMiddleware):
         # the old sync graph node was. asyncio.to_thread copies the
         # contextvars, so the request-scoped LLM config and JWT stay
         # reachable from the thread.
-        await asyncio.to_thread(self._prepare_request, request)
-        return await handler(request)
+        prepared = await asyncio.to_thread(self._prepare_request, request)
+        return await handler(prepared)
 
 
 class TurnControlMiddleware(AgentMiddleware):
