@@ -28,9 +28,12 @@ Provider schema registry for LLM model configurations.
 
 Declares, per provider, the configuration fields the web UI should render
 and the provider capabilities. Providers differ in more than their API
-shape: the current Anthropic API rejects sampling parameters entirely,
-base_url semantics vary (bare origin vs. URL with /v1), and only some
-chat models accept the OpenAI-style timeout controls.
+shape: base_url semantics vary (bare origin vs. URL with /v1), and only
+some chat models accept the OpenAI-style timeout controls.
+
+Sampling parameters are never offered: the Anthropic API rejects them on
+every model and the OpenAI reasoning models reject temperature, so no
+provider gets a temperature field.
 
 The endpoint response is the intersection of declared providers and
 installed langchain integration packages, so a provider appears only when
@@ -50,8 +53,8 @@ from typing import Any, Optional
 # Field types the web UI knows how to render.
 FIELD_TYPES = ("string", "int", "float", "bool", "secret", "select")
 
-# Fields shared by every provider. ``temperature`` and ``request_timeout``
-# are dropped per provider by capability (see _PROVIDER_CAPABILITY_FILTERS).
+# Fields shared by every provider. ``request_timeout`` is dropped per
+# provider by capability (see _PROVIDER_CAPABILITY_FILTERS).
 _COMMON_FIELDS: list[dict[str, Any]] = [
     {
         "name": "model",
@@ -91,14 +94,6 @@ _COMMON_FIELDS: list[dict[str, Any]] = [
         "options": ["conservative", "balanced", "aggressive"],
     },
     {
-        "name": "temperature",
-        "type": "float",
-        "required": False,
-        "label": "Temperature",
-        "help": "Sampling randomness, 0.0 to 2.0",
-        "default": 0.7,
-    },
-    {
         "name": "max_tokens",
         "type": "int",
         "required": False,
@@ -135,7 +130,6 @@ _COMMON_FIELDS: list[dict[str, Any]] = [
 
 # Fields hidden when the capability is False.
 _PROVIDER_CAPABILITY_FILTERS = {
-    "temperature": "sampling",
     "request_timeout": "request_controls",
 }
 
@@ -147,7 +141,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "DeepSeek",
         "integration_module": "langchain_deepseek",
         "capabilities": {
-            "sampling": True,
             "request_controls": True,
             "reasoning_toggle": True,
         },
@@ -169,10 +162,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
     "anthropic": {
         "display_name": "Anthropic",
         "integration_module": "langchain_anthropic",
-        # The Anthropic API (2026-10-21+) rejects sampling parameters on
-        # every model, so the UI must not offer a temperature field.
         "capabilities": {
-            "sampling": False,
             "request_controls": True,
             "reasoning_toggle": False,
         },
@@ -198,7 +188,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "OpenAI",
         "integration_module": "langchain_openai",
         "capabilities": {
-            "sampling": True,
             "request_controls": True,
             "reasoning_toggle": False,
         },
@@ -221,7 +210,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         # Accepts timeout/max_retries: without them its SDK sets no HTTP
         # read timeout and a wedged connection hangs the turn forever.
         "capabilities": {
-            "sampling": True,
             "request_controls": True,
             "reasoning_toggle": False,
         },

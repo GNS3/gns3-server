@@ -68,7 +68,6 @@ from gns3server.agent.gns3_copilot.agent.model_factory import (
     create_base_model,
     create_base_model_with_tools,
     create_title_model,
-    temperature_override,
 )
 from gns3server.agent.gns3_copilot.gns3_client import GNS3TopologyTool
 from gns3server.agent.gns3_copilot.gns3_client.context_helpers import (
@@ -582,10 +581,7 @@ def generate_title(state: MessagesState, config: RunnableConfig | None = None) -
         # Call the title generation model (create fresh instance for each call)
         try:
             title_model = create_title_model(llm_config=llm_config)
-            response = title_model.invoke(
-                title_prompt_messages,
-                config=temperature_override(llm_config),
-            )
+            response = title_model.invoke(title_prompt_messages)
             raw_content = response.text
 
             new_title = raw_content.strip()

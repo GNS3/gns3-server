@@ -61,7 +61,7 @@ def test_title_request_ends_with_user_message(monkeypatch) -> None:
     # flattened to text.
     assert "User: hello" in messages[-1].content
     assert "Assistant: Hi there, how can I help?" in messages[-1].content
-    # Anthropic gets no sampling override (temperature is deprecated).
+    # No runtime sampling override is passed anymore (none at all is sent).
     assert config is None
 
 

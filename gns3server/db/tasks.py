@@ -328,7 +328,7 @@ async def get_user_llm_config_full(user_id: str, app: FastAPI) -> Optional[dict]
                 "group_name": default_config.get("group_name"),
                 "user_id": str(full_config.user_id) if full_config.user_id else None,
                 "group_id": str(full_config.group_id) if full_config.group_id else None,
-                **config_data,  # provider, api_key, model, temperature, etc.
+                **config_data,  # provider, api_key, model, etc.
             }
 
             # Validate required fields

@@ -41,7 +41,6 @@ class LLMModelConfigData(BaseModel):
     provider: str = Field(..., description="LLM provider (e.g., 'openai', 'anthropic', 'ollama')")
     base_url: str = Field(..., description="API base URL")
     model: str = Field(..., description="Model name")
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Temperature parameter")
     api_key: Optional[str] = Field(None, description="API key (will be encrypted)")
     max_tokens: Optional[int] = Field(None, gt=0, description="Max tokens for generation")
     context_limit: int = Field(
@@ -89,7 +88,6 @@ class LLMModelConfigCreate(BaseModel):
     provider: str = Field(..., description="LLM provider")
     base_url: str = Field(..., description="API base URL")
     model: str = Field(..., description="Model name")
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     api_key: Optional[str] = None
     max_tokens: Optional[int] = Field(None, gt=0)
     context_limit: int = Field(
@@ -138,7 +136,6 @@ class LLMModelConfigUpdate(BaseModel):
     provider: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
-    temperature: Optional[float] = Field(None, ge=0.0, le=2.0)
     api_key: Optional[str] = None
     max_tokens: Optional[Union[int, str]] = Field(None, description="Max tokens for generation (can be null)")
     context_limit: Optional[int] = Field(
@@ -206,7 +203,6 @@ class LLMModelConfigDataWithoutSecret(BaseModel):
     provider: str = Field(..., description="LLM provider (e.g., 'openai', 'anthropic', 'ollama')")
     base_url: str = Field(..., description="API base URL")
     model: str = Field(..., description="Model name")
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Temperature parameter")
     api_key: Optional[str] = Field(None, description="API key (always hidden in API responses)")
     max_tokens: Optional[int] = Field(None, gt=0, description="Max tokens for generation")
     context_limit: int = Field(
@@ -294,7 +290,6 @@ class LLMModelConfigListResponse(BaseModel):
 class ProviderCapabilities(BaseModel):
     """What a provider supports. Drives which UI blocks are rendered."""
 
-    sampling: bool = Field(True, description="Provider accepts temperature; False hides the temperature field")
     request_controls: bool = Field(
         False, description="Provider chat model accepts timeout/retry controls; False hides request_timeout"
     )

@@ -50,14 +50,15 @@ class TestProviderSchemaEndpoint:
         assert "ollama" not in providers
         assert "aws" not in providers
 
-    async def test_anthropic_schema_hides_temperature(self, client, app) -> None:
-        response = await client.get(app.url_path_for("get_llm_provider_schemas") + "?provider=anthropic")
+    async def test_no_provider_schema_offers_temperature(self, client, app) -> None:
+        """Sampling parameters are gone entirely: Anthropic rejects them on
+        every model, OpenAI reasoning models reject temperature."""
+        response = await client.get(app.url_path_for("get_llm_provider_schemas"))
 
         assert response.status_code == 200
-        data = response.json()
-        assert data["total"] == 1
-        field_names = [f["name"] for f in data["providers"][0]["fields"]]
-        assert "temperature" not in field_names
+        for provider in response.json()["providers"]:
+            field_names = [f["name"] for f in provider["fields"]]
+            assert "temperature" not in field_names
 
     async def test_unknown_provider_filter_is_empty(self, client, app) -> None:
         response = await client.get(app.url_path_for("get_llm_provider_schemas") + "?provider=bogus")

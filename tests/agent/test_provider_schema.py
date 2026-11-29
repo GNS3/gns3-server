@@ -12,13 +12,11 @@ from gns3server.agent.gns3_copilot import provider_schema
 from gns3server.agent.gns3_copilot.agent import model_factory
 
 
-def test_anthropic_hides_sampling_and_hints_bare_origin() -> None:
+def test_anthropic_hints_bare_origin() -> None:
     schema = provider_schema.provider_schema("anthropic")
 
     assert schema is not None
     field_names = [f["name"] for f in schema["fields"]]
-    # The Anthropic API rejects sampling parameters on every model
-    assert "temperature" not in field_names
     assert "request_timeout" in field_names
 
     base_url = next(f for f in schema["fields"] if f["name"] == "base_url")
@@ -35,12 +33,10 @@ def test_anthropic_hides_sampling_and_hints_bare_origin() -> None:
     assert "options" not in model
 
 
-def test_deepseek_keeps_temperature_and_documents_v1() -> None:
+def test_deepseek_documents_v1_origin() -> None:
     schema = provider_schema.provider_schema("deepseek")
 
     assert schema is not None
-    field_names = [f["name"] for f in schema["fields"]]
-    assert "temperature" in field_names
     base_url = next(f for f in schema["fields"] if f["name"] == "base_url")
     assert base_url["placeholder"] == "https://api.deepseek.com/v1"
     assert base_url["default"] == "https://api.deepseek.com/v1"
@@ -66,7 +62,6 @@ def test_openai_schema_prefills_v1_origin_and_context() -> None:
 
     assert schema is not None
     field_names = [f["name"] for f in schema["fields"]]
-    assert "temperature" in field_names
     assert "request_timeout" in field_names
 
     base_url = next(f for f in schema["fields"] if f["name"] == "base_url")
@@ -87,7 +82,6 @@ def test_google_genai_schema_gets_request_controls() -> None:
     # The timeout bounds the request: the google SDK sets no read timeout
     # on its own, so a wedged connection would hang the turn forever
     assert "request_timeout" in field_names
-    assert "temperature" in field_names
 
     base_url = next(f for f in schema["fields"] if f["name"] == "base_url")
     assert base_url["default"] == "https://generativelanguage.googleapis.com"
@@ -123,13 +117,16 @@ def test_registry_capabilities_match_model_factory() -> None:
     """Single-source-of-truth guard: registry capabilities and the runtime
     provider constants in model_factory must never drift apart."""
     for provider, entry in provider_schema.PROVIDER_REGISTRY.items():
-        capabilities = entry["capabilities"]
-        if capabilities["sampling"]:
-            assert provider not in model_factory._NO_SAMPLING_PARAMS_PROVIDERS
-        else:
-            assert provider in model_factory._NO_SAMPLING_PARAMS_PROVIDERS
-        if capabilities["request_controls"]:
+        if entry["capabilities"]["request_controls"]:
             assert provider in model_factory._REQUEST_CONTROL_PROVIDERS
+
+
+def test_no_provider_offers_temperature() -> None:
+    """Sampling parameters are gone entirely: the Anthropic API rejects
+    them on every model and the OpenAI reasoning models reject temperature.
+    No provider schema may offer a temperature field again."""
+    for schema in provider_schema.available_provider_schemas():
+        assert "temperature" not in [f["name"] for f in schema["fields"]]
 
 
 def test_build_models_request_anthropic_uses_x_api_key() -> None:
