@@ -61,6 +61,7 @@ def test_unknown_provider_has_no_schema() -> None:
 
 
 def test_openai_schema_prefills_v1_origin_and_context() -> None:
+    """OpenAI placeholder reflects the current GPT-6 lineup."""
     schema = provider_schema.provider_schema("openai")
 
     assert schema is not None
@@ -70,12 +71,12 @@ def test_openai_schema_prefills_v1_origin_and_context() -> None:
 
     base_url = next(f for f in schema["fields"] if f["name"] == "base_url")
     assert base_url["default"] == "https://api.openai.com/v1"
-    # GPT-5 family: 400K total context, not the shared 1M default
+    # GPT-6 family: 1.05M context, the shared 1M default fits
     context_limit = next(f for f in schema["fields"] if f["name"] == "context_limit")
-    assert context_limit["default"] == 400
+    assert context_limit["default"] == 1000
 
     model = next(f for f in schema["fields"] if f["name"] == "model")
-    assert model["placeholder"] == "gpt-5.2"
+    assert model["placeholder"] == "gpt-6.2-sol"
 
 
 def test_google_genai_schema_hides_request_controls() -> None:

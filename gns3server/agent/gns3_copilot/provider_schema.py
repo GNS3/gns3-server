@@ -203,15 +203,12 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             "reasoning_toggle": False,
         },
         "placeholders": {
-            "model": "gpt-5.2",
+            "model": "gpt-6.2-sol",
             "base_url": "https://api.openai.com/v1",
         },
         # Pre-filled values (placeholder is only greyed hint text, never data)
         "defaults": {
             "base_url": "https://api.openai.com/v1",
-            # GPT-5 family: 400K total context (272K input + 128K output),
-            # so the shared 1M default would over-trim nothing but overflow
-            "context_limit": 400,
         },
         "models_api": {
             "path": "/models",
