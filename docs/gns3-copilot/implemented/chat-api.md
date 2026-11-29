@@ -610,11 +610,11 @@ data: {"type": "done", "session_id": "d7e76375-6960-419a-9367-211ef64af877"}
 ```
 POST /abort → set_abort_flag(session_id)
          ↓
-Graph conditional edge checks flag
+TurnControlMiddleware checks the flag (before each model call / after each response)
          ↓
     ┌─ Has pending tool_calls?
-    │   YES → abort_handler_node (generates placeholder ToolMessages)
-    │   NO  → END directly
+    │   YES → answered with {"status": "aborted"} ToolMessages, jump to end
+    │   NO  → jump to end directly
     ↓
 Stream ends → yields aborted tool_end events → done
 ```
@@ -764,95 +764,61 @@ OpenAI-compatible message model.
 
 **Implementation Location**: `utils/message_converters.py`
 
-### LangGraph Agent (gns3_copilot.py)
+### Agent Runtime (create_agent + middleware)
 
-**File**: `gns3server/agent/gns3_copilot/agent/gns3_copilot.py`
+**Files**: `agent/gns3_copilot.py` (assembly) + `agent/middleware.py` (copilot middleware)
 
-**Responsibility**: LangGraph-based workflow orchestration for AI conversation
+**Responsibility**: Assembles the conversation loop on the stock LangChain `create_agent` runtime: the maintained model + tool loop with three copilot middleware. There are no hand-written graph nodes or conditional edges anymore.
 
-**Graph Nodes**:
+**The loop** (one round): `before_model` hook → model node → `after_model` hook → tools node → back to the loop entry. Middleware hooks are plain graph nodes, so each round costs several super-steps; the LangGraph recursion limit is derived from the step budget with headroom for them.
 
-1. **llm_call Node**: Invokes LLM with tools and conversation history
-   - Injects topology information into system prompt
-   - Handles message trimming for context window management
-   - Selects tools based on copilot mode (`teaching_assistant` vs `lab_automation_assistant`)
-   - Creates fresh model instance with tools for each call
+**Copilot Middleware**:
 
-2. **tool_node Function**: Executes tool calls and returns results
-   - **Critical**: Serializes tool output to JSON before creating ToolMessage
-   - This ensures both SSE streaming and history storage use consistent JSON format
-   - Implementation:
-     ```python
-     # Serialize observation to JSON string if it's not already a string
-     if not isinstance(observation, str):
-         observation = json.dumps(observation, ensure_ascii=False, indent=2)
+1. **CopilotRequestMiddleware** (`wrap_model_call`): per-request preparation, runs in a worker thread (the synchronous topology fetch must not block the event loop)
+   - Fresh model instance from the user's LLM config on every call
+   - Selects the mode tool list, narrowed to the user's visible MCP tools
+   - System prompt with a live topology snapshot; replayed thinking blocks stripped; history trimmed to the context budget
+   - When the budget ran out: binds no tools and appends the wrap-up instruction (final summary call)
 
-     tool_msg = ToolMessage(
-         content=observation,  # Always JSON string format
-         tool_call_id=tool_call["id"],
-         name=tool_call["name"],
-         metadata={"created_at": datetime.utcnow().isoformat()},
-     )
-     ```
+2. **TurnControlMiddleware** (`before_model` / `after_model`): loop control
+   - Counts model calls in state (`model_calls`); at the wrap-up threshold the next call runs without tools so the turn ends with a text answer instead of a silent stop
+   - Abort: checks the session abort flag before each model call and after every response; pending tool calls get `{"status": "aborted"}` ToolMessage answers to keep the checkpoint consistent
 
-3. **title_generator_node** (`generate_title` function): Auto-generates conversation title on first interaction
-   - Uses a separate lightweight LLM (title_model) to generate a title from the first user message and assistant response
-   - Title is truncated to 40 characters max
-   - Fallback: uses first 30 chars of user's message if title generation fails
-   - This node is **filtered out** from statistics and SSE streaming (internal use only)
+3. **ToolOutputMiddleware** (`wrap_tool_call`): JSON-serializes non-string tool output and stamps `created_at` metadata on every ToolMessage
 
-4. **abort_handler_node**: Handles abort when pending tool_calls exist
-   - Generates placeholder `ToolMessage` with `{"status": "aborted"}` content
-   - Ensures message history consistency and prevents checkpoint corruption
-   - Only triggered when abort flag is set and the last AI message has tool_calls
-
-**Conditional Edges (Routing Functions)**:
-
-- **should_continue** (after `llm_call`): Routes to `tool_node`, `title_generator_node`, `abort_handler_node`, or `END` based on:
-  1. Check abort flag → `abort_handler_node` (if pending tool_calls) or `END`
-  2. Has tool_calls → `tool_node`
-  3. First interaction without title → `title_generator_node`
-  4. Otherwise → `END`
-
-- **recursion_limit_continue** (after `tool_node`): Routes to `llm_call`, `budget_wrapup` or `END` based on:
-  1. Check abort flag → `END`
-  2. Remaining steps < 4 → `budget_wrapup` (one final summary call, no tools)
-  3. Otherwise → `llm_call`
-
-**State** (`MessagesState`):
-- `messages`: Conversation messages (cumulative with `operator.add`)
-- `llm_calls`: LLM invocation counter
-- `remaining_steps`: LangGraph managed value (`recursion_limit - step`); the limit is the per-mode default or `max_steps` from the LLM config. Passing it in inputs has no effect
-- `budget_exhausted`: Set by `budget_wrapup`, reset at the start of every user turn
-- `conversation_title`: Auto-generated title
-- `topology_info`: GNS3 project topology data
-- `session_id`: Session identifier (for abort tracking)
-- `abort`: Abort flag
+**State** (`CopilotState`, extends create_agent's `AgentState`):
+- `messages`: Conversation messages (managed by create_agent)
+- `budget_exhausted`: Set when the wrap-up call is armed, reset at the start of every user turn
+- `model_calls`: Model calls made this turn (budget bookkeeping)
+- `model_call_budget`: The per-turn budget (per-mode default or `max_steps` from the LLM config)
+- `session_id` / `project_id`: For abort tracking and topology injection
 
 **Copilot Modes**:
 
-The agent supports two tool sets, selected by `copilot_mode` in the user's LLM configuration:
+The agent supports three tool sets, selected by `copilot_mode` in the user's LLM configuration:
 
-| Mode | Tools | Description |
-|------|-------|-------------|
-| `teaching_assistant` (default) | GNS3Template, GNS3CreateNode, GNS3Link, GNS3StartNode, GNS3UpdateNodeName, device_show_run, PacketCapture, DeviceSkills | Read-only diagnostic + node creation |
-| `lab_automation_assistant` | All teaching_assistant tools + node_stop, node_suspend, device_config_send, vpcs_config_set | Full diagnostic + configuration tools |
+| Mode | Description |
+|------|-------------|
+| `teaching_assistant` (default) | Read-only diagnostics + topology building + traffic-insight markers |
+| `lab_automation_assistant` | Full diagnostic + configuration tools, lifecycle control, snapshots |
+| `troubleshooting_injection` | Fault injection + the capture loop (inject → capture → verify) |
 
-**Why Serialize in tool_node?**
+The full per-mode tool lists live in the feature docs (`node-control-tools.md`, `fault-injection-overview.en.md`).
 
-- **SSE Streaming**: `on_tool_end` event receives `ToolMessage.content` directly
+**Why Serialize tool output?**
+
+- **SSE Streaming**: the `tool_end` chunk receives `ToolMessage.content` directly
 - **History Storage**: ToolMessages are persisted to checkpoint database
 - **Consistency**: Both paths use the same JSON format
 
-Without serialization, LangChain would convert dict/list to Python str() representation
-(single quotes, non-JSON format) when saving to history.
+Without serialization, LangChain would convert dict/list to Python str() representation (single quotes, non-JSON format) when saving to history.
 
 **Tool Output Data Flow**:
 
 ```
 Tool.invoke() → dict/list
          ↓
-tool_node() → json.dumps() → JSON string
+ToolOutputMiddleware → json.dumps() → JSON string
          ↓
 ToolMessage(content=JSON_string)
          ↓
@@ -895,10 +861,10 @@ ToolMessage(content=JSON_string)
 - Statistics logic doesn't depend on converted SSE chunk, gets directly from original events
 
 **Key Event Handling**:
-- `on_chat_model_start`: LLM call count +1 (excludes `title_generator_node`)
-- `on_chat_model_end`: Extract token usage via `response.usage_metadata` → `output.usage_metadata` → data fields (excludes `title_generator_node`), AI message count +1 (once per turn via `ai_response_counted` flag)
+- `on_chat_model_start`: LLM call count +1
+- `on_chat_model_end`: Extract token usage via `response.usage_metadata` → `output.usage_metadata` → data fields, AI message count +1 (once per turn via `ai_response_counted` flag)
 - `on_tool_end`: Tool message count +1
-- `on_chat_model_stream`: Processed by `ToolCallStreamAccumulator` for progressive tool call arguments (excludes `title_generator_node` from SSE output)
+- `on_chat_model_stream`: Processed by `ToolCallStreamAccumulator` for progressive tool call arguments
 - Abort flag is cleared at stream start, checked during streaming for graceful termination
 
 **Implementation Location**: `agent_service.py`

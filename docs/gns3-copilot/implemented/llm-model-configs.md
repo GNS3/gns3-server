@@ -330,9 +330,9 @@ Surface these messages to the user verbatim — for a retired model name Google'
 | `api_key` | string | API key (auto-encrypted) |
 | `max_tokens` | integer | **⚠️ Reserved for future use, not currently implemented** |
 | `context_strategy` | string | Context trimming strategy: "conservative" (60%), "balanced" (75%), "aggressive" (85%). Default: "balanced" |
-| `copilot_mode` | string | GNS3-Copilot mode: "teaching_assistant" (diagnostics only, default) or "lab_automation_assistant" (full configuration access) |
-| `max_steps` | integer | Step budget of one copilot turn, as the LangGraph recursion limit (1 LLM call + 1 tool run = 2 steps). Defaults: 25 teaching_assistant, 50 lab_automation_assistant, 100 troubleshooting_injection |
-| `request_timeout` | number | LLM request timeout in seconds (all four declared providers). Default 120. A silent connection fails fast instead of waiting for the SDK default of 600s |
+| `copilot_mode` | string | GNS3-Copilot mode: "teaching_assistant" (diagnostics only, default), "lab_automation_assistant" (full configuration access) or "troubleshooting_injection" (fault injection for training) |
+| `max_steps` | integer | Step budget of one copilot turn, counted in model calls (1 LLM call + 1 tool run = 2 steps). The LangGraph recursion limit is derived from it as a safety net. Defaults: 25 teaching_assistant, 50 lab_automation_assistant, 100 troubleshooting_injection |
+| `request_timeout` | number | LLM request timeout in seconds (all four declared providers). Default 120. A silent connection fails fast instead of waiting for the SDK default of 600s. Transient transport failures (timeouts, connection cuts, 429/5xx) are retried up to 4 times with exponential backoff |
 | `is_default` | boolean | Set as default (default: false) |
 
 **Important Notes:**
