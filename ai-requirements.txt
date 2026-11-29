@@ -46,6 +46,6 @@ psycopg-pool>=3.3.3
 
 # Skills Repository Management
 PyYAML>=6.0.3
-GitPython>=3.1.0
+GitPython>=3.2.1
 
 # Note: httpx is only for testing (in dev-requirements.txt)
