@@ -152,5 +152,36 @@ cd "$GNS3SERVER_DIR"
 git add -A gns3server/static/web-ui
 if [[ -n "$TAG" ]]
 then
-  git commit -m "Bundle web-ui ${TAG}: https://github.com/GNS3/gns3-web-ui/releases#release-${TAG}"
+  if git diff --cached --quiet -- gns3server/static/web-ui
+  then
+    echo "No bundled web-ui changes to submit."
+    exit 0
+  fi
+
+  if ! command -v gh >/dev/null 2>&1
+  then
+    echo "Error: GitHub CLI (gh) is required to create a pull request."
+    exit 1
+  fi
+
+  BASE_BRANCH=$(git branch --show-current)
+  if [[ -z "$BASE_BRANCH" ]]
+  then
+    echo "Error: Cannot create a pull request from a detached HEAD."
+    exit 1
+  fi
+
+  PR_BRANCH="feat/bundle-web-ui-${TAG//\//-}"
+  PR_TITLE="feat(web-ui): bundle web-ui ${TAG}"
+  PR_BODY="Bundles web-ui ${TAG} from https://github.com/GNS3/gns3-web-ui/releases#release-${TAG}"
+
+  git switch -c "$PR_BRANCH"
+  git commit --only -m "$PR_TITLE" -- gns3server/static/web-ui
+  git push --set-upstream origin "$PR_BRANCH"
+  gh pr create \
+    --repo GNS3/gns3-server \
+    --base "$BASE_BRANCH" \
+    --head "$PR_BRANCH" \
+    --title "$PR_TITLE" \
+    --body "$PR_BODY"
 fi
