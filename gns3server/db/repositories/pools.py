@@ -26,6 +26,7 @@ from sqlalchemy.orm import selectinload
 
 import gns3server.db.models as models
 from gns3server import schemas
+from gns3server.db.models.pools import resource_pool_map
 from gns3server.db.rbac_state import RbacState
 
 from .base import BaseRepository
@@ -73,9 +74,10 @@ class ResourcePoolsRepository(BaseRepository):
 
     async def delete_resource(self, resource_id: UUID) -> bool:
         """
-        Delete a resource.
+        Delete a resource and its resource pool associations.
         """
 
+        await self._db_session.execute(delete(resource_pool_map).where(resource_pool_map.c.resource_id == resource_id))
         query = delete(models.Resource).where(models.Resource.resource_id == resource_id)
         result = await self._db_session.execute(query)
         await self._db_session.commit()
