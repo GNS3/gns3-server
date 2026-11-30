@@ -86,9 +86,9 @@ class CrashReport:
                 "os:linux": distro.name(pretty=True),
             }
 
-            with sentry_sdk.configure_scope() as scope:
-                for key, value in tags.items():
-                    scope.set_tag(key, value)
+            scope = sentry_sdk.get_isolation_scope()
+            for key, value in tags.items():
+                scope.set_tag(key, value)
 
             extra_context = {
                 "python:version": f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}",
@@ -116,9 +116,8 @@ class CrashReport:
                     except OSError:
                         pass
 
-            with sentry_sdk.configure_scope() as scope:
-                for key, value in extra_context.items():
-                    scope.set_extra(key, value)
+            for key, value in extra_context.items():
+                scope.set_extra(key, value)
 
     def capture_exception(self, request=None):
 
@@ -143,7 +142,7 @@ class CrashReport:
             try:
                 if request:
                     # add specific extra request information
-                    with sentry_sdk.push_scope() as scope:
+                    with sentry_sdk.new_scope() as scope:
                         scope.set_extra("method", request.method)
                         scope.set_extra("url", request.path)
                         scope.set_extra("json", request.json)
