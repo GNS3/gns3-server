@@ -50,9 +50,6 @@ dedicated test (tests/agent/test_provider_schema.py).
 import importlib.util
 from typing import Any, Optional
 
-# Field types the web UI knows how to render.
-FIELD_TYPES = ("string", "int", "float", "bool", "secret", "select")
-
 # Fields shared by every provider. ``request_timeout`` is dropped per
 # provider by capability (see _PROVIDER_CAPABILITY_FILTERS).
 _COMMON_FIELDS: list[dict[str, Any]] = [

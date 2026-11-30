@@ -40,12 +40,22 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from uuid import uuid4
 
 import aiosqlite
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from gns3server.agent.gns3_copilot.agent.gns3_copilot import (
-    agent_builder,
+    build_copilot_agent,
+    graph_recursion_limit,
     resolve_recursion_limit,
+)
+from gns3server.agent.gns3_copilot.agent.middleware import (
+    check_abort_flag,
+    clear_abort_flag,
+    set_abort_flag,
+)
+from gns3server.agent.gns3_copilot.agent.title_generator import (
+    DEFAULT_CONVERSATION_TITLE,
+    generate_conversation_title,
 )
 from gns3server.agent.gns3_copilot.chat_sessions_repository import (
     ChatSessionsRepository,
@@ -95,10 +105,6 @@ class AgentService:
         Args:
             session_id: Session identifier
         """
-        from gns3server.agent.gns3_copilot.agent.gns3_copilot import (
-            set_abort_flag,
-        )
-
         set_abort_flag(session_id)
         log.info("Abort signal set for session: %s", session_id)
 
@@ -214,7 +220,7 @@ class AgentService:
         """Get or compile the LangGraph agent."""
         if self._graph is None:
             checkpointer = await self._get_checkpointer()
-            self._graph = agent_builder.compile(checkpointer=checkpointer)
+            self._graph = build_copilot_agent(checkpointer=checkpointer)
             log.info("LangGraph agent compiled for project: %s", self.project_path)
         return self._graph
 
@@ -285,13 +291,20 @@ class AgentService:
             )
 
         # Build config - only thread-safe identifiers
-        # The recursion limit is the step budget of one user turn: the
-        # per-mode default, or max_steps from the LLM model config when set.
-        # RemainingSteps is a managed value derived from this limit; passing
-        # it in inputs has no effect.
+        # The turn budget is the per-mode default, or max_steps from the
+        # LLM model config when set (1 LLM call + 1 tool run = 2 steps).
+        # The middleware enforces it by counting model calls; the LangGraph
+        # recursion limit is only the safety net and must be enlarged to
+        # cover the middleware hook nodes (see graph_recursion_limit).
         copilot_mode = (llm_config or {}).get("copilot_mode", "teaching_assistant").lower()
-        recursion_limit = resolve_recursion_limit(llm_config)
-        log.debug("Using recursion_limit %d for copilot_mode %s", recursion_limit, copilot_mode)
+        turn_budget = resolve_recursion_limit(llm_config)
+        recursion_limit = graph_recursion_limit(turn_budget)
+        log.debug(
+            "Using turn budget %d (recursion_limit %d) for copilot_mode %s",
+            turn_budget,
+            recursion_limit,
+            copilot_mode,
+        )
 
         config = {
             "configurable": {
@@ -307,6 +320,9 @@ class AgentService:
 
         # Build inputs. budget_exhausted is reset per user turn: the
         # checkpoint keeps it from a previous turn that ended on a summary.
+        # session_id/project_id ride in state for the abort middleware and
+        # the topology injection; model_calls/model_call_budget drive the
+        # step budget bookkeeping.
         inputs = {
             "messages": [
                 HumanMessage(
@@ -315,17 +331,14 @@ class AgentService:
                     metadata={"created_at": datetime.utcnow().isoformat()},
                 )
             ],
-            "llm_calls": 0,
             "budget_exhausted": False,
+            "model_calls": 0,
+            "model_call_budget": turn_budget,
             "session_id": session_id,
-            "abort": False,
+            "project_id": project_id,
         }
 
         # Clear abort flag for this session at the start of stream
-        from gns3server.agent.gns3_copilot.agent.gns3_copilot import (
-            clear_abort_flag,
-        )
-
         clear_abort_flag(session_id)
         log.debug("Abort flag cleared for session: %s", session_id)
 
@@ -359,57 +372,47 @@ class AgentService:
 
                 # Track LLM calls and tokens
                 if event_type == "on_chat_model_start":
-                    # Filter out title_generator_node from statistics
-                    langgraph_node = event.get("metadata", {}).get("langgraph_node", "")
-                    if langgraph_node != "title_generator_node":
-                        llm_calls_count += 1
-                        log.debug("LLM call started, count=%d", llm_calls_count)
-                    else:
-                        log.debug("Skipping LLM call count for internal node: title_generator_node")
+                    llm_calls_count += 1
+                    log.debug("LLM call started, count=%d", llm_calls_count)
 
                 elif event_type == "on_chat_model_end":
-                    # Filter out title_generator_node from token counting
-                    langgraph_node = event.get("metadata", {}).get("langgraph_node", "")
-                    if langgraph_node == "title_generator_node":
-                        log.debug("Skipping token counting for internal node: title_generator_node")
-                    else:
-                        # Extract token usage from response metadata
-                        # Try multiple possible locations where token usage
-                        # might be stored
-                        token_info_found = False
+                    # Extract token usage from response metadata
+                    # Try multiple possible locations where token usage
+                    # might be stored
+                    token_info_found = False
 
-                        # Method 1: response.usage_metadata
-                        response = data.get("response", {})
-                        if hasattr(response, "usage_metadata"):
-                            usage = response.usage_metadata
+                    # Method 1: response.usage_metadata
+                    response = data.get("response", {})
+                    if hasattr(response, "usage_metadata"):
+                        usage = response.usage_metadata
+                        if usage:
+                            input_tokens += usage.get("input_tokens", 0)
+                            output_tokens += usage.get("output_tokens", 0)
+                            token_info_found = True
+
+                    # Method 2: output.usage_metadata
+                    if not token_info_found:
+                        output_msg = data.get("output", {})
+                        if hasattr(output_msg, "usage_metadata"):
+                            usage = output_msg.usage_metadata
                             if usage:
                                 input_tokens += usage.get("input_tokens", 0)
                                 output_tokens += usage.get("output_tokens", 0)
                                 token_info_found = True
 
-                        # Method 2: output.usage_metadata
-                        if not token_info_found:
-                            output_msg = data.get("output", {})
-                            if hasattr(output_msg, "usage_metadata"):
-                                usage = output_msg.usage_metadata
-                                if usage:
-                                    input_tokens += usage.get("input_tokens", 0)
-                                    output_tokens += usage.get("output_tokens", 0)
-                                    token_info_found = True
+                    # Method 3: Check data directly for token usage fields
+                    if not token_info_found:
+                        if "input_tokens" in data:
+                            input_tokens += data.get("input_tokens", 0)
+                        if "output_tokens" in data:
+                            output_tokens += data.get("output_tokens", 0)
+                        if "input_tokens" in data or "output_tokens" in data:
+                            token_info_found = True
 
-                        # Method 3: Check data directly for token usage fields
-                        if not token_info_found:
-                            if "input_tokens" in data:
-                                input_tokens += data.get("input_tokens", 0)
-                            if "output_tokens" in data:
-                                output_tokens += data.get("output_tokens", 0)
-                            if "input_tokens" in data or "output_tokens" in data:
-                                token_info_found = True
-
-                        # Count AI response as one message (only once per turn)
-                        if not ai_response_counted:
-                            message_count += 1
-                            ai_response_counted = True
+                    # Count AI response as one message (only once per turn)
+                    if not ai_response_counted:
+                        message_count += 1
+                        ai_response_counted = True
 
                 # Track tool messages
                 elif event_type == "on_tool_end":
@@ -420,16 +423,6 @@ class AgentService:
                 # Convert event to chunk for SSE streaming
                 # Use accumulator for on_chat_model_stream events to handle
                 # progressive tool calls
-
-                # Filter out internal nodes (title_generator_node) from
-                # streaming to frontend
-                langgraph_node = event.get("metadata", {}).get("langgraph_node", "")
-                if langgraph_node == "title_generator_node":
-                    # Skip all events from the title_generator_node (internal
-                    # use only)
-                    log.debug("Skipping event from internal node: title_generator_node")
-                    continue
-
                 if event_type == "on_chat_model_stream":
                     chunks = tool_call_accumulator.process_event(event)
                     for chunk in chunks:
@@ -444,14 +437,18 @@ class AgentService:
                     # Use stateless converter for other events
                     converted = self._convert_event_to_chunk(event, session_id)
                     if converted:
+                        # The ToolNode runtime does not surface the tool
+                        # call id in the event metadata; recover it from the
+                        # streamed tool call so the web UI can match the
+                        # executing/completed state to the tool call card.
+                        if converted.get("type") in ("tool_start", "tool_end"):
+                            converted["tool_call_id"] = tool_call_accumulator.tool_call_id_for(
+                                converted.get("tool_name", "")
+                            )
                         log.debug("Yielding chunk: type=%s", converted.get("type"))
                         yield converted
 
             # Check if stream was aborted and yield tool_end events for aborted tools
-            from gns3server.agent.gns3_copilot.agent.gns3_copilot import (
-                check_abort_flag,
-            )
-
             if check_abort_flag(session_id):
                 log.info("Stream aborted, yielding tool_end events: session_id=%s", session_id)
                 # Get final state to find aborted tool messages
@@ -487,18 +484,25 @@ class AgentService:
                 input_tokens + output_tokens,
             )
 
-            # Sync auto-generated title from checkpoint state
-            final_state = await graph.aget_state(config)
-            if final_state and "conversation_title" in final_state.values:
-                generated_title = final_state.values["conversation_title"]
-                current_session = await repo.get_session_by_thread(session_id)
-                if current_session and current_session.title != generated_title:
-                    await repo.update_session(thread_id=session_id, title=generated_title)
-                    log.info(
-                        "Auto-generated title synced: thread_id=%s, title=%s",
-                        session_id,
-                        generated_title,
-                    )
+            # Auto-generate the title on the first turn of a session. This
+            # used to be a graph node; it runs after the turn now (see
+            # title_generator.py) and writes straight to the session.
+            current_session = await repo.get_session_by_thread(session_id)
+            if current_session and current_session.title == DEFAULT_CONVERSATION_TITLE:
+                try:
+                    final_state = await graph.aget_state(config)
+                    messages = final_state.values.get("messages", []) if final_state else []
+                    if messages:
+                        generated_title = generate_conversation_title(messages, llm_config or {})
+                        if generated_title and generated_title != current_session.title:
+                            await repo.update_session(thread_id=session_id, title=generated_title)
+                            log.info(
+                                "Auto-generated title synced: thread_id=%s, title=%s",
+                                session_id,
+                                generated_title,
+                            )
+                except Exception as title_error:
+                    log.warning("Title generation failed for %s: %s", session_id, title_error)
 
         except Exception as e:
             log.error("Error in stream_chat: %s", e, exc_info=True)
@@ -530,8 +534,10 @@ class AgentService:
         if event_type == "on_tool_start":
             # Tool execution started
             # Extract tool_call_id from event metadata to associate with
-            # tool_call event
-            tool_call_id = event.get("metadata", {}).get("tool_call_id", "")
+            # the tool_call event. The ToolNode runtime carries the id but
+            # does not surface it in the event metadata, so the chunk keeps
+            # the empty string the web UI has always received.
+            tool_call_id = event.get("metadata", {}).get("tool_call_id") or ""
             return {
                 "type": "tool_start",
                 "tool_name": event.get("name", ""),
@@ -540,12 +546,14 @@ class AgentService:
             }
 
         elif event_type == "on_tool_end":
-            # Tool execution completed
-            # Extract tool output and convert to JSON string
+            # Tool execution completed. The create_agent ToolNode invokes
+            # tools with the full tool-call shape, and langchain 1.x answers
+            # that input with a ToolMessage whose content is the tool result
+            # already JSON-serialized. Unwrap it; raw dict/list outputs
+            # (direct tool invocation shape) are JSON-serialized here.
             output = data.get("output", "")
-            # Convert output to JSON string if it's not already a string
-            # This ensures dict/list outputs are properly serialized for
-            # frontend parsing
+            if isinstance(output, BaseMessage):
+                output = output.content
             if not isinstance(output, str):
                 output = json.dumps(output, ensure_ascii=False, indent=2)
             return {
@@ -571,6 +579,8 @@ class AgentService:
         config = {"configurable": {"thread_id": session_id}}
 
         try:
+            checkpointer = await self._get_checkpointer()
+            repo = ChatSessionsRepository(checkpointer.conn)
             graph = await self._get_graph()
             state = await graph.aget_state(config)
 
@@ -579,7 +589,10 @@ class AgentService:
                 for msg in state.values["messages"][-limit:]:
                     messages.append(self._convert_message_to_dict(msg))
 
-                title = state.values.get("conversation_title", "New Conversation")
+                # The title lives in the session row (it is generated by the
+                # agent service after the first turn, not inside the graph).
+                session = await repo.get_session_by_thread(session_id)
+                title = session.title if session else DEFAULT_CONVERSATION_TITLE
 
                 return {
                     "thread_id": session_id,

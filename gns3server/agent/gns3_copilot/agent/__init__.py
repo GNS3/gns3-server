@@ -31,7 +31,7 @@ network automation tasks using LangGraph workflow orchestration.
 
 """
 
-from .gns3_copilot import agent_builder
+from .gns3_copilot import build_copilot_agent
 
 # Dynamic version management
 try:
@@ -46,5 +46,5 @@ __description__ = "AI-powered network automation assistant for GNS3"
 __url__ = "https://github.com/yueguobin/gns3-copilot"
 
 __all__ = [
-    "agent_builder",
+    "build_copilot_agent",
 ]

@@ -113,7 +113,7 @@ sequenceDiagram
 
 ## Tool Registration
 
-The packet analysis tools are available in two copilot modes:
+The packet analysis tools are available in two of the three copilot modes:
 
 | Tool | Teaching Assistant | Lab Automation | Troubleshooting Injection |
 |------|:------------------:|:--------------:|:-------------------------:|

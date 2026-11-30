@@ -57,7 +57,14 @@ _STREAM_USAGE_PROVIDERS = frozenset({"openai", "deepseek", "anthropic"})
 # SDK retried on a fresh connection and got 200 OK in under a second).
 # 120s is long enough for a slow first token and short enough to fail fast.
 DEFAULT_REQUEST_TIMEOUT_S = 120.0
-DEFAULT_MAX_RETRIES = 1
+
+# 4 retries (5 attempts total) absorbs the transient transport cuts seen on
+# flaky network paths (TLS EOF, stalled reads, 429/5xx). The SDK retries
+# connection errors, timeouts and 5xx/429 with exponential backoff, never
+# 4xx client errors. Deliberately not higher: every timeout retry can burn
+# another 120s, so 10 attempts would mean a single model call could sit
+# ~20 minutes before surfacing an error.
+DEFAULT_MAX_RETRIES = 4
 
 
 def _request_controls(llm_config: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -245,54 +252,3 @@ def create_title_model(
     except Exception as e:
         logger.error("Failed to create title model: %s", e)
         raise RuntimeError(f"Failed to create title model: {e}") from e
-
-
-def create_model_with_tools(
-    model: Any,
-    tools: list[Any],
-) -> Any:
-    """
-    Bind tools to a model instance.
-
-    Args:
-        model: The base model instance.
-        tools: List of tools to bind to the model.
-
-    Returns:
-        Any: A model instance with tools bound (type varies by provider).
-
-    Raises:
-        RuntimeError: If tool binding fails.
-    """
-    try:
-        model_with_tools = model.bind_tools(tools)
-        logger.debug("Model bound with %d tools successfully", len(tools))
-        return model_with_tools
-    except Exception as e:
-        logger.error("Failed to bind tools to model: %s", e)
-        raise RuntimeError(f"Failed to bind tools to model: {e}") from e
-
-
-def create_base_model_with_tools(
-    tools: list[Any],
-    llm_config: Optional[dict[str, Any]] = None,
-) -> Any:
-    """
-    Create a fresh base model instance with tools bound.
-
-    This is a convenience function that combines creating the base model
-    and binding tools to it.
-
-    Args:
-        tools: List of tools to bind to the model.
-        llm_config: Configuration dictionary from database
-
-    Returns:
-        Any: A new model instance with tools bound (type varies by provider).
-
-    Raises:
-        ValueError: If required configuration fields are missing.
-        RuntimeError: If model creation or tool binding fails.
-    """
-    base_model = create_base_model(llm_config)
-    return create_model_with_tools(base_model, tools)
