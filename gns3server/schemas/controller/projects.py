@@ -17,7 +17,7 @@
 
 from datetime import datetime
 from enum import StrEnum
-from typing import List, Optional
+from typing import List, Literal, Optional, Union
 from uuid import UUID
 
 from pydantic import BaseModel, Field, HttpUrl, model_validator
@@ -75,6 +75,9 @@ class ProjectCreate(ProjectBase):
     """
 
     name: str
+    resource_pool_id: Optional[Union[UUID, Literal["none", ""]]] = Field(
+        None, description="Optional target resource pool to which the project should be assigned"
+    )
 
 
 class ProjectDuplicate(ProjectBase):
@@ -84,6 +87,10 @@ class ProjectDuplicate(ProjectBase):
 
     name: str
     reset_mac_addresses: Optional[bool] = Field(False, description="Reset MAC addresses for this project")
+    resource_pool_id: Optional[Union[UUID, Literal["none", ""]]] = Field(
+        None,
+        description="Optional target resource pool. If set to 'none' or empty, the duplicate will not belong to any pool. If omitted, source pool memberships are preserved.",
+    )
 
 
 class ProjectDistribute(ProjectBase):
