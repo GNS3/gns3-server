@@ -96,7 +96,10 @@ def test_nodes_inventory_carries_console_host():
 def test_links_summary_resolves_names_and_ports():
     """
     links_summary maps raw link endpoint lists to
-    {link_id, node_a, port_a, node_b, port_b} using port/adapter numbers.
+    {link_id, node_a, port_a, node_b, port_b, filters, suspend} using
+    port/adapter numbers; filters/suspend pass through from the link
+    ({} / False when the source omits them) so one topology call shows
+    the impairments already configured on each link.
     """
     pytest.importorskip("jwt", reason="ai-features extras not installed")
     from gns3server.agent.gns3_copilot.gns3_client.project_inventory import (
@@ -127,12 +130,22 @@ def test_links_summary_resolves_names_and_ports():
                 {"node_id": "n1", "port_number": 0, "adapter_number": 0},
                 {"node_id": "n2", "port_number": 0, "adapter_number": 0},
             ],
+            "filters": {"delay": [100, 10]},
+            "suspend": True,
         },
         # endpoint not resolvable → skipped, not an error
         {
             "link_id": "l2",
             "nodes": [
                 {"node_id": "missing", "port_number": 0, "adapter_number": 0},
+                {"node_id": "n2", "port_number": 0, "adapter_number": 0},
+            ],
+        },
+        # no filters/suspend in the source → defaults, not KeyError
+        {
+            "link_id": "l3",
+            "nodes": [
+                {"node_id": "n1", "port_number": 1, "adapter_number": 0},
                 {"node_id": "n2", "port_number": 0, "adapter_number": 0},
             ],
         },
@@ -146,7 +159,18 @@ def test_links_summary_resolves_names_and_ports():
             "port_a": "GigabitEthernet0/0",
             "node_b": "R2",
             "port_b": "Ethernet0",
-        }
+            "filters": {"delay": [100, 10]},
+            "suspend": True,
+        },
+        {
+            "link_id": "l3",
+            "node_a": "R1",
+            "port_a": "GigabitEthernet0/1",
+            "node_b": "R2",
+            "port_b": "Ethernet0",
+            "filters": {},
+            "suspend": False,
+        },
     ]
 
 

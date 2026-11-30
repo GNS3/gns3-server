@@ -46,6 +46,16 @@ class ToolCallStreamAccumulator:
         # Current active tool call being accumulated
         # Format: {"id": str, "name": str, "args_string": str}
         self._current_tool_call: Optional[Dict[str, str]] = None
+        # Last streamed tool call id per tool name. The ToolNode runtime does
+        # not surface the id in the on_tool_start/on_tool_end event metadata,
+        # so stream_chat looks it up here to put the real id on the
+        # tool_start/tool_end SSE chunks (the web UI matches tool execution
+        # state to the streamed tool call by this id).
+        self._ids_by_name: Dict[str, str] = {}
+
+    def tool_call_id_for(self, tool_name: str) -> str:
+        """Last streamed tool call id for the tool name, or "" if unknown."""
+        return self._ids_by_name.get(tool_name, "")
 
     def process_event(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
         """
@@ -89,6 +99,7 @@ class ToolCallStreamAccumulator:
                             "name": tc_name if tc_name else "UNKNOWN_TOOL",
                             "args_string": "",
                         }
+                        self._ids_by_name[self._current_tool_call["name"]] = tc_id
 
                         # Send initial tool_call event with empty args
                         chunks.append(
@@ -186,3 +197,4 @@ class ToolCallStreamAccumulator:
     def reset(self) -> None:
         """Reset the accumulator state"""
         self._current_tool_call = None
+        self._ids_by_name = {}

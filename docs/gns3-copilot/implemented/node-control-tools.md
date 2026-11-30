@@ -647,6 +647,7 @@ Note: These special node types are filtered out by template_list and won't appea
 - `node_start` / `node_stop` / `node_suspend` - Full lifecycle control
 - `node_console_exec` - Raw console access (works without a device_type tag)
 - `link_create` - Create links between nodes (native: port-name resolution)
+- `link_list` - Inspect links (carries each link's packet filters and suspend state)
 - `drawing_create_*` - Canvas annotations (text, rectangle, ellipse)
 - `device_show_run` - Execute show/display/debug commands (READ-ONLY)
 - `device_config_send` - Execute configuration commands (Jinja2 templates supported)

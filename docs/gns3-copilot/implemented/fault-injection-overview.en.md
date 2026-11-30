@@ -42,6 +42,10 @@ flowchart TB
 |---|---|---|---|
 | `injection_skill_get` | `registry.py` (skills module) | Query protocol-level fault definitions (config change commands) | troubleshooting_injection |
 | `link_update` | MCP tool via `tools_v2/mcp_bridge.py` | Link-layer fault injection (delay, loss, corruption, BPF) | troubleshooting_injection |
+| `link_list` / `link_get` | MCP tool via `tools_v2/mcp_bridge.py` | Read back the filters and suspend state already on a link | troubleshooting_injection |
+| `link_available_filters` | MCP tool via `tools_v2/mcp_bridge.py` | List the filter types accepted by THIS link (before link_update) | troubleshooting_injection |
+| `link_capture_start` / `link_capture_stop` / `link_capture_download` | MCP tool via `tools_v2/mcp_bridge.py` | Capture the link and download the pcap (inject → capture → verify loop) | troubleshooting_injection |
+| `marker_definition` | MCP tool via `tools_v2/mcp_bridge.py` | Packet markers highlighting matching traffic | troubleshooting_injection |
 | `device_config_send` | `gns3_client/device_config_commands.py` | Batch device config changes | troubleshooting_injection |
 | `device_show_run` | `gns3_client/device_show_commands.py` | Read device configurations (read-only) | troubleshooting_injection |
 | `gns3_topology_reader` | `gns3_client` | Get project topology information | troubleshooting_injection |

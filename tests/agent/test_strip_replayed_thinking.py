@@ -9,7 +9,7 @@ blocks fail signature validation; they are stripped before invoking.
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from gns3server.agent.gns3_copilot.agent import gns3_copilot as mod
+from gns3server.agent.gns3_copilot.agent import middleware as mod
 
 
 def test_plain_string_content_untouched():
