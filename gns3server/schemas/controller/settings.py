@@ -26,7 +26,7 @@ a secret leak at worst.
 """
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -232,7 +232,7 @@ class LDAPSettingsUpdate(BaseModel):
     user_attr_fullname: Optional[str] = None
     group_search_base: Optional[str] = None
     group_search_filter: Optional[str] = None
-    group_mapping: Optional[Dict[str, str]] = None
+    group_mapping: Optional[Dict[str, Union[str, List[str]]]] = None
     default_group: Optional[str] = None
     start_tls: Optional[bool] = None
     verify_cert: Optional[bool] = None

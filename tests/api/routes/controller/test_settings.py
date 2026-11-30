@@ -285,7 +285,7 @@ class TestSettingsRoutes:
                     "bind_dn": "cn=admin,dc=example,dc=com",
                     "bind_password": "placeholder_password",
                     "base_dn": "ou=users,dc=example,dc=com",
-                    "group_mapping": {"GNS3-Admins": "Administrators"},
+                    "group_mapping": {"vCenter Users": ["vCenter", "Users"]},
                 }
             },
         )
@@ -295,7 +295,7 @@ class TestSettingsRoutes:
         assert body["LDAP"]["uri"] == "ldaps://ldap.example.com:636"
         assert body["LDAP"]["bind_dn"] == "cn=admin,dc=example,dc=com"
         assert body["LDAP"]["bind_password"] == SECRET_MASK
-        assert body["LDAP"]["group_mapping"] == {"GNS3-Admins": "Administrators"}
+        assert body["LDAP"]["group_mapping"] == {"vCenter Users": ["vCenter", "Users"]}
         assert "LDAP.enabled" not in body["restart_required"]
 
         parsed = configparser.ConfigParser()
@@ -303,7 +303,7 @@ class TestSettingsRoutes:
         assert parsed["LDAP"]["enabled"] == "True"
         assert parsed["LDAP"]["uri"] == "ldaps://ldap.example.com:636"
         assert parsed["LDAP"]["bind_password"] == "placeholder_password"
-        assert json.loads(parsed["LDAP"]["group_mapping"]) == {"GNS3-Admins": "Administrators"}
+        assert json.loads(parsed["LDAP"]["group_mapping"]) == {"vCenter Users": ["vCenter", "Users"]}
 
     async def test_post_test_ldap_connection(self, app: FastAPI, client: AsyncClient, config: Config) -> None:
         from ldap3 import MOCK_SYNC, NONE, Connection, Server
