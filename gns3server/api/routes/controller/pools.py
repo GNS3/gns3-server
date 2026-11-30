@@ -32,6 +32,7 @@ from gns3server.controller.controller_error import ControllerBadRequestError, Co
 from gns3server.db.repositories.pools import ResourcePoolsRepository
 from gns3server.db.repositories.rbac import RbacRepository
 
+from .dependencies.authentication import get_current_active_user
 from .dependencies.database import get_repository
 from .dependencies.rbac import has_privilege
 
@@ -40,17 +41,36 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("", response_model=List[schemas.ResourcePool], dependencies=[Depends(has_privilege("Pool.Audit"))])
+@router.get("", response_model=List[schemas.ResourcePool])
 async def get_resource_pools(
+    current_user: schemas.User = Depends(get_current_active_user),
     pools_repo: ResourcePoolsRepository = Depends(get_repository(ResourcePoolsRepository)),
+    rbac_repo: RbacRepository = Depends(get_repository(RbacRepository)),
 ) -> List[models.ResourcePool]:
     """
-    Get all resource pools.
+    Get all resource pools accessible to the current user.
 
-    Required privilege: Pool.Audit
+    Superadmins and users with global Pool.Audit see all resource pools.
+    Other users see resource pools where they have an explicit ACE granting
+    Pool.Audit or Project.Allocate.
     """
 
-    return await pools_repo.get_resource_pools()
+    all_pools = await pools_repo.get_resource_pools()
+    if current_user.is_superadmin:
+        return all_pools
+
+    if await rbac_repo.check_user_has_privilege(current_user.user_id, "/pools", "Pool.Audit"):
+        return all_pools
+
+    accessible_pools = []
+    for pool in all_pools:
+        pool_path = f"/pools/{pool.resource_pool_id}"
+        if await rbac_repo.check_user_has_privilege(
+            current_user.user_id, pool_path, "Pool.Audit"
+        ) or await rbac_repo.check_user_has_privilege(current_user.user_id, pool_path, "Project.Allocate"):
+            accessible_pools.append(pool)
+
+    return accessible_pools
 
 
 @router.post(
