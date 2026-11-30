@@ -39,6 +39,20 @@ from .base import BaseRepository
 log = logging.getLogger(__name__)
 
 
+def _extract_managed_group_names(group_mapping: Any, default_group: Optional[str]) -> Set[str]:
+    names: Set[str] = set()
+    for v in group_mapping.values():
+        if isinstance(v, list):
+            names.update(str(x).strip() for x in v if x)
+        elif isinstance(v, str) and "," in v:
+            names.update(x.strip() for x in v.split(",") if x.strip())
+        elif v:
+            names.add(str(v).strip())
+    if default_group:
+        names.add(default_group)
+    return names
+
+
 class UsersRepository(BaseRepository):
     def __init__(self, db_session: AsyncSession, ldap_service_instance: Optional[LDAPService] = None) -> None:
 
@@ -335,9 +349,7 @@ class UsersRepository(BaseRepository):
         from gns3server.config import Config
 
         ldap_config = Config.instance().settings.LDAP
-        managed_group_names = set(ldap_config.group_mapping.values())
-        if ldap_config.default_group:
-            managed_group_names.add(ldap_config.default_group)
+        managed_group_names = _extract_managed_group_names(ldap_config.group_mapping, ldap_config.default_group)
 
         # Include groups previously granted to this user by LDAP so removed mappings are revoked
         import json
