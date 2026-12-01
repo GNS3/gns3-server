@@ -1,5 +1,4 @@
-jsonschema==4.25.1; python_version == '3.9'  # version 4.25.1 is the last to support Python 3.9
-jsonschema>=4.26.0,<4.27; python_version >= '3.10'
+jsonschema>=4.26.0,<4.27
 aiohttp>=3.13.5,<3.14
 aiohttp-cors>=0.8.1,<0.9
 aiofiles>=25.1.0,<26.0
