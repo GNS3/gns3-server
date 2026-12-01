@@ -53,6 +53,38 @@ async def test_real_worker_applies_configuration_and_returns_to_exec(appliance):
     assert not node._configuration_console_proxy._console_recovery_required
 
 
+# A device log message, printed on the console in the same read as the prompt (IOSvL2 after ``end``).
+LOG_LINE = b"\r\n*Dec  1 10:00:00.000: %SYS-5-CONFIG_I: Configured from console by console\r\n"
+
+
+@pytest.mark.asyncio
+async def test_a_log_message_after_the_prompt_does_not_stall_the_replay(appliance):
+    node, transcript = appliance
+    transcript.prompt = b"SW#"
+
+    def respond(line):
+        if line == b"configure terminal":
+            transcript.prompt = b"SW(config)#"
+        elif line == b"interface Gi0/1":
+            transcript.prompt = b"SW(config-if)#"
+        elif line == b"end":
+            transcript.prompt = b"SW#"
+            return line + b"\r\n" + transcript.prompt + LOG_LINE
+        elif line == b" no shutdown":
+            line += (
+                b"\r\n"
+                + transcript.prompt
+                + b"\r\n*Dec  1 10:00:01.000: %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up"
+            )
+            return line
+        return line + b"\r\n" + transcript.prompt
+
+    commands = serve_console(transcript, respond)
+    content = "version 15.2\nhostname SW\ninterface Gi0/1\n no shutdown\nend\n"
+    assert await run_console_session(node, ConsoleCredentials(), content=content, deadline=5) == b"applied\n"
+    assert commands[-3:] == [b" no shutdown", b"end", b"write memory"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "driver,prompt,content",

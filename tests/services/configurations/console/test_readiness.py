@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from gns3server.services.configurations.console.platforms import get_platform
+from gns3server.services.configurations.console.prompts import session_tail
 from gns3server.services.configurations.console.session_runner import wait_for_console_ready
 from gns3server.services.configurations.shared.errors import ConfigurationError
 from gns3server.services.configurations.shared.failure_context import describe_failure
@@ -89,3 +90,28 @@ async def test_readiness_timeout_reports_the_ready_phase_with_the_last_console_l
     assert caught.value.context == {"phase": "ready", "device_error": "rebooting | Press any key <masked>"}
     assert "hunter2" not in describe_failure(caught.value.context)
     assert "vsmart-2" in caplog.text and "rebooting" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "text, tail",
+    [
+        ("show clock\r\nSW#", "SW#"),
+        ("end\r\nSW#\r\n*Dec  1 10:00:00.000: %SYS-5-CONFIG_I: Configured from console by console\r\n", "SW#"),
+        (
+            "SW(config-if)#\r\n000042: *Dec  1 10:00:01: %LINK-3-UPDOWN: Interface Gi0/1, changed state to up",
+            "SW(config-if)#",
+        ),
+        ("leaf1#\r\n2026 Dec  1 10:00:00 leaf1 %ETHPORT-5-IF_UP: Interface Ethernet1/1 is up", "leaf1#"),
+        (
+            "RP/0/RP0/CPU0:xr(config)#\r\nRP/0/RP0/CPU0:Dec  1 10:00:00.123 UTC: ifmgr[257]: "
+            "%PKT_INFRA-LINK-3-UPDOWN : Interface GigabitEthernet0/0/0/0, changed state to Down",
+            "RP/0/RP0/CPU0:xr(config)#",
+        ),
+        # A log line that is not complete yet, or the only line, is still the tail: the wait goes on.
+        ("SW#\r\n*Dec  1 10:00:00.000: %SYS-5-CON", "*Dec  1 10:00:00.000: %SYS-5-CON"),
+        ("*Dec  1 10:00:00.000: %SYS-5-CONFIG_I: Configured", "*Dec  1 10:00:00.000: %SYS-5-CONFIG_I: Configured"),
+        ("% Invalid input detected at '^' marker.\r\nSW(config)#", "SW(config)#"),
+    ],
+)
+def test_a_session_skips_device_log_messages_after_the_prompt(text, tail):
+    assert session_tail(text) == tail

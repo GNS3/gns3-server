@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from ..shared.banners import delimited_banner
 from ..shared.errors import CaptureFailure
-from .prompts import last_line
+from .prompts import session_tail
 
 
 @dataclass(frozen=True)
@@ -154,6 +154,6 @@ def restore_ios(session, content):
         enter=(Step("config-transaction", prompt=configuration_prompt),),
         finish=(Step("commit", r"(?im)^\s*Commit complete\.[ \t]*\r?$"), Step("end")),
     )
-    if not session.platform.operational.fullmatch(last_line(finished)):
+    if not session.platform.operational.fullmatch(session_tail(finished)):
         session.mark("save")
         raise session.failure("configuration_apply_failed")

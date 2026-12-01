@@ -21,7 +21,7 @@ from gns3server.schemas.configurations import is_single_line, normalize_device_t
 from ..shared.errors import CaptureFailure
 from ..shared.failure_context import failure_context
 from .platforms import get_platform, get_platforms
-from .prompts import LOGIN_PROMPT, PASSWORD_PROMPT, PROMPT, last_line, prompt_tail
+from .prompts import LOGIN_PROMPT, PASSWORD_PROMPT, PROMPT, prompt_tail, session_tail
 from .replay import restore_seconds
 
 MAX_BYTES = 2 * 1024 * 1024  # The largest transcript a session reads (four times that for a replay).
@@ -138,7 +138,7 @@ class ConsoleSession:
                         self.send(command)
                         buffer = ""
                     continue
-            transitioned, normalized_mode = self.startup_prompt(last_line(buffer), normalized_mode)
+            transitioned, normalized_mode = self.startup_prompt(session_tail(buffer), normalized_mode)
             if transitioned:
                 buffer = ""
                 continue
@@ -212,12 +212,12 @@ class ConsoleSession:
                     if self.progress:
                         self.progress["device_error"] = error_line
                     raise CaptureFailure(error_code)
-            if predicate(response, last_line(response)):
+            if predicate(response, session_tail(response)):
                 return buffer
             if self.stuck_at_input_prompt(response, quiet):
                 self.connection.write(CANCEL.encode())
                 if self.progress:
-                    self.progress["device_error"] = f"{last_line(response).strip()} a value is required"
+                    self.progress["device_error"] = f"{session_tail(response).strip()} a value is required"
                 raise CaptureFailure(error_code)
 
     @staticmethod
@@ -254,7 +254,7 @@ class ConsoleSession:
         pattern = self.platform.input_prompt
         if pattern is None or quiet < 20 or "content" not in self.payload:  # Only a replay sends commands.
             return False
-        return pattern.fullmatch(last_line(response).strip()) is not None
+        return pattern.fullmatch(session_tail(response).strip()) is not None
 
     def first_output_line(self, response, value):
         """First device line after the echoed command, for diagnostics only."""

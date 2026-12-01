@@ -5,14 +5,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..shared.banners import banner_marker
-from .prompts import last_line
+from .prompts import last_line, without_trailing_log_messages
 
 
 def _configuration_lines(transcript, prompt):
     text = transcript.replace("\r\n", "\n").replace("\r", "\n")
     # A complete prompt may be followed by CR/LF in the same transport read.
     # Ignore only trailing empty lines; retain all configuration framing checks.
-    lines = text.rstrip("\n").split("\n")
+    # A log message printed after the final prompt is not part of the transcript's framing.
+    lines = without_trailing_log_messages(text.rstrip("\n").split("\n"))
     if not lines or last_line(lines[-1]) != prompt:
         return None
     return lines[:-1]

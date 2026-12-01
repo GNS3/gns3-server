@@ -8,7 +8,7 @@ from functools import cache
 from gns3server.schemas.configurations import normalize_device_type
 
 from ..shared.errors import CaptureFailure
-from .prompts import LOGIN_PROMPT, PASSWORD_PROMPT, PROMPT, last_line
+from .prompts import LOGIN_PROMPT, PASSWORD_PROMPT, PROMPT, last_line, session_tail
 from .replay import ReplayPolicy, cli_commands, restore_cli
 
 COMMAND_PROMPT = re.compile(r"[\w./:@*\[\] -]{1,192}(?:\([^\r\n]*\))?[#>]$")
@@ -32,7 +32,7 @@ class Step:
         response = session.execute(self.command)
         if self.success and not re.search(self.success, response, re.I):
             raise session.failure("configuration_apply_failed")
-        if self.prompt and not re.fullmatch(self.prompt, last_line(response)):
+        if self.prompt and not re.fullmatch(self.prompt, session_tail(response)):
             raise session.failure("configuration_apply_failed")
         return response
 

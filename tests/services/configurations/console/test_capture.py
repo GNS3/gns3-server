@@ -48,6 +48,26 @@ async def test_a_rejected_terminal_setting_fails_before_capture(appliance, drive
 
 
 @pytest.mark.asyncio
+async def test_a_log_message_after_the_final_prompt_does_not_stall_the_capture(appliance):
+    node, transcript = appliance
+
+    def respond(line):
+        if line == transcript.capture_command:
+            return (
+                line
+                + b"\r\n"
+                + transcript.capture_header
+                + transcript.content.replace(b"\n", b"\r\n")
+                + transcript.prompt
+                + b"\r\n*Dec  1 10:00:00.000: %LINEPROTO-5-UPDOWN: Line protocol on Interface Gi0/1, changed state to up\r\n"
+            )
+        return line + b"\r\n" + transcript.prompt
+
+    serve_console(transcript, respond)
+    assert await run_console_session(node, ConsoleCredentials(), deadline=5) == CONFIG
+
+
+@pytest.mark.asyncio
 async def test_real_worker_reuses_the_console_without_saves_or_secret_logging(appliance, caplog):
     node, transcript = appliance
     transcript.login = True
