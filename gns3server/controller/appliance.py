@@ -33,8 +33,8 @@ class Appliance:
             self._id = appliance_id
         self._data = data.copy()
         self._builtin = builtin
-        if "appliance_id" in self._data:
-            del self._data["appliance_id"]
+        #if "appliance_id" in self._data:
+        #    del self._data["appliance_id"]
 
         if self.status != 'broken':
             log.debug('Appliance "{name}" [{id}] loaded'.format(name=self.name, id=self._id))
