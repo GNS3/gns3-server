@@ -46,6 +46,29 @@ async def test_vm(compute_project, manager):
     assert vm.vmname == "test"
 
 
+@pytest.mark.parametrize("console_type, serial_console_enabled", [("none", False), ("telnet", True)])
+async def test_start_configures_serial_console_for_telnet_only(vm, console_type, serial_console_enabled):
+
+    vm.console_type = console_type
+    vm._get_vm_state = AsyncioMagicMock(return_value="poweroff")
+    vm._set_network_options = AsyncioMagicMock()
+    vm._set_serial_console = AsyncioMagicMock()
+    vm._modify_vm = AsyncioMagicMock()
+    vm._start_ubridge = AsyncioMagicMock()
+    vm._start_console = AsyncioMagicMock()
+    vm.check_hw_virtualization = AsyncioMagicMock(return_value=False)
+    vm.manager.execute = AsyncioMagicMock(return_value=[])
+
+    await vm.start()
+
+    assert vm._set_network_options.called
+    assert vm._set_serial_console.called is serial_console_enabled
+    if console_type == "none":
+        vm._modify_vm.assert_called_once_with("--uart1 off")
+    else:
+        vm._modify_vm.assert_not_called()
+
+
 async def test_rename_vmname(compute_project, manager):
     """
     Rename a VM is not allowed when using a running linked clone
