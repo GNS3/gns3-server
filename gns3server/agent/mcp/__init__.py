@@ -2317,7 +2317,8 @@ async def image_install() -> list[dict[str, Any]]:
 
 # ── Device config tools ───────────────────────────────────────────────
 # These tools connect to network device consoles via telnet/SSH using
-# Nornir + Netmiko. Devices must be started and have a device_type tag.
+# Nornir + Netmiko. Devices must be started and have a Netmiko device
+# type configured on their template or node (netmiko_device_type field).
 #
 # Workflow:
 #   1. node_list(project_id) → identify device names
@@ -2354,8 +2355,10 @@ async def device_config_send(
          Example: device_configs=[{\"device_name\": \"R1\", \"vars\": {\"n\": 0, \"ip\": \"1.1.1.1\"}}]
 
     Devices must be started first (use node_start or node_start_all).
-    Device type is auto-detected from the 'device_type:<type>' tag on each node.
-    Common device types: cisco_ios_telnet, cisco_xr_telnet, huawei_telnet, gns3_huawei_telnet_ce
+    Device type is read from the 'netmiko_device_type' field of each node's
+    template or node. Supported types: cisco_ios_telnet, cisco_xr_telnet,
+    gns3_huawei_telnet_ce, gns3_ruijie_telnet, gns3_vpcs_telnet
+    (see GET /v3/netmiko/device_types). Nodes also need console_type 'telnet'.
 
     Error contract: every failure is reported in-band as an entry with
     status "failed" and an "error" message (per-device entries also carry
@@ -2398,9 +2401,11 @@ async def device_show_run(
 
     Prerequisites:
     - Devices must be started first (use node_start or node_start_all).
-    - Each node must have a device_type:<type> tag set in GNS3
-      (e.g. device_type:cisco_ios_telnet, device_type:gns3_huawei_telnet_ce).
-      Nodes without this tag will fail with "device_type tag not found".
+    - Each node's template or node must have a supported 'netmiko_device_type'
+      set (e.g. 'cisco_ios_telnet'; see GET /v3/netmiko/device_types).
+      Nodes without it fail with a per-device error listing the supported types.
+    - Console type must be 'telnet' (the GNS3 'ssh' console type is not a real
+      SSH endpoint; vnc/spice/http/none consoles cannot be automated).
       Docker/Linux nodes are not supported (use node_console_exec instead).
 
     Error contract: every failure is reported in-band as an entry with

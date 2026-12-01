@@ -197,7 +197,7 @@ class DeviceConfigCommandRunner:
             logger.error("Failed to prepare device hosts data: %s", e)
             return [{"status": "failed", "error": str(e)}]
 
-        # Check if any devices have errors (e.g., missing device_type tag)
+        # Check if any devices have errors (e.g., missing netmiko_device_type)
         error_devices = {name: data for name, data in hosts_data.items() if "error" in data}
         if error_devices:
             logger.error("Devices with configuration errors: %s", list(error_devices.keys()))
