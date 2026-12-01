@@ -95,10 +95,21 @@ VYOS_V8 = {
 
 
 def test_v8_netmiko_device_type_copied_to_template():
-    appliance = dict(VYOS_V8, netmiko_device_type="vyos_ssh")
+    appliance = dict(VYOS_V8, netmiko_device_type="gns3_ruijie_telnet")
 
     template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
-    assert template["netmiko_device_type"] == "vyos_ssh"
+    assert template["netmiko_device_type"] == "gns3_ruijie_telnet"
+
+
+def test_unsupported_netmiko_device_type_dropped():
+    """
+    Appliance files are curated registry content: an unsupported device type
+    is dropped with a warning instead of failing template installation.
+    """
+
+    appliance = dict(VYOS_V8, netmiko_device_type="vyos_ssh")
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert not template.get("netmiko_device_type")
 
 
 def test_v8_netmiko_device_type_validates():
@@ -360,12 +371,12 @@ def test_v6_netmiko_device_type_copied_to_template():
         "name": "SRLinux",
         "category": "router",
         "symbol": ":/symbols/router.svg",
-        "netmiko_device_type": "nokia_srl",
+        "netmiko_device_type": "cisco_xr_telnet",
         "docker": {"adapters": 35, "image": "ghcr.io/nokia/srlinux:latest"},
     }
 
     template = ApplianceToTemplate().new_template(appliance, None, "local")
-    assert template["netmiko_device_type"] == "nokia_srl"
+    assert template["netmiko_device_type"] == "cisco_xr_telnet"
 
 
 @pytest.mark.parametrize(
