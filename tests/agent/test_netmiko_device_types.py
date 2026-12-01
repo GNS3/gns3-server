@@ -21,7 +21,7 @@ import re
 
 import pytest
 
-from gns3server.services.netmiko_device_types import (
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
     NETMIKO_DEVICE_TYPE_ALLOWLIST,
     SUPPORTED_NETMIKO_DEVICE_TYPES,
     is_supported_netmiko_device_type,

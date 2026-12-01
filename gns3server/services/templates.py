@@ -24,6 +24,7 @@ from fastapi.encoders import jsonable_encoder
 
 import gns3server.db.models as models
 from gns3server import schemas
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import unsupported_netmiko_device_type_error
 from gns3server.config import Config
 from gns3server.controller.controller_error import (
     ControllerBadRequestError,
@@ -32,7 +33,6 @@ from gns3server.controller.controller_error import (
     ControllerNotFoundError,
 )
 from gns3server.db.repositories.templates import TemplatesRepository
-from gns3server.services.netmiko_device_types import unsupported_netmiko_device_type_error
 
 TEMPLATE_TYPE_TO_SCHEMA: dict[str, type[pydantic.BaseModel]] = {
     "cloud": schemas.CloudTemplate,

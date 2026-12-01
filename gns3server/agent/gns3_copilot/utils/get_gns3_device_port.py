@@ -35,7 +35,7 @@ Modifications must be tested with BOTH gns3-copilot AND MCP.
 import logging
 from typing import Any
 
-from gns3server.services.netmiko_device_types import (
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
     supported_netmiko_device_types_help,
     unsupported_netmiko_device_type_error,
 )

@@ -19,7 +19,7 @@ import pytest
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
-from gns3server.services.netmiko_device_types import SUPPORTED_NETMIKO_DEVICE_TYPES
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import SUPPORTED_NETMIKO_DEVICE_TYPES
 
 pytestmark = pytest.mark.asyncio
 

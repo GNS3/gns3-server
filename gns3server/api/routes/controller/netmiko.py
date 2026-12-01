@@ -25,7 +25,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from gns3server import schemas
-from gns3server.services.netmiko_device_types import NETMIKO_DEVICE_TYPE_ALLOWLIST
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import NETMIKO_DEVICE_TYPE_ALLOWLIST
 
 from .dependencies.authentication import get_current_active_user
 
@@ -42,7 +42,7 @@ _device_types_cache: Optional[schemas.NetmikoDeviceTypeList] = None
 def _load_netmiko_device_types() -> schemas.NetmikoDeviceTypeList:
     """
     Build the list of device types usable over GNS3 console paths, from the
-    curated allowlist (see gns3server.services.netmiko_device_types).
+    curated allowlist (see gns3server.agent.gns3_copilot.utils.netmiko_device_types).
 
     The raw Netmiko CLASS_MAPPER is not exposed: most of its platform types
     connect over SSH and can never work against the Telnet serial console

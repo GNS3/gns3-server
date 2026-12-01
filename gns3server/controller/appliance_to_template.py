@@ -18,7 +18,7 @@
 
 import logging
 
-from gns3server.services.netmiko_device_types import (
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
     is_supported_netmiko_device_type,
     supported_netmiko_device_types_help,
 )
