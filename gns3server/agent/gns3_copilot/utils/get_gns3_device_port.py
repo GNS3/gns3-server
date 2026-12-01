@@ -74,6 +74,9 @@ def get_device_ports_from_topology(
             }
         }
         Devices that don't exist or missing console_port will not be included.
+        Devices whose console_type is not 'telnet' produce a per-device error:
+        the device tools need a CLI serial console (the 'ssh' console type is
+        a client-side presentation, not an SSH endpoint).
         Nodes whose console is bound on a remote compute also carry a
         host-level "hostname" (copied from the topology's console_host) so
         netmiko dials the compute hosting the console port instead of the
@@ -107,6 +110,24 @@ def get_device_ports_from_topology(
             node_info = topology["nodes"][device_name]
             if "console_port" not in node_info:
                 logger.warning("Device '%s' missing console_port", device_name)
+                continue
+
+            # The device tools dial the console endpoint with Telnet semantics
+            # and need a CLI serial console: only console_type 'telnet' is
+            # supported. GNS3's 'ssh' console type is a client-side
+            # presentation over the same Telnet serial socket, not an SSH
+            # endpoint; console types without a CLI (vnc, spice, http) cannot
+            # be automated at all.
+            console_type = node_info.get("console_type")
+            if console_type is not None and console_type != "telnet":
+                error_msg = (
+                    f"Device '{device_name}': the Netmiko device tools require console_type 'telnet' "
+                    f"(this node uses '{console_type}'). "
+                    f"The GNS3 'ssh' console type is not a real SSH endpoint, and console types "
+                    f"without a CLI (vnc, spice, http) cannot be automated."
+                )
+                logger.error(error_msg)
+                hosts_data[device_name] = {"error": error_msg}
                 continue
 
             # The Netmiko device type comes exclusively from the

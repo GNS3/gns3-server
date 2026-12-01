@@ -251,6 +251,53 @@ def test_device_ports_reject_unsupported_device_type(monkeypatch):
     assert "connection_options" not in hosts["FW1"]
 
 
+def test_device_ports_require_telnet_console_type(monkeypatch):
+    """
+    Only console_type 'telnet' is automatable by the device tools. The 'ssh'
+    console type is a client-side presentation over the same Telnet serial
+    socket, not an SSH endpoint; vnc/spice/http have no CLI at all.
+    """
+
+    pytest.importorskip("jwt", reason="ai-features extras not installed")
+    from gns3server.agent.gns3_copilot import gns3_client
+    from gns3server.agent.gns3_copilot.utils import get_gns3_device_port
+
+    class _FakeTopology:
+        def _run(self, project_id=None, jwt_token=None, url=None):
+            return {
+                "nodes": {
+                    "VNC1": {
+                        "console_port": 5900,
+                        "console_type": "vnc",
+                        "netmiko_device_type": "cisco_ios_telnet",
+                        "tags": [],
+                    },
+                    "SSH1": {
+                        "console_port": 5004,
+                        "console_type": "ssh",
+                        "netmiko_device_type": "cisco_ios_telnet",
+                        "tags": [],
+                    },
+                    "R3": {
+                        "console_port": 5005,
+                        "console_type": "telnet",
+                        "netmiko_device_type": "cisco_ios_telnet",
+                        "tags": [],
+                    },
+                }
+            }
+
+    # the function does a lazy from-import inside the body
+    monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
+    hosts = get_gns3_device_port.get_device_ports_from_topology(["VNC1", "SSH1", "R3"])
+
+    assert "console_type" in hosts["VNC1"]["error"]
+    assert "console_type" in hosts["SSH1"]["error"]
+    assert "connection_options" not in hosts["VNC1"]
+    assert "connection_options" not in hosts["SSH1"]
+    assert hosts["R3"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_ios_telnet"
+
+
 def test_device_ports_error_without_any_device_type(monkeypatch):
     pytest.importorskip("jwt", reason="ai-features extras not installed")
     from gns3server.agent.gns3_copilot import gns3_client
