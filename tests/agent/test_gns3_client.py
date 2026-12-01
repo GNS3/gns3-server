@@ -177,11 +177,12 @@ def test_links_summary_resolves_names_and_ports():
 # ── get_gns3_device_port (over the topology inventory) ──────────────────
 
 
-def test_device_ports_prefer_netmiko_field_over_tag(monkeypatch):
+def test_device_ports_read_netmiko_field_and_ignore_legacy_tags(monkeypatch):
     """
-    netmiko_device_type on the node wins over the device_type:<type> tag;
-    the tag stays as fallback when the field is missing.
+    The netmiko_device_type field is the only source of the Netmiko device
+    type; legacy 'device_type:<type>' tags are ignored.
     """
+
     pytest.importorskip("jwt", reason="ai-features extras not installed")
     from gns3server.agent.gns3_copilot import gns3_client
     from gns3server.agent.gns3_copilot.utils import get_gns3_device_port
@@ -192,12 +193,12 @@ def test_device_ports_prefer_netmiko_field_over_tag(monkeypatch):
                 "nodes": {
                     "SR1": {
                         "console_port": 5000,
-                        "tags": ["device_type:cisco_ios_telnet"],
+                        "tags": ["device_type:cisco_ios_telnet", "platform:cisco_ios"],
                         "netmiko_device_type": "cisco_xr_telnet",
                     },
                     "R1": {
                         "console_port": 5001,
-                        "tags": ["device_type:cisco_ios_telnet", "platform:cisco_ios"],
+                        "tags": ["device_type:cisco_ios_telnet"],
                         "netmiko_device_type": None,
                     },
                 }
@@ -207,11 +208,14 @@ def test_device_ports_prefer_netmiko_field_over_tag(monkeypatch):
     monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
     hosts = get_gns3_device_port.get_device_ports_from_topology(["SR1", "R1"])
 
-    # field wins over tag
+    # device type comes from the field only
     assert hosts["SR1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_xr_telnet"
-    # tag fallback when the field is absent
-    assert hosts["R1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_ios_telnet"
-    assert hosts["R1"]["platform"] == "cisco_ios"
+    # the platform:<type> tag keeps its separate role
+    assert hosts["SR1"]["platform"] == "cisco_ios"
+    # a legacy device_type tag alone no longer provides a device type
+    assert "error" in hosts["R1"]
+    assert "netmiko_device_type" in hosts["R1"]["error"]
+    assert "connection_options" not in hosts["R1"]
 
 
 def test_device_ports_reject_unsupported_device_type(monkeypatch):

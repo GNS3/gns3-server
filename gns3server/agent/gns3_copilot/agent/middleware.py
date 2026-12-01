@@ -126,8 +126,8 @@ TEACHING_ASSISTANT_MODE_TOOLS = [
 ]
 
 # Lab automation assistant mode: full diagnostic AND configuration tools,
-# plus generic console access (node_console_exec works without a
-# device_type tag — Docker/Linux/VPCS nodes) and project snapshots
+# plus generic console access (node_console_exec works without a Netmiko
+# device type — Docker/Linux/VPCS nodes) and project snapshots
 LAB_AUTOMATION_ASSISTANT_MODE_TOOLS = [
     *adapted_mcp_tools(
         names=[

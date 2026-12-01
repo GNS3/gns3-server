@@ -2317,7 +2317,8 @@ async def image_install() -> list[dict[str, Any]]:
 
 # ── Device config tools ───────────────────────────────────────────────
 # These tools connect to network device consoles via telnet/SSH using
-# Nornir + Netmiko. Devices must be started and have a device_type tag.
+# Nornir + Netmiko. Devices must be started and have a Netmiko device
+# type configured on their template or node (netmiko_device_type field).
 #
 # Workflow:
 #   1. node_list(project_id) → identify device names

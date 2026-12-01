@@ -68,7 +68,7 @@ def get_device_ports_from_topology(
                 "groups": ["network_devices"],  # For inheriting shared settings
                 "connection_options": {
                     "netmiko": {
-                        "extras": {"device_type": "huawei_telnet"}  # netmiko_device_type field, tag fallback
+                        "extras": {"device_type": "huawei_telnet"}  # from the netmiko_device_type field
                     }
                 }
             }
@@ -109,30 +109,23 @@ def get_device_ports_from_topology(
                 logger.warning("Device '%s' missing console_port", device_name)
                 continue
 
-            # Extract device_type and platform.
-            # Precedence: the netmiko_device_type field (node/template/appliance
-            # level, set in GNS3 server >= 3.x) wins over the device_type:<type>
-            # tag, which remains as a fallback.
+            # The Netmiko device type comes exclusively from the
+            # netmiko_device_type field (node/template/appliance level).
             device_type = node_info.get("netmiko_device_type")
             platform = None
             tags = node_info.get("tags", [])
 
             for tag in tags:
-                if tag.startswith("device_type:") and device_type is None:
-                    device_type = tag.split(":", 1)[1].strip()
-                elif tag.startswith("platform:"):
+                if tag.startswith("platform:"):
                     platform = tag.split(":", 1)[1].strip()
 
-            # Return error if device_type not found anywhere
+            # Return an error if no device type is configured
             # Using a default would cause command execution errors
             if device_type is None:
                 error_msg = (
                     f"Device '{device_name}': no device type found. "
-                    f"Set the template/node 'netmiko_device_type' field (e.g. 'cisco_ios_telnet'), "
-                    f"or add a 'device_type:<type>' tag to this device in GNS3. "
-                    f"To configure via Web UI: right-click the device -> Configure -> Tags -> add 'device_type:<type>'. "
-                    f"Supported types: {supported_netmiko_device_types_help()}. "
-                    f"Current tags: {tags}"
+                    f"Set the template/node 'netmiko_device_type' field (e.g. 'cisco_ios_telnet'). "
+                    f"Supported types: {supported_netmiko_device_types_help()}."
                 )
                 logger.error(error_msg)
                 hosts_data[device_name] = {"error": error_msg}

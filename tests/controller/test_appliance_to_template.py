@@ -109,6 +109,33 @@ def test_v8_netmiko_device_type_validates():
         ApplianceModel.model_validate(dict(VYOS_V8, netmiko_device_type="Not Valid!"))
 
 
+def test_legacy_device_type_tag_migrated_to_field():
+    """
+    Legacy 'device_type:<type>' tags (old registry appliance files) are
+    consumed into the netmiko_device_type field at the appliance-to-template
+    boundary, and stripped from the template tags.
+    """
+
+    appliance = dict(VYOS_V8, tags=["device_type:cisco_ios_telnet", "vendor:cisco"])
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert template["netmiko_device_type"] == "cisco_ios_telnet"
+    assert template["tags"] == ["vendor:cisco"]
+
+
+def test_netmiko_device_type_field_wins_over_legacy_tag():
+    appliance = dict(VYOS_V8, netmiko_device_type="cisco_xr_telnet", tags=["device_type:cisco_ios_telnet"])
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert template["netmiko_device_type"] == "cisco_xr_telnet"
+    assert template["tags"] == []
+
+
+def test_no_legacy_device_type_tag_leaves_tags_untouched():
+    appliance = dict(VYOS_V8, tags=["vendor:cisco"])
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert "netmiko_device_type" not in template
+    assert template["tags"] == ["vendor:cisco"]
+
+
 def test_v8_version_referenced_settings_with_inheritance():
     """
     A version referencing a named settings set must select it and inherit

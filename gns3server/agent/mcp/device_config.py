@@ -20,7 +20,8 @@ MCP tool handlers for device configuration via Nornir + Netmiko.
 
 These tools connect to network device consoles via telnet/SSH and execute
 configuration or diagnostic commands. Device connection info is automatically
-discovered from the project topology using the device's tags for device_type.
+discovered from the project topology, using the device's Netmiko device type
+(the 'netmiko_device_type' field on the template or node).
 
 The actual execution lives in the shared runners under
 ``gns3_copilot/gns3_client/`` (plain classes, no LangChain): the MCP handlers
@@ -28,8 +29,8 @@ below and the copilot (through the MCP tool bridge) call the same code.
 
 Prerequisites:
   - Device must be started (use node_start / node_start_all)
-  - Device must have a 'device_type:<type>' tag set in GNS3
-    (right-click → Configure → Tags → add 'device_type:cisco_ios_telnet')
+  - Device template or node must have a supported 'netmiko_device_type'
+    set (e.g. 'cisco_ios_telnet'; see GET /v3/controller/netmiko/device_types)
   - Device must have a console port assigned
 """
 

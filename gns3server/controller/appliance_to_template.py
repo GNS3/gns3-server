@@ -55,10 +55,35 @@ class ApplianceToTemplate:
 
         self._controller = Controller.instance()
 
+    @staticmethod
+    def _migrate_legacy_device_type_tags(appliance_config) -> None:
+        """
+        Consume legacy 'device_type:<type>' tags into the appliance's
+        netmiko_device_type field (first tag wins) and strip them from the
+        tags list: the device type is configured exclusively through the
+        netmiko_device_type field.
+
+        This upgrades appliance files predating the netmiko_device_type
+        field at the appliance-to-template boundary; the value then goes
+        through the template creation validation like any other.
+        """
+
+        tags = appliance_config.get("tags")
+        if not tags:
+            return
+        legacy_tags = [tag for tag in tags if tag.startswith("device_type:")]
+        if not legacy_tags:
+            return
+        if not appliance_config.get("netmiko_device_type"):
+            appliance_config["netmiko_device_type"] = legacy_tags[0].split(":", 1)[1].strip()
+        appliance_config["tags"] = [tag for tag in tags if not tag.startswith("device_type:")]
+
     def new_template(self, appliance_config, version, server):
         """
         Creates a new template from an appliance.
         """
+
+        self._migrate_legacy_device_type_tags(appliance_config)
 
         if appliance_config.get("registry_version", 0) >= 8:
             return self._new_template_v8(appliance_config, version, server)
