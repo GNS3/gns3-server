@@ -119,41 +119,35 @@ def test_bindable_tools_drop_hidden_mcp_tools() -> None:
 def test_llm_call_binds_only_visible_mcp_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     """The MCP visibility computed at request time filters the bound tools."""
 
-    from langchain_core.messages import AIMessage, HumanMessage
+    from langchain_core.messages import HumanMessage
 
-    from gns3server.agent.gns3_copilot.agent import gns3_copilot as agent_module
-
-    captured: dict[str, set[str]] = {}
-
-    class _FakeModel:
-        def invoke(self, messages):
-            return AIMessage(content="ok")
-
-    def _fake_create_with_tools(tools, llm_config=None):
-        captured["tools"] = {tool.name for tool in tools}
-        return _FakeModel()
+    from gns3server.agent.gns3_copilot.agent import middleware as mw
 
     monkeypatch.setattr(
-        agent_module,
+        mw,
         "get_current_llm_config",
         lambda: {
             "provider": "fake",
             "model": "fake",
+            "context_limit": 8,
             "copilot_mode": "lab_automation_assistant",
             # the user may see node_list only: node_start stays out
             "visible_mcp_tools": ["node_list"],
         },
     )
-    monkeypatch.setattr(agent_module, "load_system_prompt", lambda config: "system")
-    monkeypatch.setattr(agent_module, "create_pre_model_hook", lambda **kwargs: lambda state: state)
-    monkeypatch.setattr(agent_module, "create_base_model_with_tools", _fake_create_with_tools)
+    monkeypatch.setattr(mw, "load_system_prompt", lambda config: "system")
+    monkeypatch.setattr(mw, "create_base_model", lambda config: "fake-model")
+    monkeypatch.setattr(mw, "_fetch_topology", lambda project_id: None)
 
-    agent_module.llm_call({"messages": [HumanMessage(content="hi")]})
+    request = mw.ModelRequest(model="placeholder", messages=[HumanMessage(content="hi")], state={})
+    # ModelRequest is immutable: the prepared request is the return value
+    request = mw.CopilotRequestMiddleware()._prepare_request(request)
 
-    assert "node_list" in captured["tools"]
-    assert "node_start" not in captured["tools"]  # hidden by the MCP privilege filter
-    assert "wait_seconds" in captured["tools"]  # copilot-native, not gated here
-    assert "link_create" in captured["tools"]  # copilot-native, not gated here
+    tools = {tool.name for tool in request.tools}
+    assert "node_list" in tools
+    assert "node_start" not in tools  # hidden by the MCP privilege filter
+    assert "wait_seconds" in tools  # copilot-native, not gated here
+    assert "link_create" in tools  # copilot-native, not gated here
 
 
 def test_adapted_args_model_matches_mcp_schema() -> None:
@@ -268,7 +262,7 @@ class TestModeToolsets:
 
     @pytest.fixture(scope="class")
     def modes(self) -> dict[str, set[str]]:
-        from gns3server.agent.gns3_copilot.agent.gns3_copilot import (
+        from gns3server.agent.gns3_copilot.agent.middleware import (
             LAB_AUTOMATION_ASSISTANT_MODE_TOOLS,
             TEACHING_ASSISTANT_MODE_TOOLS,
             TROUBLESHOOTING_INJECTION_MODE_TOOLS,
@@ -310,6 +304,7 @@ class TestModeToolsets:
             "node_create",
             "node_update",
             "node_list",
+            "link_list",
             "node_start",
             "node_stop",
             "node_suspend",
@@ -336,6 +331,8 @@ class TestModeToolsets:
         assert modes["injection"] == {
             "device_show_run",
             "device_config_send",
+            "link_list",
+            "link_get",
             "link_update",
             "link_available_filters",
             "link_capture_start",
@@ -356,8 +353,10 @@ class TestModeToolsets:
 
     def test_every_mode_tool_is_resolvable(self, modes: dict[str, set[str]]) -> None:
         """Every tool name in every mode must be constructible (no typos)."""
-        from gns3server.agent.gns3_copilot.agent.gns3_copilot import tools_by_name
+        from gns3server.agent.gns3_copilot.agent.middleware import ALL_TOOLS
+
+        registry = {tool.name for tool in ALL_TOOLS}
 
         for mode_name, names in modes.items():
-            missing = names - set(tools_by_name)
+            missing = names - registry
             assert not missing, f"{mode_name} mode references unknown tools: {missing}"

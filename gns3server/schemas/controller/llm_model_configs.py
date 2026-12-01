@@ -41,7 +41,6 @@ class LLMModelConfigData(BaseModel):
     provider: str = Field(..., description="LLM provider (e.g., 'openai', 'anthropic', 'ollama')")
     base_url: str = Field(..., description="API base URL")
     model: str = Field(..., description="Model name")
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Temperature parameter")
     api_key: Optional[str] = Field(None, description="API key (will be encrypted)")
     max_tokens: Optional[int] = Field(None, gt=0, description="Max tokens for generation")
     context_limit: int = Field(
@@ -68,7 +67,7 @@ class LLMModelConfigData(BaseModel):
         gt=0,
         le=3600,
         description=(
-            "LLM request timeout in seconds (openai/deepseek/anthropic/xai providers). "
+            "LLM request timeout in seconds (deepseek/anthropic/openai/google_genai providers). "
             "Default 120. A silent connection fails fast instead of waiting 600s"
         ),
     )
@@ -89,7 +88,6 @@ class LLMModelConfigCreate(BaseModel):
     provider: str = Field(..., description="LLM provider")
     base_url: str = Field(..., description="API base URL")
     model: str = Field(..., description="Model name")
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     api_key: Optional[str] = None
     max_tokens: Optional[int] = Field(None, gt=0)
     context_limit: int = Field(
@@ -116,7 +114,7 @@ class LLMModelConfigCreate(BaseModel):
         gt=0,
         le=3600,
         description=(
-            "LLM request timeout in seconds (openai/deepseek/anthropic/xai providers). "
+            "LLM request timeout in seconds (deepseek/anthropic/openai/google_genai providers). "
             "Default 120. A silent connection fails fast instead of waiting 600s"
         ),
     )
@@ -138,7 +136,6 @@ class LLMModelConfigUpdate(BaseModel):
     provider: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
-    temperature: Optional[float] = Field(None, ge=0.0, le=2.0)
     api_key: Optional[str] = None
     max_tokens: Optional[Union[int, str]] = Field(None, description="Max tokens for generation (can be null)")
     context_limit: Optional[int] = Field(
@@ -165,7 +162,7 @@ class LLMModelConfigUpdate(BaseModel):
         gt=0,
         le=3600,
         description=(
-            "LLM request timeout in seconds (openai/deepseek/anthropic/xai providers). "
+            "LLM request timeout in seconds (deepseek/anthropic/openai/google_genai providers). "
             "Default 120. A silent connection fails fast instead of waiting 600s"
         ),
     )
@@ -186,6 +183,18 @@ class LLMModelConfigUpdate(BaseModel):
             return int(v)
         return v
 
+    @field_validator("max_steps", "request_timeout", mode="before")
+    @classmethod
+    def validate_optional_numbers(cls, v):
+        """Handle string 'null' values for the other optional numbers.
+
+        The web UI serializes empty form fields as the string 'null';
+        max_tokens already tolerates this, the remaining fields must too.
+        """
+        if v == "null" or v == "":
+            return None
+        return v
+
 
 # Response schema without API key (for security)
 class LLMModelConfigDataWithoutSecret(BaseModel):
@@ -194,7 +203,6 @@ class LLMModelConfigDataWithoutSecret(BaseModel):
     provider: str = Field(..., description="LLM provider (e.g., 'openai', 'anthropic', 'ollama')")
     base_url: str = Field(..., description="API base URL")
     model: str = Field(..., description="Model name")
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Temperature parameter")
     api_key: Optional[str] = Field(None, description="API key (always hidden in API responses)")
     max_tokens: Optional[int] = Field(None, gt=0, description="Max tokens for generation")
     context_limit: int = Field(
@@ -221,7 +229,7 @@ class LLMModelConfigDataWithoutSecret(BaseModel):
         gt=0,
         le=3600,
         description=(
-            "LLM request timeout in seconds (openai/deepseek/anthropic/xai providers). "
+            "LLM request timeout in seconds (deepseek/anthropic/openai/google_genai providers). "
             "Default 120. A silent connection fails fast instead of waiting 600s"
         ),
     )
@@ -276,4 +284,76 @@ class LLMModelConfigListResponse(BaseModel):
 
     configs: list[LLMModelConfigResponse]
     default_config: Optional[LLMModelConfigResponse] = None
+    total: int
+
+
+class ProviderCapabilities(BaseModel):
+    """What a provider supports. Drives which UI blocks are rendered."""
+
+    request_controls: bool = Field(
+        False, description="Provider chat model accepts timeout/retry controls; False hides request_timeout"
+    )
+    reasoning_toggle: bool = Field(False, description="Provider has a reasoning/thinking mode toggle")
+
+
+class ProviderField(BaseModel):
+    """One configuration field descriptor for dynamic form rendering."""
+
+    name: str
+    type: Literal["string", "int", "float", "bool", "secret", "select"]
+    required: bool = False
+    label: str
+    help: Optional[str] = None
+    placeholder: Optional[str] = None
+    default: Optional[Union[str, int, float]] = None
+    options: Optional[list[str]] = None
+    advanced: bool = Field(False, description="Fold into the advanced section of the form")
+
+
+class ProviderSchemaInfo(BaseModel):
+    """Renderable schema for one provider."""
+
+    provider: str
+    display_name: str
+    integration_module: str = Field(..., description="Langchain integration package this provider requires")
+    capabilities: ProviderCapabilities
+    fields: list[ProviderField]
+
+
+class ProviderSchemaListResponse(BaseModel):
+    """Provider schemas the web UI may render (declared AND installed)."""
+
+    providers: list[ProviderSchemaInfo]
+    total: int
+
+
+class ProviderModelsRequest(BaseModel):
+    """Request for a provider's live model catalog.
+
+    The API key is request-scoped: it is forwarded to the provider for
+    this one call and never stored or logged.
+    """
+
+    provider: str = Field(..., description="LLM provider")
+    base_url: Optional[str] = Field(None, description="Provider API base URL; defaults to the provider's known origin")
+    api_key: Optional[str] = Field(None, description="Provider API key (request-scoped, not stored)")
+    config_id: Optional[UUID] = Field(
+        None,
+        description="Saved user config whose stored API key is used when api_key is omitted (edit flow)",
+    )
+
+
+class ProviderModelInfo(BaseModel):
+    """One model of a provider's catalog."""
+
+    id: str
+    display_name: Optional[str] = None
+    max_input_tokens: Optional[int] = Field(None, description="Context window in tokens, when the provider reports it")
+
+
+class ProviderModelsResponse(BaseModel):
+    """Model catalog fetched live from one provider."""
+
+    provider: str
+    models: list[ProviderModelInfo]
     total: int

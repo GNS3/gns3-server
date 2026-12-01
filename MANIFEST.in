@@ -1,6 +1,6 @@
 include README.md
 include LICENSE
-include CHANGELOG
+include CHANGELOG.md
 recursive-include gns3server *
 recursive-exclude docs *
 recursive-exclude * __pycache__

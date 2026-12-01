@@ -38,17 +38,33 @@ from langchain.chat_models import init_chat_model
 
 logger = logging.getLogger(__name__)
 
-# Request controls for providers whose chat models accept the OpenAI-style
-# parameters. Others (ollama, google-genai, ...) reject unknown kwargs at
-# construction time, so the parameters are added only where they work.
-_REQUEST_CONTROL_PROVIDERS = frozenset({"openai", "deepseek", "anthropic", "xai"})
+# Request controls for providers whose chat models accept timeout/retry
+# parameters. google_genai accepts both (its SDK sets no HTTP read timeout
+# by default, so a wedged connection hangs the turn forever without one);
+# the OpenAI-style stream_usage flag is only accepted by a subset.
+_REQUEST_CONTROL_PROVIDERS = frozenset({"openai", "deepseek", "anthropic", "google_genai"})
+
+# Providers whose chat models accept the stream_usage flag (keeps
+# usage_metadata available while streaming).
+_STREAM_USAGE_PROVIDERS = frozenset({"openai", "deepseek", "anthropic"})
+
+# Sampling parameters are never sent to any provider: the Anthropic API
+# rejects them on every model and the OpenAI reasoning models reject
+# temperature, so every request runs at the provider's default temperature.
 
 # Without a timeout a wedged connection waits for the SDK default of 600s
 # (seen in the field: one request stayed silent for 10 minutes, then the
 # SDK retried on a fresh connection and got 200 OK in under a second).
 # 120s is long enough for a slow first token and short enough to fail fast.
 DEFAULT_REQUEST_TIMEOUT_S = 120.0
-DEFAULT_MAX_RETRIES = 1
+
+# 4 retries (5 attempts total) absorbs the transient transport cuts seen on
+# flaky network paths (TLS EOF, stalled reads, 429/5xx). The SDK retries
+# connection errors, timeouts and 5xx/429 with exponential backoff, never
+# 4xx client errors. Deliberately not higher: every timeout retry can burn
+# another 120s, so 10 attempts would mean a single model call could sit
+# ~20 minutes before surfacing an error.
+DEFAULT_MAX_RETRIES = 4
 
 
 def _request_controls(llm_config: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -68,12 +84,15 @@ def _request_controls(llm_config: Optional[dict[str, Any]]) -> dict[str, Any]:
         timeout = DEFAULT_REQUEST_TIMEOUT_S
     if timeout <= 0:
         timeout = DEFAULT_REQUEST_TIMEOUT_S
-    return {"timeout": timeout, "max_retries": DEFAULT_MAX_RETRIES, "stream_usage": True}
+    controls: dict[str, Any] = {"timeout": timeout, "max_retries": DEFAULT_MAX_RETRIES}
+    if config.get("provider") in _STREAM_USAGE_PROVIDERS:
+        controls["stream_usage"] = True
+    return controls
 
 
 def _load_llm_config(
     llm_config: Optional[dict[str, Any]] = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """
     Convert llm_config dict to model factory format.
 
@@ -81,7 +100,8 @@ def _load_llm_config(
         llm_config: Configuration dictionary from database
 
     Returns:
-        Dictionary containing model configuration.
+        Dictionary containing model configuration. A stored ``temperature``
+        key is ignored: no provider is sent sampling parameters.
 
     Raises:
         ValueError: If configuration is missing or invalid.
@@ -100,7 +120,6 @@ def _load_llm_config(
         "model_provider": llm_config.get("provider", ""),
         "api_key": llm_config.get("api_key", ""),
         "base_url": llm_config.get("base_url", ""),
-        "temperature": str(llm_config.get("temperature", "0")),
     }
 
 
@@ -125,11 +144,10 @@ def create_base_model(
 
     # Log the loaded configuration (mask sensitive data)
     logger.info(
-        "Creating base model: name=%s, provider=%s, base_url=%s, temperature=%s",
+        "Creating base model: name=%s, provider=%s, base_url=%s",
         config_vars["model_name"],
         config_vars["model_provider"],
         config_vars["base_url"] if config_vars["base_url"] else "default",
-        config_vars["temperature"],
     )
 
     # Validate required fields
@@ -146,7 +164,6 @@ def create_base_model(
             "model_provider": config_vars["model_provider"],
             "api_key": config_vars["api_key"],
             "base_url": config_vars["base_url"],
-            "temperature": config_vars["temperature"],
             "configurable_fields": "any",
             "config_prefix": "foo",
             **_request_controls(llm_config),
@@ -177,8 +194,8 @@ def create_title_model(
     Create a fresh title generation model instance.
 
     This creates a model instance suitable for generating conversation titles.
-    It uses the same configuration as the base model but with a higher
-    temperature for more creative output.
+    It uses the same configuration as the base model; no sampling parameters
+    are sent, so every provider runs at its default temperature.
 
     Args:
         llm_config: Configuration dictionary from database
@@ -194,7 +211,7 @@ def create_title_model(
     config_vars = _load_llm_config(llm_config)
 
     logger.info(
-        "Creating title model: name=%s, provider=%s, base_url=%s, temperature=1.0",
+        "Creating title model: name=%s, provider=%s, base_url=%s",
         config_vars["model_name"],
         config_vars["model_provider"],
         config_vars["base_url"] if config_vars["base_url"] else "default",
@@ -214,7 +231,6 @@ def create_title_model(
             "model_provider": config_vars["model_provider"],
             "api_key": config_vars["api_key"],
             "base_url": config_vars["base_url"],
-            "temperature": "1.0",  # Higher temperature for more creative titles
             "configurable_fields": "any",
             "config_prefix": "foo",
             **_request_controls(llm_config),
@@ -236,54 +252,3 @@ def create_title_model(
     except Exception as e:
         logger.error("Failed to create title model: %s", e)
         raise RuntimeError(f"Failed to create title model: {e}") from e
-
-
-def create_model_with_tools(
-    model: Any,
-    tools: list[Any],
-) -> Any:
-    """
-    Bind tools to a model instance.
-
-    Args:
-        model: The base model instance.
-        tools: List of tools to bind to the model.
-
-    Returns:
-        Any: A model instance with tools bound (type varies by provider).
-
-    Raises:
-        RuntimeError: If tool binding fails.
-    """
-    try:
-        model_with_tools = model.bind_tools(tools)
-        logger.debug("Model bound with %d tools successfully", len(tools))
-        return model_with_tools
-    except Exception as e:
-        logger.error("Failed to bind tools to model: %s", e)
-        raise RuntimeError(f"Failed to bind tools to model: {e}") from e
-
-
-def create_base_model_with_tools(
-    tools: list[Any],
-    llm_config: Optional[dict[str, Any]] = None,
-) -> Any:
-    """
-    Create a fresh base model instance with tools bound.
-
-    This is a convenience function that combines creating the base model
-    and binding tools to it.
-
-    Args:
-        tools: List of tools to bind to the model.
-        llm_config: Configuration dictionary from database
-
-    Returns:
-        Any: A new model instance with tools bound (type varies by provider).
-
-    Raises:
-        ValueError: If required configuration fields are missing.
-        RuntimeError: If model creation or tool binding fails.
-    """
-    base_model = create_base_model(llm_config)
-    return create_model_with_tools(base_model, tools)

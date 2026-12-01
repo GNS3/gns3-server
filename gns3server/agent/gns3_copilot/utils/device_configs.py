@@ -116,6 +116,11 @@ def render_device_template(
         return [{"status": "failed", "error": error_msg}]
     merged: dict[str, dict[str, Any]] = {}
     for dev in device_configs:
+        # Models sometimes pass plain device-name strings instead of
+        # objects; treat them as name-only entries so the template still
+        # applies instead of crashing with AttributeError
+        if isinstance(dev, str):
+            dev = {"device_name": dev}
         name = dev.get("device_name")
         if not name:
             continue

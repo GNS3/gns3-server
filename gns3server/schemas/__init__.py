@@ -119,6 +119,13 @@ try:
         LLMModelConfigResponse,
         LLMModelConfigUpdate,
         LLMModelConfigWithSource,
+        ProviderCapabilities,
+        ProviderField,
+        ProviderModelInfo,
+        ProviderModelsRequest,
+        ProviderModelsResponse,
+        ProviderSchemaInfo,
+        ProviderSchemaListResponse,
     )
 except ImportError:
     # AI schemas are not available (should not happen as they don't depend on external libs)
@@ -384,6 +391,13 @@ __all__ = [
     "ProjectShareResult",
     "ProjectStats",
     "ProjectUpdate",
+    "ProviderCapabilities",
+    "ProviderField",
+    "ProviderModelInfo",
+    "ProviderModelsRequest",
+    "ProviderModelsResponse",
+    "ProviderSchemaInfo",
+    "ProviderSchemaListResponse",
     "Qemu",
     "QemuCreate",
     "QemuDiskImageCreate",

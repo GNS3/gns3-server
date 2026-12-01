@@ -25,6 +25,8 @@ via Gns3Connector (from gns3_copilot.gns3_client.connector).
 import logging
 from typing import Any
 
+from gns3server.agent.gns3_copilot.gns3_client.api_handlers import coerce_json_list
+
 log = logging.getLogger(__name__)
 
 
@@ -75,7 +77,7 @@ def _filter_templates(templates, fields):
 def list_templates_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
     conn = _get_connector(gns3_ctx)
     templates = conn.http_call("get", f"{conn.base_url}/templates").json()
-    fields = params.get("fields")
+    fields = coerce_json_list(params.get("fields"))
     if fields:
         if not isinstance(fields, list):
             return {"error": 'fields must be a list, e.g. ["template_id", "name"]'}

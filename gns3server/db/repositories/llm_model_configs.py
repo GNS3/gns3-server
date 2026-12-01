@@ -147,7 +147,7 @@ class LLMModelConfigsRepository(BaseRepository):
             db_config.is_default = updates["is_default"]
 
         # Config JSONB fields
-        config_fields = ["provider", "base_url", "model", "temperature", "api_key", "max_tokens"]
+        config_fields = ["provider", "base_url", "model", "api_key", "max_tokens"]
         current_config = db_config.config.copy()
 
         for field in config_fields:
@@ -306,7 +306,7 @@ class LLMModelConfigsRepository(BaseRepository):
             db_config.is_default = updates["is_default"]
 
         # Config JSONB fields
-        config_fields = ["provider", "base_url", "model", "temperature", "api_key", "max_tokens"]
+        config_fields = ["provider", "base_url", "model", "api_key", "max_tokens"]
         current_config = db_config.config.copy()
 
         for field in config_fields:

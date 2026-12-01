@@ -2330,9 +2330,13 @@ async def image_install() -> list[dict[str, Any]]:
 async def device_config_send(
     project_id: Annotated[str, Field(description="Project name or UUID")],
     device_configs: Annotated[
-        list,
+        list[dict[str, Any]],
         Field(
-            description='List of device configs. Each entry: {"device_name": "R1", "config_commands": ["int lo0", "ip add 1.1.1.1 255.255.255.255"]}'
+            description=(
+                "List of device config objects. Each entry MUST be an object like "
+                '{"device_name": "R1", "config_commands": ["int lo0", "ip add 1.1.1.1 255.255.255.255"]}; '
+                "never pass plain device-name strings"
+            )
         ),
     ],
     template: Annotated[
@@ -2367,9 +2371,13 @@ async def device_config_send(
 async def device_show_run(
     project_id: Annotated[str, Field(description="Project name or UUID")],
     device_configs: Annotated[
-        list,
+        list[dict[str, Any]],
         Field(
-            description='List of device commands. Each entry: {"device_name": "R1", "commands": ["show ip int brief", "show running-config"]}'
+            description=(
+                "List of device entry objects. Each entry MUST be an object like "
+                '{"device_name": "R1", "commands": ["show ip int brief", "show running-config"]}; '
+                "never pass plain device-name strings"
+            )
         ),
     ],
     template: Annotated[
@@ -2409,9 +2417,13 @@ async def device_show_run(
 async def vpcs_config_set(
     project_id: Annotated[str, Field(description="Project name or UUID")],
     device_configs: Annotated[
-        list,
+        list[dict[str, Any]],
         Field(
-            description='List of VPCS configs. Each entry: {"device_name": "PC1", "commands": ["ip 10.0.0.1/24 10.0.0.254", "save"]}'
+            description=(
+                "List of VPCS config objects. Each entry MUST be an object like "
+                '{"device_name": "PC1", "commands": ["ip 10.0.0.1/24 10.0.0.254", "save"]}; '
+                "never pass plain device-name strings"
+            )
         ),
     ],
 ) -> list[dict[str, Any]]:
