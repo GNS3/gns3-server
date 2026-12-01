@@ -421,3 +421,129 @@ class TestAdversarialPoolAssignment:
         returned_mapping = response.json()["LDAP"]["group_mapping"]
         assert "Enterprise Admins" in returned_mapping
         assert "DevOps Team" in returned_mapping
+
+    async def test_adversarial_project_reuse_authorization_check(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """
+        Adversarial Test 7: Unauthorized project reuse when pooled creation targets existing project.
+        Verifies that an attacker cannot pool someone else's existing project without Project.Allocate.
+        """
+        from gns3server.controller import Controller
+
+        users_repo = UsersRepository(db_session)
+        pools_repo = ResourcePoolsRepository(db_session)
+        rbac_repo = RbacRepository(db_session)
+
+        # Victim user & attacker user
+        grp = await users_repo.create_user_group(schemas.UserGroupCreate(name="VictimGroup"))
+        victim = await users_repo.create_user(
+            schemas.UserCreate(username="victim", password="password", user_group_id=grp.user_group_id)
+        )
+        attacker = await users_repo.create_user(
+            schemas.UserCreate(username="attacker", password="password", user_group_id=grp.user_group_id)
+        )
+
+        # Attacker's pool with Project.Allocate
+        attacker_pool = await pools_repo.create_resource_pool(schemas.ResourcePoolCreate(name="AttackerPool"))
+        user_role = (await db_session.execute(sa.text("SELECT role_id FROM roles WHERE name = 'User'"))).scalar()
+        await rbac_repo.create_ace(
+            schemas.ACECreate(
+                ace_type="user",
+                path=f"/pools/{attacker_pool.resource_pool_id}",
+                propagate=True,
+                allowed=True,
+                role_id=uuid.UUID(str(user_role)),
+                user_id=attacker.user_id,
+            )
+        )
+
+        # Victim creates a project
+        controller = Controller.instance()
+        project = await controller.add_project(name="VictimProject", created_by="victim")
+
+        # Attacker attempts to create project targeting existing victim project id
+        app.dependency_overrides[get_current_active_user] = lambda: attacker
+        try:
+            res = await client.post(
+                app.url_path_for("create_project"),
+                json={
+                    "name": "VictimProject",
+                    "project_id": project.id,
+                    "resource_pool_id": str(attacker_pool.resource_pool_id),
+                },
+            )
+            assert res.status_code == status.HTTP_403_FORBIDDEN
+            body = res.json()
+            assert "Project.Allocate" in (body.get("detail") or body.get("message", ""))
+        finally:
+            app.dependency_overrides.pop(get_current_active_user, None)
+            await project.delete()
+
+    async def test_idempotent_pooled_project_creation_and_retry(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """
+        Adversarial Test 8: Retrying project creation with target pool succeeds idempotently.
+        """
+        pools_repo = ResourcePoolsRepository(db_session)
+        pool = await pools_repo.create_resource_pool(schemas.ResourcePoolCreate(name="RetryPool"))
+
+        proj_name = f"RetryProject_{uuid.uuid4().hex[:8]}"
+        res1 = await client.post(
+            app.url_path_for("create_project"),
+            json={"name": proj_name, "resource_pool_id": str(pool.resource_pool_id)},
+        )
+        assert res1.status_code == status.HTTP_201_CREATED
+        proj_id = res1.json()["project_id"]
+
+        try:
+            # Retry with identical payload & project_id
+            res2 = await client.post(
+                app.url_path_for("create_project"),
+                json={"name": proj_name, "project_id": proj_id, "resource_pool_id": str(pool.resource_pool_id)},
+            )
+            assert res2.status_code == status.HTTP_201_CREATED
+
+            # Verify resource exists and pool membership is unique
+            resource = await pools_repo.get_resource(uuid.UUID(proj_id))
+            assert resource is not None
+            memberships = await pools_repo.get_resource_memberships(uuid.UUID(proj_id))
+            assert len(memberships) == 1
+            assert memberships[0].resource_pool_id == pool.resource_pool_id
+        finally:
+            await client.delete(app.url_path_for("delete_project", project_id=proj_id))
+
+    async def test_project_rename_synchronizes_resource_name(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """
+        Adversarial Test 9: Renaming a pooled project updates Resource.name in SQLite.
+        """
+        pools_repo = ResourcePoolsRepository(db_session)
+        pool = await pools_repo.create_resource_pool(schemas.ResourcePoolCreate(name="RenamePool"))
+
+        original_name = f"OriginalProject_{uuid.uuid4().hex[:8]}"
+        new_name = f"RenamedProject_{uuid.uuid4().hex[:8]}"
+
+        res = await client.post(
+            app.url_path_for("create_project"),
+            json={"name": original_name, "resource_pool_id": str(pool.resource_pool_id)},
+        )
+        assert res.status_code == status.HTTP_201_CREATED
+        proj_id = res.json()["project_id"]
+
+        try:
+            # Rename project via PUT
+            put_res = await client.put(
+                app.url_path_for("update_project", project_id=proj_id),
+                json={"name": new_name},
+            )
+            assert put_res.status_code == status.HTTP_200_OK
+
+            # Verify resource table has updated name
+            resource = await pools_repo.get_resource(uuid.UUID(proj_id))
+            assert resource is not None
+            assert resource.name == new_name
+        finally:
+            await client.delete(app.url_path_for("delete_project", project_id=proj_id))

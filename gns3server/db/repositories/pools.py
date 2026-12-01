@@ -72,6 +72,17 @@ class ResourcePoolsRepository(BaseRepository):
         await self._db_session.refresh(db_resource)
         return db_resource
 
+    async def update_resource_name(self, resource_id: UUID, name: str) -> Optional[models.Resource]:
+        """
+        Update a resource's name.
+        """
+
+        query = update(models.Resource).where(models.Resource.resource_id == resource_id).values(name=name)
+        await self._db_session.execute(query)
+        await self._db_session.commit()
+        self._rbac_state.mark_dirty()
+        return await self.get_resource(resource_id)
+
     async def delete_resource(self, resource_id: UUID) -> bool:
         """
         Delete a resource and its resource pool associations.

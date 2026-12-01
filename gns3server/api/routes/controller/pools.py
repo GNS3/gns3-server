@@ -59,9 +59,6 @@ async def get_resource_pools(
     if current_user.is_superadmin:
         return all_pools
 
-    if await rbac_repo.check_user_has_privilege(current_user.user_id, "/pools", "Pool.Audit"):
-        return all_pools
-
     accessible_pools = []
     for pool in all_pools:
         pool_path = f"/pools/{pool.resource_pool_id}"

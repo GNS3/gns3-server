@@ -31,7 +31,7 @@ import gns3server.utils.zipfile_zstd as zipfile
 
 log = logging.getLogger()
 
-from typing import Any, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union, cast
 from uuid import UUID
 
 from fastapi import (
@@ -114,6 +114,24 @@ def dep_project(project_id: UUID) -> Project:
 
     project = Controller.instance().get_project(str(project_id))
     return project
+
+
+async def _attach_project_to_pools(
+    pools_repo: ResourcePoolsRepository, project_id: UUID, project_name: str, pool_ids: Iterable[UUID]
+) -> None:
+    """Attach a project to one or more resource pools idempotently."""
+    pool_ids_list = list(pool_ids)
+    if not pool_ids_list:
+        return
+    resource = await pools_repo.get_resource(project_id)
+    if resource is None:
+        resource_create = schemas.ResourceCreate(resource_id=project_id, resource_type="project", name=project_name)
+        resource = await pools_repo.create_resource(resource_create)
+    memberships = await pools_repo.get_resource_memberships(project_id)
+    existing_pool_ids = {p.resource_pool_id for p in memberships}
+    for pool_id in pool_ids_list:
+        if pool_id not in existing_pool_ids:
+            await pools_repo.add_resource_to_pool(pool_id, resource)
 
 
 @router.get("", response_model=List[schemas.Project], response_model_exclude_unset=True)
@@ -234,11 +252,16 @@ async def create_project(
     await ensure_project_owner_ace(db_session, project.id, current_user.username)
 
     if target_pool_id is not None:
-        resource_create = schemas.ResourceCreate(
-            resource_id=UUID(project.id), resource_type="project", name=project.name
-        )
-        resource = await pools_repo.create_resource(resource_create)
-        await pools_repo.add_resource_to_pool(target_pool_id, resource)
+        if project.created_by != current_user.username and not current_user.is_superadmin:
+            if not await rbac_repo.check_user_has_privilege(
+                current_user.user_id, project_ace_path(project.id), "Project.Allocate"
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"User does not have Project.Allocate privilege on project '{project.id}'",
+                )
+
+        await _attach_project_to_pools(pools_repo, UUID(project.id), project.name, [target_pool_id])
 
     return project.asdict()
 
@@ -325,6 +348,7 @@ async def update_project(
     response: Response,
     project: Project = Depends(dep_project),
     if_match: Optional[str] = Depends(if_match_header),
+    pools_repo: ResourcePoolsRepository = Depends(get_repository(ResourcePoolsRepository)),
 ) -> schemas.Project:
     """
     Update a project.
@@ -336,7 +360,11 @@ async def update_project(
 
     async with serialize_updates(f"project:{project.id}"):
         check_if_match(if_match, project.asdict())
-        await project.update(**jsonable_encoder(project_data, exclude_unset=True))
+        update_dict = jsonable_encoder(project_data, exclude_unset=True)
+        old_name = project.name
+        await project.update(**update_dict)
+        if "name" in update_dict and update_dict["name"] != old_name:
+            await pools_repo.update_resource_name(UUID(project.id), update_dict["name"])
     project_dict = project.asdict()
     set_etag(response, project_dict)
     return project_dict
@@ -1310,12 +1338,7 @@ async def duplicate_project(
     )
 
     if assigned_pools:
-        resource_create = schemas.ResourceCreate(
-            resource_id=new_project.id, resource_type="project", name=new_project.name
-        )
-        resource = await pools_repo.create_resource(resource_create)
-        for pool_id in assigned_pools:
-            await pools_repo.add_resource_to_pool(pool_id, resource)
+        await _attach_project_to_pools(pools_repo, new_project.id, new_project.name, assigned_pools)
 
     return new_project.asdict()
 
