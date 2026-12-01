@@ -35,6 +35,11 @@ Modifications must be tested with BOTH gns3-copilot AND MCP.
 import logging
 from typing import Any
 
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
+    supported_netmiko_device_types_help,
+    unsupported_netmiko_device_type_error,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -63,12 +68,15 @@ def get_device_ports_from_topology(
                 "groups": ["network_devices"],  # For inheriting shared settings
                 "connection_options": {
                     "netmiko": {
-                        "extras": {"device_type": "huawei_telnet"}  # netmiko_device_type field, tag fallback
+                        "extras": {"device_type": "huawei_telnet"}  # from the netmiko_device_type field
                     }
                 }
             }
         }
         Devices that don't exist or missing console_port will not be included.
+        Devices whose console_type is not 'telnet' produce a per-device error:
+        the device tools need a CLI serial console (the 'ssh' console type is
+        a client-side presentation, not an SSH endpoint).
         Nodes whose console is bound on a remote compute also carry a
         host-level "hostname" (copied from the topology's console_host) so
         netmiko dials the compute hosting the console port instead of the
@@ -104,35 +112,51 @@ def get_device_ports_from_topology(
                 logger.warning("Device '%s' missing console_port", device_name)
                 continue
 
-            # Extract device_type and platform.
-            # Precedence: the netmiko_device_type field (node/template/appliance
-            # level, set in GNS3 server >= 3.x) wins over the device_type:<type>
-            # tag, which remains as a fallback.
+            # The device tools dial the console endpoint with Telnet semantics
+            # and need a CLI serial console: only console_type 'telnet' is
+            # supported. GNS3's 'ssh' console type is a client-side
+            # presentation over the same Telnet serial socket, not an SSH
+            # endpoint; console types without a CLI (vnc, spice, http) cannot
+            # be automated at all.
+            console_type = node_info.get("console_type")
+            if console_type is not None and console_type != "telnet":
+                error_msg = (
+                    f"Device '{device_name}': the Netmiko device tools require console_type 'telnet' "
+                    f"(this node uses '{console_type}'). "
+                    f"The GNS3 'ssh' console type is not a real SSH endpoint, and console types "
+                    f"without a CLI (vnc, spice, http) cannot be automated."
+                )
+                logger.error(error_msg)
+                hosts_data[device_name] = {"error": error_msg}
+                continue
+
+            # The Netmiko device type comes exclusively from the
+            # netmiko_device_type field (node/template/appliance level).
             device_type = node_info.get("netmiko_device_type")
             platform = None
             tags = node_info.get("tags", [])
 
             for tag in tags:
-                if tag.startswith("device_type:") and device_type is None:
-                    device_type = tag.split(":", 1)[1].strip()
-                elif tag.startswith("platform:"):
+                if tag.startswith("platform:"):
                     platform = tag.split(":", 1)[1].strip()
 
-            # Return error if device_type not found anywhere
+            # Return an error if no device type is configured
             # Using a default would cause command execution errors
             if device_type is None:
-                tested_device_types = (
-                    "cisco_ios_telnet (Netmiko built-in), gns3_huawei_telnet_ce (custom Huawei), "
-                    "gns3_ruijie_telnet (custom Ruijie)"
-                )
                 error_msg = (
                     f"Device '{device_name}': no device type found. "
-                    f"Set the template/node 'netmiko_device_type' field (e.g. 'cisco_ios_telnet'), "
-                    f"or add a 'device_type:<type>' tag to this device in GNS3. "
-                    f"To configure via Web UI: right-click the device -> Configure -> Tags -> add 'device_type:<type>'. "
-                    f"Tested types: {tested_device_types}. "
-                    f"Current tags: {tags}"
+                    f"Set the template/node 'netmiko_device_type' field (e.g. 'cisco_ios_telnet'). "
+                    f"Supported types: {supported_netmiko_device_types_help()}."
                 )
+                logger.error(error_msg)
+                hosts_data[device_name] = {"error": error_msg}
+                continue
+
+            # Reject device types that cannot work over GNS3 console paths
+            # (e.g. SSH-only types connecting to a Telnet serial console)
+            # with a per-device error instead of an opaque Netmiko timeout.
+            error_msg = unsupported_netmiko_device_type_error(device_type, device_name=device_name)
+            if error_msg:
                 logger.error(error_msg)
                 hosts_data[device_name] = {"error": error_msg}
                 continue
