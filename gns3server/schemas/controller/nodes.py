@@ -132,7 +132,7 @@ class NodeBase(BaseModel):
         None,
         description=(
             "Device type for Netmiko-based automation tools, overrides the template value "
-            "(see GET /v3/controller/netmiko/device_types for the supported values)"
+            "(see GET /v3/netmiko/device_types for the supported values)"
         ),
         pattern=r"^[a-z0-9_]+$|^$",
     )

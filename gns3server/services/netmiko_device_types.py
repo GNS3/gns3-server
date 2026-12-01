@@ -125,5 +125,5 @@ def unsupported_netmiko_device_type_error(device_type: str | None, device_name: 
         f"The device command runners connect to the node console endpoint, which is a Telnet serial "
         f"console; SSH-only Netmiko device types cannot connect to it. "
         f"Supported device types: {supported_netmiko_device_types_help()}. "
-        f"See GET /v3/controller/netmiko/device_types for the full list with notes."
+        f"See GET /v3/netmiko/device_types for the full list with notes."
     )

@@ -30,7 +30,7 @@ below and the copilot (through the MCP tool bridge) call the same code.
 Prerequisites:
   - Device must be started (use node_start / node_start_all)
   - Device template or node must have a supported 'netmiko_device_type'
-    set (e.g. 'cisco_ios_telnet'; see GET /v3/controller/netmiko/device_types)
+    set (e.g. 'cisco_ios_telnet'; see GET /v3/netmiko/device_types)
   - Device must have a console port assigned
 """
 
