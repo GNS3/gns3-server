@@ -130,7 +130,10 @@ class NodeBase(BaseModel):
     )
     netmiko_device_type: Optional[str] = Field(
         None,
-        description="Device type for Netmiko-based automation tools, overrides the template value",
+        description=(
+            "Device type for Netmiko-based automation tools, overrides the template value "
+            "(see GET /v3/controller/netmiko/device_types for the supported values)"
+        ),
         pattern=r"^[a-z0-9_]+$|^$",
     )
     default_username: Optional[str] = Field(

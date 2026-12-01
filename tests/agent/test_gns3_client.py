@@ -193,7 +193,7 @@ def test_device_ports_prefer_netmiko_field_over_tag(monkeypatch):
                     "SR1": {
                         "console_port": 5000,
                         "tags": ["device_type:cisco_ios_telnet"],
-                        "netmiko_device_type": "nokia_srl",
+                        "netmiko_device_type": "cisco_xr_telnet",
                     },
                     "R1": {
                         "console_port": 5001,
@@ -208,10 +208,43 @@ def test_device_ports_prefer_netmiko_field_over_tag(monkeypatch):
     hosts = get_gns3_device_port.get_device_ports_from_topology(["SR1", "R1"])
 
     # field wins over tag
-    assert hosts["SR1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "nokia_srl"
+    assert hosts["SR1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_xr_telnet"
     # tag fallback when the field is absent
     assert hosts["R1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_ios_telnet"
     assert hosts["R1"]["platform"] == "cisco_ios"
+
+
+def test_device_ports_reject_unsupported_device_type(monkeypatch):
+    """
+    A device type that cannot work over GNS3 console paths (e.g. an SSH-only
+    Netmiko type) yields a per-device error carrying the supported values,
+    instead of a host entry that would fail with an opaque Netmiko timeout.
+    """
+
+    pytest.importorskip("jwt", reason="ai-features extras not installed")
+    from gns3server.agent.gns3_copilot import gns3_client
+    from gns3server.agent.gns3_copilot.utils import get_gns3_device_port
+
+    class _FakeTopology:
+        def _run(self, project_id=None, jwt_token=None, url=None):
+            return {
+                "nodes": {
+                    "FW1": {
+                        "console_port": 5003,
+                        "tags": [],
+                        "netmiko_device_type": "fortinet",
+                    },
+                }
+            }
+
+    # the function does a lazy from-import inside the body
+    monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
+    hosts = get_gns3_device_port.get_device_ports_from_topology(["FW1"])
+
+    assert "error" in hosts["FW1"]
+    assert "fortinet" in hosts["FW1"]["error"]
+    assert "cisco_ios_telnet" in hosts["FW1"]["error"]  # supported values are listed
+    assert "connection_options" not in hosts["FW1"]
 
 
 def test_device_ports_error_without_any_device_type(monkeypatch):

@@ -78,7 +78,10 @@ class TemplateBase(BaseModel):
     usage: Optional[str] = ""
     netmiko_device_type: Optional[str] = Field(
         None,
-        description="Device type for Netmiko-based automation tools (e.g. 'cisco_xr' or 'nokia_srl')",
+        description=(
+            "Device type for Netmiko-based automation tools "
+            "(see GET /v3/controller/netmiko/device_types for the supported values)"
+        ),
         pattern=r"^[a-z0-9_]+$|^$",
     )
     tags: Optional[List[str]] = Field(
