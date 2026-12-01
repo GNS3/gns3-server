@@ -54,64 +54,21 @@ class NetmikoConsoleDeviceType:
     custom: bool = False  # GNS3-copilot custom driver ('gns3_' prefix)
 
 
+# The allowlist is intentionally minimal: only device types validated in
+# GNS3 labs are listed. Add a new entry (name + note, custom=True for the
+# 'gns3_' prefixed drivers) once it has been validated against a GNS3
+# console path; the Netmiko API, the template validation and the device
+# runners all pick it up from this single source.
 NETMIKO_DEVICE_TYPE_ALLOWLIST: tuple[NetmikoConsoleDeviceType, ...] = (
     NetmikoConsoleDeviceType(
         name="cisco_ios_telnet",
         note="Validated in GNS3 labs: Cisco IOS / IOS L2 (IOL, IOSv) telnet consoles.",
     ),
     NetmikoConsoleDeviceType(
-        name="cisco_xe_telnet",
-        note="Cisco IOS-XE (CSR1000v, C8000v) telnet console. Not validated in GNS3 labs yet.",
-    ),
-    NetmikoConsoleDeviceType(
         name="cisco_xr_telnet",
         note=(
             "Validated in GNS3 labs: Cisco IOS-XR (XRd) telnet console. "
             "Use a wide console geometry (e.g. 511x10000) to avoid pager prompts."
-        ),
-    ),
-    NetmikoConsoleDeviceType(
-        name="cisco_nxos_telnet",
-        note="Cisco NX-OS (NX-OSv Titanium) telnet console. Not validated in GNS3 labs yet.",
-    ),
-    NetmikoConsoleDeviceType(
-        name="arista_eos_telnet",
-        note="Arista EOS (vEOS) telnet console. Not validated in GNS3 labs yet.",
-    ),
-    NetmikoConsoleDeviceType(
-        name="juniper_junos_telnet",
-        note="Juniper Junos (vSRX, Olive) telnet console. Not validated in GNS3 labs yet.",
-    ),
-    NetmikoConsoleDeviceType(
-        name="huawei_telnet",
-        note=(
-            "Huawei VRP (S/SW series) telnet console. Not validated in GNS3 labs yet; "
-            "CE series uses the 'gns3_huawei_telnet_ce' custom driver instead."
-        ),
-    ),
-    NetmikoConsoleDeviceType(
-        name="hp_comware_telnet",
-        note="HPE Comware telnet console. Not validated in GNS3 labs yet.",
-    ),
-    NetmikoConsoleDeviceType(
-        name="nokia_sros_telnet",
-        note=(
-            "Nokia SR OS telnet console. The bundled SR Linux appliance also declares this type "
-            "although the SR Linux CLI differs from SR OS classic; treat that combination as experimental."
-        ),
-    ),
-    NetmikoConsoleDeviceType(
-        name="generic_telnet",
-        note=(
-            "Generic Telnet client without vendor prompt detection or enable-mode handling. "
-            "Escape hatch for unlisted platforms; expect timeouts on devices that need privileged mode."
-        ),
-    ),
-    NetmikoConsoleDeviceType(
-        name="generic_termserver_telnet",
-        note=(
-            "Terminal-server style Telnet client. Escape hatch for console servers and unlisted platforms; "
-            "no vendor prompt detection."
         ),
     ),
     NetmikoConsoleDeviceType(

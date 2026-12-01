@@ -165,7 +165,7 @@ class TestTemplateRoutes:
             "compute_id": "local",
             "template_type": "vpcs",
             "tags": ["tag1", "tag2"],
-            "netmiko_device_type": "generic_termserver_telnet",
+            "netmiko_device_type": "cisco_ios_telnet",
         }
 
         response = await client.post(app.url_path_for("create_template"), json=params)
@@ -175,7 +175,7 @@ class TestTemplateRoutes:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["template_id"] == template_id
         assert response.json()["tags"] == ["tag1", "tag2"]
-        assert response.json()["netmiko_device_type"] == "generic_termserver_telnet"
+        assert response.json()["netmiko_device_type"] == "cisco_ios_telnet"
 
         params = {"name": "VPCS_TEST_RENAMED", "console_auto_start": True, "netmiko_device_type": "cisco_ios_telnet"}
         response = await client.put(app.url_path_for("update_template", template_id=template_id), json=params)
