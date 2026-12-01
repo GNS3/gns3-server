@@ -21,8 +21,10 @@ jobs:
         # The label is the maintainer-only escape hatch: only users with
         # triage permissions can add labels to a pull request, so a
         # contributor cannot whitelist their own bundle. Adding the label
-        # does not retrigger this workflow; re-run the job manually after
-        # labeling a legitimate release bundling PR.
+        # does not retrigger this workflow, and re-running the job alone
+        # replays the original event payload, which does not contain the
+        # label. After labeling a release bundling PR, close and reopen it
+        # (or push a new commit) so this job sees the label.
         if: ${{ !contains(github.event.pull_request.labels.*.name, 'web-ui-bundle') }}
         run: |
           CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- gns3server/static/web-ui/ || true)
