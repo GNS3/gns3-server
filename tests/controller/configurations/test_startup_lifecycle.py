@@ -267,6 +267,25 @@ async def test_a_console_platform_without_readback_reports_the_restore_as_accept
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("driver", ["mikrotik_routeros", "cisco_nxos", "cisco_xr"])
+async def test_cancelling_a_startup_replay_before_it_runs_does_not_leave_the_node_busy(tmp_path, driver):
+    project, node, store = controller_node(
+        tmp_path, netmiko_device_type=driver, default_username="admin", default_password="test"
+    )
+    save_startup(store, node.id, driver, "saved startup configuration\n")
+    assert await wipe_configurations(project, [node.id]) == {node.id: "wiped"}
+    node.get = startup_state_reply()
+    launch_apply(node, await prepare_start(node))
+    task = state(project)["tasks"]["apply:" + node.id]
+    task.cancel()  # before the coroutine ever ran
+    await asyncio.gather(task, return_exceptions=True)
+    await asyncio.sleep(0)
+    assert state(project)["tasks"] == {}
+    assert state(project)["startup"] == set()
+    assert state(project)["nodes"][node.id]["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "console_type,netmiko,entry_type,enabled,expected",
     [
