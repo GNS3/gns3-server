@@ -608,10 +608,22 @@ def launch_apply(node, prepared):
     # task itself takes no lease (it may wait minutes for a boot prompt), so
     # Stop cancels it and Wipe refuses while it is registered; Wipe re-checks
     # that registration after acquiring the lease.
-    record_status(node, prepared.set_id, "waiting_for_console", report=False)
+    waiting = record_status(node, prepared.set_id, "waiting_for_console", report=False)
     data = state(node.project)
-    data["tasks"]["apply:" + node.id] = asyncio.create_task(apply(node, prepared.set_id, prepared.entry))
-    data.setdefault("startup", set()).add("apply:" + node.id)
+    key = "apply:" + node.id
+    task = asyncio.create_task(apply(node, prepared.set_id, prepared.entry))
+    data["tasks"][key] = task
+    data.setdefault("startup", set()).add(key)
+
+    def finish(finished):
+        # A task cancelled before its coroutine first ran never reached its own cleanup.
+        if data["tasks"].get(key) is finished:
+            data["tasks"].pop(key, None)
+            data["startup"].discard(key)
+            if data["nodes"].get(node.id) is waiting:
+                waiting["status"] = "cancelled"
+
+    task.add_done_callback(finish)
 
 
 def cancel_apply(node):
