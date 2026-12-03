@@ -9,7 +9,7 @@
 # Note: aiosqlite is in core requirements.txt
 langchain>=1.5.0
 langchain-core>=1.7.3
-langgraph>=1.2.19
+langgraph>=1.2.24
 langgraph-checkpoint>=4.0.0
 langgraph-checkpoint-sqlite>=3.1.3
 langgraph-checkpoint-postgres>=3.2.1
@@ -27,7 +27,7 @@ langchain-google-genai>=4.4.2
 tiktoken>=0.14.0
 
 # LangSmith SDK
-langsmith>=0.14.7
+langsmith>=0.16.3
 
 # Network Automation
 paramiko>=5.1.0  # install version >= 5.0.0 to address CVE-2026-44405

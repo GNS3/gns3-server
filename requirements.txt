@@ -20,12 +20,12 @@ ldap3==2.9.1
 email-validator==2.4.0
 watchdog==6.0.0 # upgrading to v7.0.0 creates issues
 zstandard==0.25.0
-platformdirs>=4.14.8
+platformdirs>=4.14.9
 truststore>=0.10.5
 
 # Shared dependencies (also used by AI Copilot)
 telnetlib3==5.0.2
-asyncssh>=2.24.1,<3
+asyncssh>=2.24.2,<3
 typing-extensions>=4.16.0
 requests>=2.34.2
 urllib3>=2.8.0
