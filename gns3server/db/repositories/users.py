@@ -39,6 +39,20 @@ from .base import BaseRepository
 log = logging.getLogger(__name__)
 
 
+def _extract_managed_group_names(group_mapping: Any, default_group: Optional[str]) -> Set[str]:
+    names: Set[str] = set()
+    for v in group_mapping.values():
+        if isinstance(v, list):
+            names.update(str(x).strip() for x in v if x)
+        elif isinstance(v, str) and "," in v:
+            names.update(x.strip() for x in v.split(",") if x.strip())
+        elif v:
+            names.add(str(v).strip())
+    if default_group:
+        names.add(default_group)
+    return names
+
+
 class UsersRepository(BaseRepository):
     def __init__(self, db_session: AsyncSession, ldap_service_instance: Optional[LDAPService] = None) -> None:
 
@@ -313,7 +327,7 @@ class UsersRepository(BaseRepository):
             )
             await self._db_session.refresh(user)
 
-    async def _sync_user_groups(self, user: models.User, profile: LDAPUserProfile) -> None:
+    async def _sync_user_group_memberships(self, user: models.User, profile: LDAPUserProfile) -> None:
         target_group_ids: List[UUID] = []
         target_group_names: Set[str] = set()
         log.info("Resolving mapped groups for LDAP user '%s' (profile.groups: %s)", profile.username, profile.groups)
@@ -335,9 +349,7 @@ class UsersRepository(BaseRepository):
         from gns3server.config import Config
 
         ldap_config = Config.instance().settings.LDAP
-        managed_group_names = set(ldap_config.group_mapping.values())
-        if ldap_config.default_group:
-            managed_group_names.add(ldap_config.default_group)
+        managed_group_names = _extract_managed_group_names(ldap_config.group_mapping, ldap_config.default_group)
 
         # Include groups previously granted to this user by LDAP so removed mappings are revoked
         import json
@@ -413,12 +425,15 @@ class UsersRepository(BaseRepository):
         else:
             await self._sync_user_profile_fields(user, profile)
 
-        await self._sync_user_groups(user, profile)
+        await self._sync_user_group_memberships(user, profile)
 
         user = await self._update_last_login(user)
         self._rbac_state.mark_dirty()
         self._quota_state.mark_dirty()
         return user
+
+    # Backward-compatible alias
+    _sync_user_groups = _sync_user_group_memberships
 
     async def authenticate_user(self, username: str, password: str) -> Optional[models.User]:
         """

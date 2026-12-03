@@ -19,13 +19,18 @@ import uuid
 
 import pytest
 import pytest_asyncio
+import sqlalchemy as sa
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gns3server import schemas
 from gns3server.controller import Controller
 from gns3server.controller.project import Project
+from gns3server.db.rbac_state import RbacState
 from gns3server.db.repositories.pools import ResourcePoolsRepository
+from gns3server.db.repositories.rbac import RbacRepository
+from gns3server.db.repositories.users import UsersRepository
 from gns3server.schemas.controller.pools import ResourceCreate, ResourcePoolCreate
 
 pytestmark = pytest.mark.asyncio
@@ -51,6 +56,74 @@ class TestPoolRoutes:
         response = await client.get(app.url_path_for("get_resource_pools"))
         assert response.status_code == status.HTTP_200_OK
         assert len(response.json()) == 1
+
+    async def test_get_resource_pools_scoped_to_user_accessible_pools(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+
+        users_repo = UsersRepository(db_session)
+        pools_repo = ResourcePoolsRepository(db_session)
+        rbac_repo = RbacRepository(db_session)
+
+        # Create two groups: Alpha and Beta
+        group_alpha = await users_repo.create_user_group(schemas.UserGroupCreate(name=f"Alpha_{uuid.uuid4().hex[:6]}"))
+        group_beta = await users_repo.create_user_group(schemas.UserGroupCreate(name=f"Beta_{uuid.uuid4().hex[:6]}"))
+
+        # Create users
+        alice = await users_repo.create_user(
+            schemas.UserCreate(
+                username=f"alice_{uuid.uuid4().hex[:6]}", password="password", user_group_id=group_alpha.user_group_id
+            )
+        )
+
+        # Create two pools
+        pool_alpha = await pools_repo.create_resource_pool(
+            schemas.ResourcePoolCreate(name=f"pool_alpha_{uuid.uuid4().hex[:6]}")
+        )
+        pool_beta = await pools_repo.create_resource_pool(
+            schemas.ResourcePoolCreate(name=f"pool_beta_{uuid.uuid4().hex[:6]}")
+        )
+
+        # Grant Alpha group the User role on /pools/{pool_alpha.resource_pool_id}
+        user_role = (await db_session.execute(sa.text("SELECT role_id FROM roles WHERE name = 'User'"))).scalar()
+        await rbac_repo.create_ace(
+            schemas.ACECreate(
+                ace_type="group",
+                path=f"/pools/{pool_alpha.resource_pool_id}",
+                propagate=True,
+                allowed=True,
+                role_id=uuid.UUID(str(user_role)),
+                group_id=group_alpha.user_group_id,
+            )
+        )
+
+        # Grant Beta group the User role on /pools/{pool_beta.resource_pool_id}
+        await rbac_repo.create_ace(
+            schemas.ACECreate(
+                ace_type="group",
+                path=f"/pools/{pool_beta.resource_pool_id}",
+                propagate=True,
+                allowed=True,
+                role_id=uuid.UUID(str(user_role)),
+                group_id=group_beta.user_group_id,
+            )
+        )
+
+        RbacState.instance().mark_dirty()
+        await RbacState.instance().ensure_loaded(db_session)
+
+        # When client is authenticated as Alice (Alpha user), she only sees Alpha pool
+        from gns3server.api.routes.controller.dependencies.authentication import get_current_active_user
+
+        app.dependency_overrides[get_current_active_user] = lambda: alice
+        try:
+            response = await client.get(app.url_path_for("get_resource_pools"))
+            assert response.status_code == status.HTTP_200_OK
+            pool_names = [p["name"] for p in response.json()]
+            assert pool_alpha.name in pool_names
+            assert pool_beta.name not in pool_names
+        finally:
+            app.dependency_overrides.pop(get_current_active_user, None)
 
     async def test_update_resource_pool(self, app: FastAPI, client: AsyncClient, db_session: AsyncSession) -> None:
 

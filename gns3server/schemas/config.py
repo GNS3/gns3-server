@@ -17,7 +17,7 @@
 import json
 import socket
 from enum import StrEnum
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, DirectoryPath, Field, FilePath, SecretStr, field_validator, model_validator
 
@@ -71,7 +71,7 @@ class LDAPSettings(BaseModel):
         "(&(objectClass=groupOfNames)(member={user_dn}))",
         description="Search filter template for user group memberships ({user_dn} and {username} are replaced)",
     )
-    group_mapping: Dict[str, str] = Field(
+    group_mapping: Dict[str, Union[str, List[str]]] = Field(
         default_factory=dict,
         description="Map of LDAP Group DN/Name to GNS3 UserGroup (e.g. {'GNS3-Admins': 'Administrators'})",
     )

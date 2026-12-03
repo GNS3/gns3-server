@@ -736,7 +736,7 @@ class TestLdapAuthentication:
         )
         try:
             assert rbac_state.needs_reload is False
-            await users_repo._sync_user_groups(user, profile)
+            await users_repo._sync_user_group_memberships(user, profile)
             assert rbac_state.needs_reload is True
         finally:
             await users_repo.delete_user(user.user_id)

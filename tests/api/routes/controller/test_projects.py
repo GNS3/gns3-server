@@ -18,6 +18,7 @@ import json
 import os
 import uuid
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
@@ -25,9 +26,11 @@ from fastapi import FastAPI, status
 from httpx import AsyncClient
 
 import gns3server.utils.zipfile_zstd as zipfile_zstd
+from gns3server import schemas
 from gns3server.controller import Controller
 from gns3server.controller.compute import Compute
 from gns3server.controller.project import Project
+from gns3server.db.repositories.pools import ResourcePoolsRepository
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
 pytestmark = pytest.mark.asyncio
@@ -101,6 +104,36 @@ class TestControllerProjectRoutes:
         response = await client.post(app.url_path_for("create_project"), json=params)
         assert response.status_code == status.HTTP_201_CREATED
         assert response.json()["supplier"] == supplier
+
+    async def test_create_project_with_target_resource_pool(
+        self, app: FastAPI, client: AsyncClient, controller: Controller, db_session
+    ) -> None:
+
+        pools_repo = ResourcePoolsRepository(db_session)
+        pool = await pools_repo.create_resource_pool(schemas.ResourcePoolCreate(name="target_pool_create"))
+
+        params = {
+            "name": "pool_created_project",
+            "resource_pool_id": str(pool.resource_pool_id),
+        }
+        response = await client.post(app.url_path_for("create_project"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        created_id = response.json()["project_id"]
+
+        # Verify project is registered in the pool
+        pool_resources = await pools_repo.get_pool_resources(pool.resource_pool_id)
+        assert any(str(r.resource_id) == created_id for r in pool_resources)
+
+    async def test_create_project_with_invalid_pool_id(
+        self, app: FastAPI, client: AsyncClient, controller: Controller
+    ) -> None:
+
+        params = {
+            "name": "invalid_pool_project",
+            "resource_pool_id": str(uuid.uuid4()),
+        }
+        response = await client.post(app.url_path_for("create_project"), json=params)
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
     async def test_update_project(self, app: FastAPI, client: AsyncClient, controller: Controller) -> None:
 
@@ -226,6 +259,24 @@ class TestControllerProjectRoutes:
             assert response.status_code == status.HTTP_204_NO_CONTENT
             assert mock.called
             assert project not in controller.projects
+
+    async def test_delete_project_removes_from_resource_pools(
+        self, app: FastAPI, client: AsyncClient, project: Project, controller: Controller, db_session
+    ) -> None:
+
+        pools_repo = ResourcePoolsRepository(db_session)
+        pool = await pools_repo.create_resource_pool(schemas.ResourcePoolCreate(name="del_pool_test"))
+        resource = await pools_repo.create_resource(
+            schemas.ResourceCreate(resource_id=UUID(project.id), resource_type="project", name=project.name)
+        )
+        await pools_repo.add_resource_to_pool(pool.resource_pool_id, resource)
+        assert await pools_repo.get_resource(UUID(project.id)) is not None
+
+        with asyncio_patch("gns3server.controller.project.Project.delete", return_value=True):
+            response = await client.delete(app.url_path_for("delete_project", project_id=project.id))
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+
+        assert await pools_repo.get_resource(UUID(project.id)) is None
 
     async def test_delete_project_invalid_uuid(self, app: FastAPI, client: AsyncClient) -> None:
 
@@ -707,3 +758,71 @@ class TestControllerProjectRoutes:
         response = await client.get(app.url_path_for("locked_project", project_id=project.id))
         assert response.status_code == status.HTTP_200_OK
         assert response.json() is False
+
+    async def test_duplicate_project_with_explicit_target_pool(
+        self, app: FastAPI, client: AsyncClient, project: Project, db_session
+    ) -> None:
+
+        pools_repo = ResourcePoolsRepository(db_session)
+        pool_a = await pools_repo.create_resource_pool(
+            schemas.ResourcePoolCreate(name=f"pool_a_{uuid.uuid4().hex[:6]}")
+        )
+        pool_b = await pools_repo.create_resource_pool(
+            schemas.ResourcePoolCreate(name=f"pool_b_{uuid.uuid4().hex[:6]}")
+        )
+
+        # Put original project in pool_a
+        resource = await pools_repo.create_resource(
+            schemas.ResourceCreate(
+                resource_id=UUID(project.id), resource_type="project", name=f"res_a_{uuid.uuid4().hex[:6]}"
+            )
+        )
+        await pools_repo.add_resource_to_pool(pool_a.resource_pool_id, resource)
+
+        # Duplicate with explicit target pool_b
+        payload = {"name": f"clone_b_{uuid.uuid4().hex[:6]}", "resource_pool_id": str(pool_b.resource_pool_id)}
+        response = await client.post(app.url_path_for("duplicate_project", project_id=project.id), json=payload)
+        assert response.status_code == status.HTTP_201_CREATED
+        new_project_id = response.json()["project_id"]
+
+        # Assert duplicate is ONLY in pool_b, NOT in pool_a
+        pool_b_resources = await pools_repo.get_pool_resources(pool_b.resource_pool_id)
+        assert any(str(r.resource_id) == new_project_id for r in pool_b_resources)
+
+        pool_a_resources = await pools_repo.get_pool_resources(pool_a.resource_pool_id)
+        assert not any(str(r.resource_id) == new_project_id for r in pool_a_resources)
+
+    async def test_duplicate_project_with_none_pool(
+        self, app: FastAPI, client: AsyncClient, project: Project, db_session
+    ) -> None:
+
+        pools_repo = ResourcePoolsRepository(db_session)
+        pool_a = await pools_repo.create_resource_pool(
+            schemas.ResourcePoolCreate(name=f"pool_none_{uuid.uuid4().hex[:6]}")
+        )
+
+        # Put original project in pool_a
+        resource = await pools_repo.create_resource(
+            schemas.ResourceCreate(
+                resource_id=UUID(project.id), resource_type="project", name=f"res_none_{uuid.uuid4().hex[:6]}"
+            )
+        )
+        await pools_repo.add_resource_to_pool(pool_a.resource_pool_id, resource)
+
+        # Duplicate with explicit "none" pool
+        payload = {"name": f"clone_none_{uuid.uuid4().hex[:6]}", "resource_pool_id": "none"}
+        response = await client.post(app.url_path_for("duplicate_project", project_id=project.id), json=payload)
+        assert response.status_code == status.HTTP_201_CREATED
+        new_project_id = response.json()["project_id"]
+
+        # Assert duplicate is in NO pools
+        pool_a_resources = await pools_repo.get_pool_resources(pool_a.resource_pool_id)
+        assert not any(str(r.resource_id) == new_project_id for r in pool_a_resources)
+
+    async def test_duplicate_project_with_invalid_pool_id(
+        self, app: FastAPI, client: AsyncClient, project: Project
+    ) -> None:
+
+        payload = {"name": f"clone_inv_{uuid.uuid4().hex[:6]}", "resource_pool_id": str(uuid.uuid4())}
+        response = await client.post(app.url_path_for("duplicate_project", project_id=project.id), json=payload)
+        assert response.status_code == status.HTTP_404_NOT_FOUND

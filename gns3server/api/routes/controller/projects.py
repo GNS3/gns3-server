@@ -31,7 +31,7 @@ import gns3server.utils.zipfile_zstd as zipfile
 
 log = logging.getLogger()
 
-from typing import Any, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union, cast
 from uuid import UUID
 
 from fastapi import (
@@ -116,6 +116,24 @@ def dep_project(project_id: UUID) -> Project:
     return project
 
 
+async def _attach_project_to_pools(
+    pools_repo: ResourcePoolsRepository, project_id: UUID, project_name: str, pool_ids: Iterable[UUID]
+) -> None:
+    """Attach a project to one or more resource pools idempotently."""
+    pool_ids_list = list(pool_ids)
+    if not pool_ids_list:
+        return
+    resource = await pools_repo.get_resource(project_id)
+    if resource is None:
+        resource_create = schemas.ResourceCreate(resource_id=project_id, resource_type="project", name=project_name)
+        resource = await pools_repo.create_resource(resource_create)
+    memberships = await pools_repo.get_resource_memberships(project_id)
+    existing_pool_ids = {p.resource_pool_id for p in memberships}
+    for pool_id in pool_ids_list:
+        if pool_id not in existing_pool_ids:
+            await pools_repo.add_resource_to_pool(pool_id, resource)
+
+
 @router.get("", response_model=List[schemas.Project], response_model_exclude_unset=True)
 async def get_projects(
     current_user: schemas.User = Depends(get_current_active_user),
@@ -188,6 +206,8 @@ async def create_project(
     project_data: schemas.ProjectCreate,
     current_user: schemas.User = Depends(get_current_active_user),
     db_session: AsyncSession = Depends(get_db_session),
+    rbac_repo: RbacRepository = Depends(get_repository(RbacRepository)),
+    pools_repo: ResourcePoolsRepository = Depends(get_repository(ResourcePoolsRepository)),
 ) -> schemas.Project:
     """
     Create a new project.
@@ -199,10 +219,50 @@ async def create_project(
     project_dict = jsonable_encoder(project_data, exclude_unset=True)
     project_dict["created_by"] = current_user.username
     project_dict["created_by_id"] = str(current_user.user_id)
+    raw_pool_id = project_dict.pop("resource_pool_id", None)
+
+    target_pool_id: Optional[UUID] = None
+    if raw_pool_id is not None:
+        raw_val = str(raw_pool_id).strip().lower()
+        if raw_val not in ("none", ""):
+            try:
+                target_pool_id = UUID(str(raw_pool_id))
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid resource_pool_id UUID")
+
+    if target_pool_id is not None:
+        pool = await pools_repo.get_resource_pool(target_pool_id)
+        if not pool:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Resource pool '{target_pool_id}' not found",
+            )
+        if not current_user.is_superadmin:
+            if not await rbac_repo.check_user_has_privilege(
+                current_user.user_id, f"/pools/{target_pool_id}", "Project.Allocate"
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"User does not have Project.Allocate privilege on resource pool '{target_pool_id}'",
+                )
+
     project = await controller.add_project(**project_dict)
     # The default ACE on /projects does not propagate: grant the creator access
     # to the project through an owner ACE.
     await ensure_project_owner_ace(db_session, project.id, current_user.username)
+
+    if target_pool_id is not None:
+        if project.created_by != current_user.username and not current_user.is_superadmin:
+            if not await rbac_repo.check_user_has_privilege(
+                current_user.user_id, project_ace_path(project.id), "Project.Allocate"
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"User does not have Project.Allocate privilege on project '{project.id}'",
+                )
+
+        await _attach_project_to_pools(pools_repo, UUID(project.id), project.name, [target_pool_id])
+
     return project.asdict()
 
 
@@ -288,6 +348,7 @@ async def update_project(
     response: Response,
     project: Project = Depends(dep_project),
     if_match: Optional[str] = Depends(if_match_header),
+    pools_repo: ResourcePoolsRepository = Depends(get_repository(ResourcePoolsRepository)),
 ) -> schemas.Project:
     """
     Update a project.
@@ -299,7 +360,11 @@ async def update_project(
 
     async with serialize_updates(f"project:{project.id}"):
         check_if_match(if_match, project.asdict())
-        await project.update(**jsonable_encoder(project_data, exclude_unset=True))
+        update_dict = jsonable_encoder(project_data, exclude_unset=True)
+        old_name = project.name
+        await project.update(**update_dict)
+        if "name" in update_dict and update_dict["name"] != old_name:
+            await pools_repo.update_resource_name(UUID(project.id), update_dict["name"])
     project_dict = project.asdict()
     set_etag(response, project_dict)
     return project_dict
@@ -359,6 +424,7 @@ async def delete_project(
     # the distribution history of a deleted project is unreachable from the
     # API (every route hangs off the project): drop it with the project
     await DistributionRecordsRepository(db_session).delete_records_for_project(project.id)
+    await ResourcePoolsRepository(db_session).delete_resource(UUID(project.id))
 
 
 @router.get(
@@ -1222,7 +1288,39 @@ async def duplicate_project(
             detail="A distributed copy cannot be duplicated: ask the template owner for a new copy instead",
         )
 
-    pool_memberships = await _duplicable_pool_memberships(current_user, project, rbac_repo, pools_repo)
+    target_pool_id: Optional[UUID] = None
+    explicit_target = False
+    if project_data.resource_pool_id is not None:
+        explicit_target = True
+        raw_val = str(project_data.resource_pool_id).strip().lower()
+        if raw_val not in ("none", ""):
+            try:
+                target_pool_id = UUID(str(project_data.resource_pool_id))
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid resource_pool_id UUID")
+
+    if explicit_target:
+        if target_pool_id:
+            pool = await pools_repo.get_resource_pool(target_pool_id)
+            if not pool:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Resource pool '{target_pool_id}' not found",
+                )
+            if not current_user.is_superadmin:
+                if not await rbac_repo.check_user_has_privilege(
+                    current_user.user_id, f"/pools/{target_pool_id}", "Project.Allocate"
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"User does not have Project.Allocate privilege on resource pool '{target_pool_id}'",
+                    )
+        elif not current_user.is_superadmin:
+            if not await rbac_repo.check_user_has_privilege(current_user.user_id, "/projects", "Project.Allocate"):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN)
+        pool_memberships = []
+    else:
+        pool_memberships = await _duplicable_pool_memberships(current_user, project, rbac_repo, pools_repo)
 
     new_project = await project.duplicate(
         name=project_data.name,
@@ -1233,14 +1331,14 @@ async def duplicate_project(
     # The duplicated project is owned by the user who duplicated it.
     await ensure_project_owner_ace(db_session, new_project.id, new_project.created_by)
 
-    # Add the new project in the same resource pools if the duplicated project belongs to any
-    if pool_memberships:
-        resource_create = schemas.ResourceCreate(
-            resource_id=new_project.id, resource_type="project", name=new_project.name
-        )
-        resource = await pools_repo.create_resource(resource_create)
-        for pool in pool_memberships:
-            await pools_repo.add_resource_to_pool(pool.resource_pool_id, resource)
+    assigned_pools: List[UUID] = (
+        [target_pool_id]
+        if (explicit_target and target_pool_id)
+        else ([p.resource_pool_id for p in pool_memberships] if not explicit_target else [])
+    )
+
+    if assigned_pools:
+        await _attach_project_to_pools(pools_repo, new_project.id, new_project.name, assigned_pools)
 
     return new_project.asdict()
 

@@ -28,7 +28,7 @@ import os
 import re
 import ssl
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Union
 
 from ldap3 import NONE, Connection, Server, Tls
 from ldap3.core.exceptions import LDAPException
@@ -248,20 +248,29 @@ def _search_directory_groups(conn: Connection, user_dn: str, clean_username: str
     return groups
 
 
-def _map_to_user_groups(raw_groups: Set[str], group_mapping: Dict[str, str], default_group: str) -> List[str]:
+def _map_to_user_groups(
+    raw_groups: Set[str], group_mapping: Dict[str, Union[str, List[str]]], default_group: str
+) -> List[str]:
     """
     Map raw LDAP group names/DNs to configured GNS3 UserGroups.
+    Supports 1-to-1 string mappings as well as 1-to-many list or comma-separated mappings.
     """
     mapped_groups: List[str] = []
     for raw_group in raw_groups:
         cn = _extract_cn(raw_group)
-        target_group = None
         for map_key, map_val in group_mapping.items():
             if map_key.lower() in (raw_group.lower(), cn.lower(), raw_group.strip().lower()):
-                target_group = map_val
-                break
-        if target_group and target_group not in mapped_groups:
-            mapped_groups.append(target_group)
+                targets: List[str] = []
+                if isinstance(map_val, list):
+                    targets = [str(t).strip() for t in map_val if t]
+                elif "," in map_val:
+                    targets = [t.strip() for t in map_val.split(",") if t.strip()]
+                elif map_val:
+                    targets = [str(map_val).strip()]
+
+                for target in targets:
+                    if target and target not in mapped_groups:
+                        mapped_groups.append(target)
 
     if not mapped_groups and default_group:
         mapped_groups.append(default_group)

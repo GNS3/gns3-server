@@ -19,7 +19,7 @@ from ldap3 import MOCK_SYNC, NONE, Connection, Server
 from pydantic import SecretStr
 
 from gns3server.schemas.config import LDAPSettings
-from gns3server.services.ldap import LDAPService, _extract_cn
+from gns3server.services.ldap import LDAPService, _extract_cn, _map_to_user_groups
 
 pytestmark = pytest.mark.asyncio
 
@@ -286,3 +286,18 @@ async def test_ldap_server_uses_get_info_none(config):
     server = service._create_server(config.settings.LDAP)
     assert server.get_info == NONE
     assert server.schema is None
+
+
+async def test_map_to_user_groups_one_to_many_support():
+    """Verify that group_mapping supports mapping a single directory group to multiple GNS3 groups."""
+    raw_groups = {"CN=Domain Admins,OU=Groups,DC=example,DC=com"}
+
+    # Test list mapping
+    mapping_list = {"Domain Admins": ["Administrators", "Users"]}
+    res_list = _map_to_user_groups(raw_groups, mapping_list, default_group="Users")
+    assert res_list == ["Administrators", "Users"]
+
+    # Test comma-separated string mapping
+    mapping_str = {"Domain Admins": "Administrators, Users"}
+    res_str = _map_to_user_groups(raw_groups, mapping_str, default_group="Users")
+    assert res_str == ["Administrators", "Users"]
