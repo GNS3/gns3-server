@@ -5,6 +5,6 @@ httpx==0.28.1
 httpx_ws==0.10.0
 pytest-random-order==1.2.0  # opt-in: --random-order --random-order-bucket=global (legacy suites are not shuffle-clean yet, see .claude/skills/gns3-api-test-writing)
 pytest-cov==7.1.0
-ruff==0.17.3
+ruff==0.17.6
 mypy==2.4.1
 rust-just==1.59.0  # provides the `just` command runner, see justfile
