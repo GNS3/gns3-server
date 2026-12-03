@@ -53,11 +53,14 @@ def snapshot(node, paths):
     return {path: _read(root, path) for path in paths}
 
 
-def record(node, before, launch_files=None):
-    """Remember a finished preparation; ``before`` is the ``snapshot`` taken ahead of it.
+def record(node, before, launch_files=None, *, writing=False):
+    """Remember a preparation; ``before`` is the ``snapshot`` taken ahead of it.
 
     ``launch_files`` is a ``snapshot`` of files the launch itself writes from the prepared text (NVRAM). While
     the generation has not launched, only a failed launch can have changed them, so they are put back as they were.
+
+    ``writing`` is for the call made before the first file is replaced. Until the call without it, the files may
+    be half written, so ``withdraw`` puts every one of them back whatever it holds.
     """
     if not journal_path(node).exists():
         return
@@ -71,7 +74,8 @@ def record(node, before, launch_files=None):
         }
     for path, previous in (launch_files or {}).items():
         files[str(path.relative_to(root))] = {"previous": _text(previous), "launch": True}
-    write_json(record_path(node), {"generation": runtime(node)["generation"], "files": files})
+    value = {"generation": runtime(node)["generation"], "files": files, "writing": writing}
+    write_json(record_path(node), value)
 
 
 @contextmanager
@@ -109,7 +113,7 @@ def withdraw(node):
         validate_owned_paths(root, list(paths))
         for path, item in paths.items():
             # A file changed since the preparation is no longer the preparation's.
-            if not item.get("launch") and _digest(_read(root, path)) != item["prepared"]:
+            if not (item.get("launch") or value.get("writing")) and _digest(_read(root, path)) != item["prepared"]:
                 continue
             if item["previous"] is None:
                 path.unlink(missing_ok=True)

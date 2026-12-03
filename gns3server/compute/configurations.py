@@ -280,8 +280,18 @@ class ConfigurationService:
             await self.withdraw()
             before = preparation.snapshot(self.node, self._replaced_files(options.device_type))
             nvram = preparation.snapshot(self.node, self._nvram_files())
-            await self._prepare_files(options)
-            preparation.record(self.node, before, nvram)
+            # The undo information is durable before the first file is replaced.
+            preparation.record(self.node, before, nvram, writing=True)
+            try:
+                await self._prepare_files(options)
+                preparation.record(self.node, before, nvram)
+            except BaseException:
+                try:
+                    await self.withdraw()
+                except Exception:
+                    # The record stays: the next preparation or withdrawal tries again.
+                    log.exception("Could not take back the failed startup preparation of %s", self.node.id)
+                raise
             return
         try:
             async with asyncio.timeout(APPLY_SECONDS):
