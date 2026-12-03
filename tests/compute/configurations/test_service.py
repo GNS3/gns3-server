@@ -1,4 +1,5 @@
 import asyncio
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -18,6 +19,8 @@ from gns3server.services.configurations.shared import preparation
 from gns3server.services.configurations.shared.errors import ConfigurationError
 from gns3server.services.configurations.shared.startup_journal import mark_started, mark_wiped, runtime
 from gns3server.utils.asyncio import loop_limit
+
+from .test_docker_frr import frr_node
 
 
 @pytest.mark.asyncio
@@ -312,6 +315,97 @@ async def test_withdrawing_puts_back_what_the_preparation_replaced(tmp_path, pre
     await service.withdraw()
     assert (saved.read_text() if saved.exists() else None) == previous
     assert runtime(node)["state"] == "clean"
+
+
+def preparable_node(kind, root, project):
+    """A stopped node of a kind that is prepared before boot."""
+    from gns3server.compute.docker import Docker
+    from gns3server.compute.dynamips import Dynamips
+    from gns3server.compute.iou import IOU
+    from gns3server.compute.iou.iou_vm import IOUVM
+    from tests.support.configurations.fixtures import make_iol_vm
+
+    if kind == "iol":
+        return make_iol_vm(project, Docker.instance())
+    if kind == "iou":
+        image = Path(IOU.instance().get_images_directory()) / "iou.bin"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"image-placeholder")
+        return IOUVM("iou", str(uuid4()), project, IOU.instance(), application_id=42, path=str(image))
+    manager = SimpleNamespace(_create_config=partial(Dynamips._create_config, None))
+    return frr_node(root, name="n", manager=manager, startup_config_path=str(root / "configs/startup.cfg"))
+
+
+def node_files(node):
+    paths = Path(node.working_dir).rglob("*")
+    return {path: path.read_bytes() for path in paths if path.is_file() and not path.name.startswith(".startup")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["first_record", "journal", "final_record"])
+@pytest.mark.parametrize(
+    "kind,engine,device_type",
+    [
+        ("vpcs", Engine.vpcs, "vpcs"),
+        ("linux", Engine.docker, "linux_interfaces"),
+        ("frr", Engine.docker, "frr"),
+        ("dynamips", Engine.dynamips, "cisco_ios_telnet"),
+        ("iou", Engine.iou, "cisco_ios_telnet"),
+        ("iol", Engine.docker, "cisco_ios_telnet"),
+    ],
+)
+async def test_a_failed_preparation_is_taken_back_at_once(
+    isolated_compute_project, tmp_path, monkeypatch, kind, engine, device_type, failing
+):
+    if failing == "journal" and device_type != "cisco_ios_telnet":
+        pytest.skip("only native engines move their journal during a preparation")
+    node = preparable_node(kind, tmp_path, isolated_compute_project)
+    mark_wiped(node)
+    before = node_files(node)
+    writes = []
+    write_json = preparation.write_json
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    def write_record(path, value):
+        writes.append(value)
+        if len(writes) == {"first_record": 1, "final_record": 2}.get(failing):
+            fail()
+        write_json(path, value)
+
+    monkeypatch.setattr(preparation, "write_json", write_record)
+    if failing == "journal":
+        monkeypatch.setattr(module, "mark_set_prepared", fail)
+    with pytest.raises(OSError):
+        await ConfigurationService(node, engine).apply(ApplyOptions(device_type=device_type, content="hostname a\n"))
+    assert node_files(node) == before
+    assert getattr(node, "startup_config_content", None) is None
+    assert runtime(node)["state"] == "clean"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_leaves_the_record_for_a_later_withdrawal(tmp_path, monkeypatch):
+    node = clean_vpcs_node(tmp_path)
+    saved = tmp_path / "startup.vpc"
+    saved.write_text("set pcname Template\n")
+    write_json = preparation.write_json
+
+    def fail(*args):
+        raise OSError("restore failed")
+
+    def write_only_the_first_record(path, value):
+        if not value["writing"]:
+            raise OSError("disk full")
+        write_json(path, value)
+
+    monkeypatch.setattr(preparation, "write_json", write_only_the_first_record)
+    monkeypatch.setattr(preparation, "atomic_bytes", fail)
+    with pytest.raises(OSError, match="disk full"):
+        await ConfigurationService(node, Engine.vpcs).apply(VPCS_PREPARED_CONFIG)
+    monkeypatch.undo()
+    await ConfigurationService(node, Engine.vpcs).withdraw()
+    assert saved.read_text() == "set pcname Template\n"
 
 
 @pytest.mark.parametrize("edited_before_rename", [False, True])
