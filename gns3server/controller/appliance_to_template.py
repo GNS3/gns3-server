@@ -18,6 +18,11 @@
 
 import logging
 
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
+    is_supported_netmiko_device_type,
+    supported_netmiko_device_types_help,
+)
+
 from .controller_error import ControllerError
 
 log = logging.getLogger(__name__)
@@ -55,10 +60,46 @@ class ApplianceToTemplate:
 
         self._controller = Controller.instance()
 
+    @staticmethod
+    def _migrate_netmiko_device_type_metadata(appliance_config) -> None:
+        """
+        Normalize the Netmiko device type metadata of an appliance config:
+        consume legacy 'device_type:<type>' tags into the
+        netmiko_device_type field (first tag wins, field wins over tag),
+        strip the consumed tags, and drop unsupported field values.
+
+        Appliance files are curated registry content and must not fail
+        template installation over the automation hint, so an unsupported
+        device type is dropped with a warning instead of being rejected;
+        the template is created without one. The value then goes through
+        the template creation validation like any other field.
+        """
+
+        tags = appliance_config.get("tags")
+        if tags:
+            legacy_tags = [tag for tag in tags if tag.startswith("device_type:")]
+            if legacy_tags:
+                if not appliance_config.get("netmiko_device_type"):
+                    appliance_config["netmiko_device_type"] = legacy_tags[0].split(":", 1)[1].strip()
+                appliance_config["tags"] = [tag for tag in tags if not tag.startswith("device_type:")]
+
+        device_type = appliance_config.get("netmiko_device_type")
+        if device_type and not is_supported_netmiko_device_type(device_type):
+            log.warning(
+                "Appliance '%s' declares netmiko_device_type '%s' which is not on the validated "
+                "allowlist; ignoring it (supported types: %s)",
+                appliance_config.get("name"),
+                device_type,
+                supported_netmiko_device_types_help(),
+            )
+            appliance_config["netmiko_device_type"] = None
+
     def new_template(self, appliance_config, version, server):
         """
         Creates a new template from an appliance.
         """
+
+        self._migrate_netmiko_device_type_metadata(appliance_config)
 
         if appliance_config.get("registry_version", 0) >= 8:
             return self._new_template_v8(appliance_config, version, server)

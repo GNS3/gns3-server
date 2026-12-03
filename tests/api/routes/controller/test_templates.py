@@ -153,7 +153,7 @@ class TestTemplateRoutes:
         }
 
         response = await client.post(app.url_path_for("create_template"), json=params)
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT)
 
     async def test_template_update(self, app: FastAPI, client: AsyncClient) -> None:
 
@@ -165,7 +165,7 @@ class TestTemplateRoutes:
             "compute_id": "local",
             "template_type": "vpcs",
             "tags": ["tag1", "tag2"],
-            "netmiko_device_type": "generic_termserver_telnet",
+            "netmiko_device_type": "cisco_ios_telnet",
         }
 
         response = await client.post(app.url_path_for("create_template"), json=params)
@@ -175,14 +175,14 @@ class TestTemplateRoutes:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["template_id"] == template_id
         assert response.json()["tags"] == ["tag1", "tag2"]
-        assert response.json()["netmiko_device_type"] == "generic_termserver_telnet"
+        assert response.json()["netmiko_device_type"] == "cisco_ios_telnet"
 
-        params = {"name": "VPCS_TEST_RENAMED", "console_auto_start": True, "netmiko_device_type": "cisco_ios"}
+        params = {"name": "VPCS_TEST_RENAMED", "console_auto_start": True, "netmiko_device_type": "cisco_ios_telnet"}
         response = await client.put(app.url_path_for("update_template", template_id=template_id), json=params)
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["name"] == "VPCS_TEST_RENAMED"
-        assert response.json()["netmiko_device_type"] == "cisco_ios"
+        assert response.json()["netmiko_device_type"] == "cisco_ios_telnet"
 
         # the field can also be cleared with an empty string
         params = {"netmiko_device_type": ""}
@@ -190,6 +190,42 @@ class TestTemplateRoutes:
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["netmiko_device_type"] == ""
+
+    async def test_template_netmiko_device_type_rejected(self, app: FastAPI, client: AsyncClient) -> None:
+        """
+        Device types that cannot work over GNS3 console paths (e.g. SSH-only
+        Netmiko types) are rejected on template creation and update, with an
+        error listing the supported values.
+        """
+
+        template_id = str(uuid.uuid4())
+        params = {
+            "template_id": template_id,
+            "name": "VPCS_TEST_NETMIKO_REJECTED",
+            "compute_id": "local",
+            "template_type": "vpcs",
+            "netmiko_device_type": "fortinet",
+        }
+
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "fortinet" in response.json()["message"]
+        assert "cisco_ios_telnet" in response.json()["message"]
+
+        # create a template to update, then try the unsupported value on update
+        params = {
+            "template_id": template_id,
+            "name": "VPCS_TEST_NETMIKO_REJECTED",
+            "compute_id": "local",
+            "template_type": "vpcs",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+
+        params = {"netmiko_device_type": "fortinet"}
+        response = await client.put(app.url_path_for("update_template", template_id=template_id), json=params)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "fortinet" in response.json()["message"]
 
     async def test_template_appliance_metadata_roundtrip(self, app: FastAPI, client: AsyncClient) -> None:
         """
@@ -1166,6 +1202,34 @@ class TestDockerTemplate:
 
 
 class TestQemuTemplate:
+    async def test_startup_media_profile_persists_and_unknown_profiles_are_rejected(self, app, client):
+        params = {
+            "name": "Day-0 router",
+            "compute_id": "local",
+            "template_type": "qemu",
+            "startup_media_profile": "cisco-c8000v-autonomous",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["startup_media_profile"] == "cisco-c8000v-autonomous"
+        template_id = response.json()["template_id"]
+        url = app.url_path_for("get_template", template_id=template_id)
+        assert (await client.get(url)).json()["startup_media_profile"] == "cisco-c8000v-autonomous"
+        update = app.url_path_for("update_template", template_id=template_id)
+        response = await client.put(update, json={"startup_media_profile": "no-such-profile"})
+        assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT)
+        assert "startup_media_profile_unknown" in response.text
+        assert (await client.get(url)).json()["startup_media_profile"] == "cisco-c8000v-autonomous"
+        # An empty value switches back to console restore.
+        response = await client.put(update, json={"startup_media_profile": ""})
+        assert response.status_code == status.HTTP_200_OK
+        assert (await client.get(url)).json()["startup_media_profile"] is None
+        response = await client.post(
+            app.url_path_for("create_template"),
+            json={**params, "name": "Day-0 other", "startup_media_profile": "no-such-profile"},
+        )
+        assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT)
+
     async def test_cdrom_interfaces_persist_on_template_update(self, app, client):
         params = {
             "name": "SATA installer",

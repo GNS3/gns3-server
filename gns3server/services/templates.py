@@ -24,6 +24,7 @@ from fastapi.encoders import jsonable_encoder
 
 import gns3server.db.models as models
 from gns3server import schemas
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import unsupported_netmiko_device_type_error
 from gns3server.config import Config
 from gns3server.controller.controller_error import (
     ControllerBadRequestError,
@@ -110,7 +111,7 @@ BUILTIN_TEMPLATES = [
         "base_script_file": "vpcs_base_config.txt",
         "compute_id": None,
         "builtin": True,
-        "tags": ["device_type:gns3_vpcs_telnet"],
+        "netmiko_device_type": "gns3_vpcs_telnet",
     },
     {
         "template_id": uuid.uuid5(uuid.NAMESPACE_X500, "ethernet_switch"),
@@ -231,6 +232,10 @@ class TemplatesService:
 
     async def create_template(self, template_create: schemas.TemplateCreate) -> dict:
 
+        netmiko_error = unsupported_netmiko_device_type_error(template_create.netmiko_device_type)
+        if netmiko_error:
+            raise ControllerBadRequestError(netmiko_error)
+
         if await self._templates_repo.get_template_by_name_and_version(template_create.name, template_create.version):
             if template_create.version:
                 raise ControllerError(
@@ -287,6 +292,10 @@ class TemplatesService:
         await self._templates_repo.remove_image_from_template(template_id, image)
 
     async def update_template(self, template_id: UUID, template_update: schemas.TemplateUpdate) -> dict:
+
+        netmiko_error = unsupported_netmiko_device_type_error(template_update.netmiko_device_type)
+        if netmiko_error:
+            raise ControllerBadRequestError(netmiko_error)
 
         if self.get_builtin_template(template_id):
             raise ControllerForbiddenError(f"Template '{template_id}' cannot be updated because it is built-in")
