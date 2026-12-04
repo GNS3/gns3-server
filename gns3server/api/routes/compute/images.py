@@ -27,6 +27,7 @@ from fastapi import APIRouter, Body, HTTPException, Path, Query, Request, status
 from fastapi.responses import FileResponse
 
 from gns3server.compute.docker import Docker
+from gns3server.compute.docker.docker_archive import ROOTFS, detect_docker_archive_format
 from gns3server.compute.docker.docker_error import DockerError
 from gns3server.compute.dynamips import Dynamips
 from gns3server.compute.iou import IOU
@@ -106,21 +107,38 @@ async def pull_docker_image(
 @router.post("/docker/images/load", status_code=status.HTTP_204_NO_CONTENT)
 async def load_docker_image(
     request: Request,
-    image: Optional[str] = Query(None, pattern=r"^\S+$", description="Tag of the image in the archive"),
+    image: Optional[str] = Query(
+        None,
+        pattern=r"^\S+$",
+        description="Tag of the image in the archive, or the repo:tag to give an imported rootfs tarball",
+    ),
     digest: Optional[str] = Query(
         None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
     ),
 ) -> None:
     """
-    Load a Docker image into the Docker daemon from a docker save tar stream.
+    Load a Docker image into the Docker daemon from an archive stream.
 
-    The optional image tag and digest let the compute remember which image the
-    controller pushed and how the local daemon identifies it (see
-    Docker.load_image).
+    The format is detected from the head of the stream: an archive produced
+    by docker save (or an OCI image layout) is loaded, a plain rootfs
+    tarball is imported with docker import semantics. A rootfs tarball must
+    be named by the image query parameter.
+
+    The optional digest lets the compute remember how the local daemon
+    identifies the image the controller pushed (see Docker.load_image).
     """
 
+    archive_format, stream = await detect_docker_archive_format(request.stream())
     docker_manager = Docker.instance()
-    await docker_manager.load_image(request.stream(), image=image, digest=digest)
+    if archive_format == ROOTFS:
+        if not image:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="The image query parameter is required when the archive is a rootfs tarball",
+            )
+        await docker_manager.import_image(stream, image=image)
+    else:
+        await docker_manager.load_image(stream, image=image, digest=digest)
 
 
 @router.delete("/docker/images/{image:path}", status_code=status.HTTP_204_NO_CONTENT)

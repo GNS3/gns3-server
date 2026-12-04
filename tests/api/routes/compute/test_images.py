@@ -14,6 +14,10 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import io
+import lzma
+import tarfile
+
 import pytest
 from fastapi import FastAPI, status
 from httpx import AsyncClient
@@ -158,3 +162,52 @@ class TestImagesRoutes:
             assert response.status_code == status.HTTP_204_NO_CONTENT
             # the tag and the digest pinned by the controller reach the manager
             assert mock.call_args[1] == {"image": "gns3/frr:latest", "digest": digest}
+
+    async def test_load_docker_image_routes_rootfs_tarball_to_import(
+        self, app: FastAPI, compute_client: AsyncClient
+    ) -> None:
+        # a rootfs filesystem tarball (here xz compressed, like the cEOS
+        # distribution) is detected and imported instead of loaded
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as archive:
+            info = tarfile.TarInfo("./etc/hostname")
+            data = b"ceos"
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+            info = tarfile.TarInfo("./usr/")
+            info.type = tarfile.DIRTYPE
+            archive.addfile(info)
+        content = lzma.compress(out.getvalue())
+
+        with asyncio_patch("gns3server.compute.docker.Docker.import_image") as import_mock:
+            with asyncio_patch("gns3server.compute.docker.Docker.load_image") as load_mock:
+                response = await compute_client.post(
+                    app.url_path_for("compute:load_docker_image"),
+                    params={"image": "ceos:4.25.1F"},
+                    content=content,
+                )
+                assert response.status_code == status.HTTP_204_NO_CONTENT
+                import_mock.assert_called_once()
+                assert import_mock.call_args[1] == {"image": "ceos:4.25.1F"}
+                load_mock.assert_not_called()
+                # the sniffed head is replayed in front of the stream
+                stream = import_mock.call_args[0][0]
+                assert await anext(stream) == content[:8192]
+
+    async def test_load_docker_image_rootfs_tarball_requires_image(
+        self, app: FastAPI, compute_client: AsyncClient
+    ) -> None:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as archive:
+            info = tarfile.TarInfo("./etc/hostname")
+            data = b"ceos"
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+            info = tarfile.TarInfo("./usr/")
+            info.type = tarfile.DIRTYPE
+            archive.addfile(info)
+
+        with asyncio_patch("gns3server.compute.docker.Docker.import_image") as import_mock:
+            response = await compute_client.post(app.url_path_for("compute:load_docker_image"), content=out.getvalue())
+            import_mock.assert_not_called()
+            assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

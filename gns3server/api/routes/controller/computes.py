@@ -246,19 +246,33 @@ async def docker_pull_image(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(has_privilege("Compute.Modify"))],
 )
-async def docker_load_image(compute_id: Union[str, UUID], request: Request) -> None:
+async def docker_load_image(
+    compute_id: Union[str, UUID],
+    request: Request,
+    image: Optional[str] = Query(
+        None,
+        pattern=r"^\S+$",
+        description="Tag of the image in the archive, or the repo:tag to give an imported rootfs tarball",
+    ),
+    digest: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
+    ),
+) -> None:
     """
-    Load a Docker image on a compute from a docker save tar stream.
+    Load a Docker image on a compute from an archive stream.
 
-    The tar archive (plain or gzip compressed) is streamed to the compute
-    and loaded into its Docker daemon, without buffering the whole file
-    in the controller memory.
+    The archive (docker save or plain rootfs tarball, plain or compressed)
+    is streamed to the compute, which detects its format and loads or
+    imports it, without buffering the whole file in the controller memory.
+    A rootfs tarball is imported with docker import semantics and must be
+    named by the image query parameter.
 
     Required privilege: Compute.Modify
     """
 
     compute = Controller.instance().get_compute(str(compute_id))
-    await compute.http_query("POST", "/docker/images/load", data=request.stream(), timeout=None)
+    params = {key: value for key, value in {"image": image, "digest": digest}.items() if value is not None}
+    await compute.http_query("POST", "/docker/images/load", data=request.stream(), params=params or None, timeout=None)
 
 
 @router.delete(

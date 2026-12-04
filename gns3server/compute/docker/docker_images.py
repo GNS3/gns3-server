@@ -91,6 +91,69 @@ def image_created_timestamp(image: dict) -> int:
     return int(built.timestamp())
 
 
+def split_image_reference(image: str) -> tuple[str, str]:
+    """
+    Split a repository:tag reference into its repository and tag parts.
+
+    The split happens only after the last path separator, so a registry
+    host with a port ("localhost:5000/image") keeps the "latest" tag. An
+    empty tag also falls back on "latest".
+    """
+
+    colon = image.rfind(":")
+    if colon > image.rfind("/"):
+        return image[:colon], image[colon + 1 :] or "latest"
+    return image, "latest"
+
+
+async def _stream_daemon_status(response, progress_callback=None, context: str = "loading") -> None:
+    """
+    Drain the JSON status stream of a daemon images operation, reporting
+    each message to the progress callback and raising DockerError on the
+    first error event. Closes the response.
+
+    :param response: an aiohttp response whose content is a JSON stream
+    :param context: the ongoing operation, for the error messages
+    """
+
+    content = ""
+    try:
+        while True:
+            try:
+                chunk = await response.content.read(CHUNK_SIZE)
+            except aiohttp.ServerDisconnectedError as e:
+                raise DockerError(f"Disconnected while {context} Docker image") from e
+            except TimeoutError as e:
+                raise DockerError(f"Timeout while {context} Docker image") from e
+            if not chunk:
+                break
+            content += chunk.decode("utf-8", errors="ignore")
+
+            try:
+                while True:
+                    content = content.lstrip(" \r\n\t")
+                    answer, index = json.JSONDecoder().raw_decode(content)
+                    if not isinstance(answer, dict):
+                        raise DockerError(f"Invalid response while {context} Docker image")
+                    error_detail = answer.get("errorDetail")
+                    error = answer.get("error")
+                    if not error and isinstance(error_detail, dict):
+                        error = error_detail.get("message")
+                    if error:
+                        raise DockerError(error)
+                    message = answer.get("stream") or answer.get("status")
+                    if message and progress_callback:
+                        progress_callback(message.rstrip())
+                    content = content[index:]
+            except ValueError:  # Partial JSON
+                pass
+
+        if content.strip():
+            raise DockerError(f"Invalid response while {context} Docker image")
+    finally:
+        response.close()
+
+
 class DockerImagesMixin:
     """
     Image management for the Docker manager.
@@ -236,47 +299,43 @@ class DockerImagesMixin:
             progress_callback("Loading Docker image from stream")
         response = await self.http_query("POST", "images/load", data=stream, timeout=None)
         # The load api will stream status via an HTTP JSON stream
-        content = ""
-        try:
-            while True:
-                try:
-                    chunk = await response.content.read(CHUNK_SIZE)
-                except aiohttp.ServerDisconnectedError as e:
-                    raise DockerError("Disconnected while loading Docker image") from e
-                except TimeoutError as e:
-                    raise DockerError("Timeout while loading Docker image") from e
-                if not chunk:
-                    break
-                content += chunk.decode("utf-8", errors="ignore")
-
-                try:
-                    while True:
-                        content = content.lstrip(" \r\n\t")
-                        answer, index = json.JSONDecoder().raw_decode(content)
-                        if not isinstance(answer, dict):
-                            raise DockerError("Invalid response while loading Docker image")
-                        error_detail = answer.get("errorDetail")
-                        error = answer.get("error")
-                        if not error and isinstance(error_detail, dict):
-                            error = error_detail.get("message")
-                        if error:
-                            raise DockerError(error)
-                        if "stream" in answer and progress_callback:
-                            progress_callback(answer["stream"].rstrip())
-                        content = content[index:]
-                except ValueError:  # Partial JSON
-                    pass
-
-            if content.strip():
-                raise DockerError("Invalid response while loading Docker image")
-        finally:
-            response.close()
+        await _stream_daemon_status(response, progress_callback, context="loading")
 
         if progress_callback:
             progress_callback("Docker image loaded")
 
         if image and digest:
             await self._remember_image_id_translation(image, digest)
+
+    @locking
+    async def import_image(self, stream, image=None, progress_callback=None):
+        """
+        Import a plain rootfs tarball into the Docker daemon, with the
+        semantics of ``docker import``: the tarball is streamed into the
+        Engine API images/create endpoint (fromSrc=-).
+
+        :param stream: An async iterable of bytes (a rootfs filesystem tarball,
+            plain or gzip/bzip2/xz compressed)
+        :param image: Repository and tag to give the imported image, e.g.
+            "ceos:4.25.1F". The route requires it for a rootfs tarball.
+        :param progress_callback: A function that receive a log message about image import progress
+        """
+
+        repo, tag = split_image_reference(image or "")
+        params = {"fromSrc": "-"}
+        if repo:
+            params["repo"] = repo
+        if tag:
+            params["tag"] = tag
+        if progress_callback:
+            progress_callback("Importing Docker image from stream")
+        response = await self.http_query("POST", "images/create", data=stream, params=params, timeout=None)
+        # The import api also streams its status via an HTTP JSON stream,
+        # ending with the id of the image created on this daemon
+        await _stream_daemon_status(response, progress_callback, context="importing")
+
+        if progress_callback:
+            progress_callback("Docker image imported")
 
     async def _remember_image_id_translation(self, image, controller_digest):
         """

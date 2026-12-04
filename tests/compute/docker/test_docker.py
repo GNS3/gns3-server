@@ -489,8 +489,78 @@ async def test_load_image_error():
 
 
 @pytest.mark.asyncio
-async def test_delete_image():
+async def test_import_image():
 
+    class Content:
+        def __init__(self):
+            self._chunks = [b'{"status": "Importing..."}', b'{"status": "sha256:e90e34656806"}', b""]
+
+        async def read(self, size):
+            return self._chunks.pop(0)
+
+    response = MagicMock()
+    response.content = Content()
+
+    async def tar_stream():
+        yield b"rootfs-tar-bytes"
+
+    stream = tar_stream()
+    messages = []
+    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response) as mock:
+        await Docker.instance().import_image(stream, image="ceos:4.25.1F", progress_callback=messages.append)
+        mock.assert_called_with(
+            "POST",
+            "images/create",
+            data=stream,
+            params={"fromSrc": "-", "repo": "ceos", "tag": "4.25.1F"},
+            timeout=None,
+        )
+    response.close.assert_called_once()
+    assert any("Importing" in message for message in messages)
+    assert "Docker image imported" in messages
+
+
+@pytest.mark.asyncio
+async def test_import_image_error():
+
+    class Content:
+        def __init__(self):
+            self._chunks = [b'{"error": "invalid tar file"}', b""]
+
+        async def read(self, size):
+            return self._chunks.pop(0)
+
+    response = MagicMock()
+    response.content = Content()
+
+    async def tar_stream():
+        yield b"not-a-tar"
+
+    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response):
+        with pytest.raises(DockerError, match="invalid tar file"):
+            await Docker.instance().import_image(tar_stream(), image="ceos:latest")
+        response.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "image,expected",
+    [
+        ("ceos:4.25.1F", ("ceos", "4.25.1F")),
+        ("ceos", ("ceos", "latest")),
+        ("myrepo/ceos:v1", ("myrepo/ceos", "v1")),
+        ("localhost:5000/ceos", ("localhost:5000/ceos", "latest")),
+        ("localhost:5000/ceos:v1", ("localhost:5000/ceos", "v1")),
+        ("ceos:", ("ceos", "latest")),
+    ],
+)
+def test_split_image_reference(image, expected):
+    from gns3server.compute.docker.docker_images import split_image_reference
+
+    assert split_image_reference(image) == expected
+
+
+@pytest.mark.asyncio
+async def test_delete_image():
     docker = Docker.instance()
     docker._image_id_translations["ubuntu:latest"] = ("sha256:" + "a" * 64, "sha256:" + "b" * 64)
 
