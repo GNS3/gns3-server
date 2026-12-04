@@ -788,6 +788,10 @@ async def open_project(project: Project = Depends(dep_project)) -> schemas.Proje
     responses={
         **responses,
         403: {"model": schemas.ErrorMessage, "description": "Only the owner or a superadmin can discard"},
+        409: {
+            "model": schemas.ErrorMessage,
+            "description": "A distributed template with existing copies cannot be discarded",
+        },
     },
     dependencies=[Depends(has_privilege("Project.Allocate"))],
 )
@@ -800,13 +804,34 @@ async def discard_project(
     Discard a project: stop it and move it to the discarded list.
 
     No file is removed. The project disappears from the default projects
-    list and can be restored later. Deleting is reserved to the project
-    owner (its ``created_by``) and to superadmins.
+    list and can be restored later. Discarding, like deleting, is
+    reserved to the project owner (its ``created_by``) and to superadmins.
 
     Required privilege: Project.Allocate, owner or superadmin
     """
 
     _ensure_project_owner(current_user, project, "discard")
+
+    if project.frozen:
+        # same guards as the delete: the copies of a distributed template
+        # keep overlay disks pointing at its files, and hiding the template
+        # from the projects list while they exist only defers the conflict
+        # to the purge
+        if _running_distributions(project):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A distribution of this project is in progress: wait for it to finish before discarding it",
+            )
+        live_usernames = await _live_distribution_copies(project)
+        if live_usernames:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"This distributed template still has {len(live_usernames)} existing copy/copies "
+                    f"(users: {', '.join(sorted(live_usernames))}): delete the copies before discarding the template"
+                ),
+            )
+
     await project.discard(reason=discard_data.reason if discard_data else None)
     return project.asdict()
 

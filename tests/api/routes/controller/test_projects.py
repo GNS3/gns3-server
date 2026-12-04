@@ -29,6 +29,7 @@ import gns3server.utils.zipfile_zstd as zipfile_zstd
 from gns3server import schemas
 from gns3server.controller import Controller
 from gns3server.controller.compute import Compute
+from gns3server.controller.distribution import DistributionRegistry
 from gns3server.controller.project import Project
 from gns3server.db.repositories.pools import ResourcePoolsRepository
 from gns3server.db.repositories.rbac import RbacRepository
@@ -937,3 +938,33 @@ class TestProjectDiscardRoutes:
             headers={"Authorization": f"Bearer {token}"},
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    async def test_discard_frozen_template_with_live_copy_is_refused(
+        self, app: FastAPI, client: AsyncClient, project: Project, controller: Controller
+    ) -> None:
+
+        project.frozen = True
+        copy_id = str(uuid.uuid4())
+        response = await client.post(
+            app.url_path_for("create_project"), json={"name": "copy-of-template", "project_id": copy_id}
+        )
+        assert response.status_code == status.HTTP_201_CREATED
+        copy_project = controller.get_project(copy_id)
+        copy_project.distribution_master_id = project.id
+
+        response = await client.post(app.url_path_for("discard_project", project_id=project.id))
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "existing copy" in response.json()["message"]
+        assert project.discarded is False
+
+    async def test_discard_running_distribution_is_refused(
+        self, app: FastAPI, client: AsyncClient, project: Project
+    ) -> None:
+
+        project.frozen = True
+        DistributionRegistry.instance().create(str(project.id), project.name, "admin", total=1)
+
+        response = await client.post(app.url_path_for("discard_project", project_id=project.id))
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "distribution" in response.json()["message"]
+        assert project.discarded is False
