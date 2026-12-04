@@ -1736,3 +1736,23 @@ async def test_stats_opened_project_counts_from_memory(controller, project):
     assert stats["nodes"] == 2
     assert stats["links"] == 1
     assert stats["drawings"] == 1
+
+
+@pytest.mark.asyncio
+async def test_open_discarded_project(controller):
+
+    p = Project(controller=controller, name="test-open-discarded")
+    p.dump = MagicMock()
+
+    with patch("gns3server.controller.project.Project.emit_controller_notification"):
+        await p.discard(reason="test")
+    assert p.discarded is True
+
+    # the interactive open is refused
+    with pytest.raises(ControllerError):
+        await p.open()
+
+    # but the delete path opens it to load the nodes (their close reclaims
+    # root-owned leftovers the containers wrote) before the final rmtree
+    await p.open(auto_start=False, allow_discarded=True)
+    assert p.status == "opened"

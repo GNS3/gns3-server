@@ -2036,7 +2036,10 @@ class Project:
 
         if self._status != "opened":
             try:
-                await self.open(auto_start=False)
+                # allow_discarded: purge is a legal exit from the discarded
+                # list, and opening the project here is what loads the nodes
+                # so their close can reclaim root-owned leftovers
+                await self.open(auto_start=False, allow_discarded=True)
             except ControllerError as e:
                 # ignore missing images or other conflicts when deleting a project
                 log.warning(f"Conflict while deleting project: {e}")
@@ -2142,18 +2145,23 @@ class Project:
         return self._topology_file()
 
     @locking
-    async def open(self, auto_start=True):
+    async def open(self, auto_start=True, allow_discarded=False):
         """
         Load topology elements
 
         :param auto_start: whether the nodes may be started when the project
             has auto start enabled
+        :param allow_discarded: bypass the discarded-project refusal. Only
+            the delete path may use it: opening a discarded project before
+            deleting it loads the nodes, and the node close is what reclaims
+            root-owned files the containers left behind (without it the
+            final rmtree would fail with permission denied).
         """
 
         if self._closing is True:
             raise ControllerError("Project is closing, please try again in a few seconds...")
 
-        if self._discarded_at:
+        if self._discarded_at and not allow_discarded:
             raise ControllerError(f"Project '{self._name}' is discarded: restore it before opening it")
 
         if self._status == "opened":
