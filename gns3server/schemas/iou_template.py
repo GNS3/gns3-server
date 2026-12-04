@@ -93,5 +93,5 @@ IOU_TEMPLATE_OBJECT_SCHEMA = {
     "type": "object",
     "properties": IOU_TEMPLATE_PROPERTIES,
     "required": ["path"],
-    "additionalProperties": True
+    "additionalProperties": False
 }
