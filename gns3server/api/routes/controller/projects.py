@@ -133,6 +133,22 @@ def _ensure_project_owner(current_user: schemas.User, project: Project, action: 
         )
 
 
+def _ensure_project_not_discarded(project: Project, action: str) -> None:
+    """
+    A discarded project is parked: restore or purge are the only ways out of
+    the discarded list. Every operation that would carry project content or
+    state somewhere else (export, duplicate, distribute, share, import over)
+    or modify it is refused here. Read-only endpoints (project details,
+    stats, notifications) stay available.
+    """
+
+    if project.discarded:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Project '{project.name}' is discarded: restore it before {action}",
+        )
+
+
 async def _attach_project_to_pools(
     pools_repo: ResourcePoolsRepository, project_id: UUID, project_name: str, pool_ids: Iterable[UUID]
 ) -> None:
@@ -380,6 +396,8 @@ async def update_project(
 
     Required privilege: Project.Modify
     """
+
+    _ensure_project_not_discarded(project, "updating it")
 
     async with serialize_updates(f"project:{project.id}"):
         check_if_match(if_match, project.asdict())
@@ -658,6 +676,8 @@ async def create_marker_definition(
     Required privilege: Project.Marker
     """
 
+    _ensure_project_not_discarded(project, "managing marker definitions")
+
     if def_data.name and def_data.name.lower().startswith("global"):
         raise ControllerError('Names starting with "global" are reserved for inherited markers')
     name = def_data.name or f"def-{project.id[:8]}"
@@ -687,6 +707,8 @@ async def update_marker_definition(
 
     Required privilege: Project.Marker
     """
+
+    _ensure_project_not_discarded(project, "managing marker definitions")
 
     await project.update_marker_definition(
         name=def_name,
@@ -743,6 +765,8 @@ async def delete_marker_definition(def_name: str, project: Project = Depends(dep
 
     Required privilege: Project.Marker
     """
+
+    _ensure_project_not_discarded(project, "managing marker definitions")
 
     await project.delete_marker_definition(def_name)
 
@@ -1036,6 +1060,10 @@ async def export_project(
     Required privilege: Project.Export
     """
 
+    # an archive carries the project-level state: exporting a discarded
+    # project would leak the discard marks into the portable file
+    _ensure_project_not_discarded(project, "exporting it")
+
     if project.distribution_master_id is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1135,6 +1163,8 @@ async def import_project(
     # Importing over an existing project destroys it, so like deletion it is
     # reserved to the project owner and to superadmins.
     existing_project = controller.projects.get(str(project_id))
+    if existing_project is not None:
+        _ensure_project_not_discarded(existing_project, "importing over it")
     if existing_project is not None and (
         existing_project.frozen or existing_project.distribution_master_id is not None
     ):
@@ -1387,6 +1417,8 @@ async def duplicate_project(
 
     Required privilege: Project.Duplicate, plus Project.Allocate somewhere the copy can live
     """
+
+    _ensure_project_not_discarded(project, "duplicating it")
 
     if project.distribution_master_id is not None:
         raise HTTPException(
@@ -1692,6 +1724,8 @@ async def distribute_project(
 
     Required privilege: Project.Distribute, plus Project.Allocate somewhere the copy can live
     """
+
+    _ensure_project_not_discarded(project, "distributing it")
 
     if project.distribution_master_id is not None:
         raise HTTPException(
@@ -2250,6 +2284,8 @@ async def share_project(
     Required privilege: Project.Share
     """
 
+    _ensure_project_not_discarded(project, "sharing it")
+
     role_name = share_data.role or DISTRIBUTION_DEFAULT_ROLE
     role = await rbac_repo.get_role_by_name(role_name)
     if role is None:
@@ -2485,6 +2521,9 @@ async def write_file(file_path: str, request: Request, project: Project = Depend
 
     Required privilege: Project.Modify
     """
+
+    # a discarded project stays read-only until it is restored
+    _ensure_project_not_discarded(project, "writing project files")
 
     # a frozen template's files include the base disks the overlay disks of
     # its copies point at: writing one would break every copy

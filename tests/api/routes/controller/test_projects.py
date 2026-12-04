@@ -968,3 +968,111 @@ class TestProjectDiscardRoutes:
         assert response.status_code == status.HTTP_409_CONFLICT
         assert "distribution" in response.json()["message"]
         assert project.discarded is False
+
+    async def test_discarded_project_is_read_only(
+        self, app: FastAPI, client: AsyncClient, project: Project, test_user
+    ) -> None:
+        """A discarded project is parked: writes are refused, reads stay available."""
+
+        # a snapshot taken before discarding, for the restore-refused check
+        response = await client.post(app.url_path_for("create_snapshot", project_id=project.id), json={"name": "snap1"})
+        assert response.status_code == status.HTTP_201_CREATED
+        snapshot_id = response.json()["snapshot_id"]
+
+        await client.post(app.url_path_for("discard_project", project_id=project.id), json={"reason": "read-only test"})
+
+        response = await client.put(app.url_path_for("update_project", project_id=project.id), json={"name": "renamed"})
+        assert response.status_code == status.HTTP_409_CONFLICT
+
+        response = await client.post(app.url_path_for("duplicate_project", project_id=project.id), json={"name": "dup"})
+        assert response.status_code == status.HTTP_409_CONFLICT
+
+        response = await client.post(
+            app.url_path_for("share_project", project_id=project.id), json={"target_user": test_user.username}
+        )
+        assert response.status_code == status.HTTP_409_CONFLICT
+
+        response = await client.post(
+            app.url_path_for("write_file", project_id=project.id, file_path="hello"), content=b"world"
+        )
+        assert response.status_code == status.HTTP_409_CONFLICT
+
+        response = await client.post(app.url_path_for("create_snapshot", project_id=project.id), json={"name": "snap2"})
+        assert response.status_code == status.HTTP_409_CONFLICT
+
+        response = await client.post(
+            app.url_path_for("restore_snapshot", project_id=project.id, snapshot_id=snapshot_id)
+        )
+        assert response.status_code == status.HTTP_409_CONFLICT
+
+        # the archive carries the project-level state: export is refused too
+        response = await client.get(app.url_path_for("export_project", project_id=project.id))
+        assert response.status_code == status.HTTP_409_CONFLICT
+
+        # reads stay available
+        response = await client.get(app.url_path_for("get_project", project_id=project.id))
+        assert response.status_code == status.HTTP_200_OK
+        response = await client.get(app.url_path_for("get_project_stats", project_id=project.id))
+        assert response.status_code == status.HTTP_200_OK
+
+    async def test_import_over_discarded_project_is_refused(
+        self, app: FastAPI, client: AsyncClient, project: Project, tmpdir
+    ) -> None:
+        """Importing replaces every file: it must not happen under the mark."""
+
+        await client.post(app.url_path_for("discard_project", project_id=project.id))
+
+        with zipfile_zstd.ZipFile(str(tmpdir / "test.zip"), "w") as myzip:
+            myzip.writestr(
+                "project.gns3",
+                json.dumps(
+                    {
+                        "project_id": str(project.id),
+                        "type": "topology",
+                        "revision": 10,
+                        "version": "3.0.0",
+                        "name": "replacement",
+                        "topology": {"nodes": [], "links": [], "drawings": [], "computes": []},
+                    }
+                ).encode(),
+            )
+            myzip.writestr("demo", b"hello")
+
+        with open(str(tmpdir / "test.zip"), "rb") as f:
+            response = await client.post(app.url_path_for("import_project", project_id=project.id), content=f.read())
+        assert response.status_code == status.HTTP_409_CONFLICT
+
+    async def test_import_strips_discard_marks(self, app: FastAPI, client: AsyncClient, tmpdir) -> None:
+        """The discard marks never travel in an archive."""
+
+        discarded_id = str(uuid.uuid4())
+        params = {"name": "discarded-export", "project_id": discarded_id}
+        await client.post(app.url_path_for("create_project"), json=params)
+
+        with zipfile_zstd.ZipFile(str(tmpdir / "marked.zip"), "w") as myzip:
+            myzip.writestr(
+                "project.gns3",
+                json.dumps(
+                    {
+                        "project_id": "c6992992-ac72-47dc-833b-54aa334bcd05",
+                        "type": "topology",
+                        "revision": 10,
+                        "version": "3.0.0",
+                        "name": "marked-import",
+                        "discarded_at": "2026-12-04T10:00:00+00:00",
+                        "discard_reason": "smuggled through the archive",
+                        "topology": {"nodes": [], "links": [], "drawings": [], "computes": []},
+                    }
+                ).encode(),
+            )
+
+        project_id = str(uuid.uuid4())
+        with open(str(tmpdir / "marked.zip"), "rb") as f:
+            response = await client.post(app.url_path_for("import_project", project_id=project_id), content=f.read())
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["discarded_at"] is None
+        assert response.json()["discard_reason"] is None
+
+        # the imported project is visible in the default list
+        response = await client.get(app.url_path_for("get_projects"))
+        assert project_id in [p["project_id"] for p in response.json()]
