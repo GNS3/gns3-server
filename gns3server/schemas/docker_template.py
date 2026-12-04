@@ -110,5 +110,5 @@ DOCKER_TEMPLATE_OBJECT_SCHEMA = {
     "type": "object",
     "properties": DOCKER_TEMPLATE_PROPERTIES,
     "required": ["image"],
-    "additionalProperties": False
+    "additionalProperties": True
 }
