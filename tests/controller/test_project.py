@@ -93,6 +93,8 @@ async def test_json():
         "created_by": None,
         "frozen": False,
         "distribution_master_id": None,
+        "discarded_at": None,
+        "discard_reason": None,
     }
 
 

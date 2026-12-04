@@ -111,6 +111,12 @@ def project_to_topology(project):
         data["frozen"] = True
     if project.distribution_master_id:
         data["distribution_master_id"] = project.distribution_master_id
+    # the discard marks only appear on discarded projects, so every other
+    # .gns3 file stays byte-identical to before
+    if project.discarded_at:
+        data["discarded_at"] = project.discarded_at
+    if project.discard_reason:
+        data["discard_reason"] = project.discard_reason
 
     for node in project.nodes.values():
         if isinstance(node, Node):

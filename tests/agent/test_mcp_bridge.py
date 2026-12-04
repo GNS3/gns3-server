@@ -54,7 +54,7 @@ def test_allowlist_excludes_administration_tools() -> None:
     banned = {
         "project_list",
         "project_create",
-        "project_delete",
+        "project_discard",
         "project_open",
         "project_close",
         "template_create",

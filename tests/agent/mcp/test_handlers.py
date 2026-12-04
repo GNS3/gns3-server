@@ -76,12 +76,16 @@ class TestProject:
             create_project_handler({"name": "New"}, ctx)
             conn.http_call.assert_called_once_with("post", f"{conn.base_url}/projects", json_data={"name": "New"})
 
-    def test_delete(self, ctx):
-        from gns3server.agent.mcp.projects import delete_project_handler
+    def test_discard(self, ctx):
+        from gns3server.agent.mcp.projects import discard_project_handler
 
         with patch(f"{BASE}.{self.mod}._get_connector") as m:
-            m.return_value = _mock_conn({})
-            result = delete_project_handler({"project_id": "p1"}, ctx)
+            conn = _mock_conn({"project_id": "p1"})
+            m.return_value = conn
+            result = discard_project_handler({"project_id": "p1", "reason": "cleanup"}, ctx)
+            conn.http_call.assert_called_once_with(
+                "post", f"{conn.base_url}/projects/p1/discard", json_data={"reason": "cleanup"}
+            )
             assert "message" in result
 
     def test_open(self, ctx):

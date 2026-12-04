@@ -74,13 +74,17 @@ def create_project_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> 
     return conn.http_call("post", f"{conn.base_url}/projects", json_data=json_data).json()
 
 
-def delete_project_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
+def discard_project_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
     conn = _get_connector(gns3_ctx)
-    conn.http_call("delete", f"{conn.base_url}/projects/{project_id}")
-    return {"message": f"Project '{project_id}' deleted", "project_id": project_id}
+    json_data: dict[str, Any] = {}
+    reason = params.get("reason")
+    if reason:
+        json_data["reason"] = reason
+    project = conn.http_call("post", f"{conn.base_url}/projects/{project_id}/discard", json_data=json_data).json()
+    return {"message": f"Project '{project_id}' discarded", "project_id": project_id, "project": project}
 
 
 def open_project_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
@@ -336,16 +340,20 @@ PROJECT_TOOLS = [
         "handler": create_project_handler,
     },
     {
-        "name": "delete_project",
-        "description": "Delete a GNS3 project permanently",
+        "name": "discard_project",
+        "description": "Discard a GNS3 project: move it to the discarded list. Nothing is permanently deleted; the project can be restored later by its owner.",
         "parameters": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "UUID of the project to delete"},
+                "project_id": {"type": "string", "description": "UUID of the project to discard"},
+                "reason": {
+                    "type": "string",
+                    "description": "Why the project is discarded, recorded in the discarded list",
+                },
             },
-            "required": ["project_id"],
+            "required": ["project_id", "reason"],
         },
-        "handler": delete_project_handler,
+        "handler": discard_project_handler,
     },
     {
         "name": "open_project",

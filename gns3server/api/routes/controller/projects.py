@@ -116,6 +116,23 @@ def dep_project(project_id: UUID) -> Project:
     return project
 
 
+def _ensure_project_owner(current_user: schemas.User, project: Project, action: str) -> None:
+    """
+    Deleting, discarding and restoring are reserved to the project owner
+    (its ``created_by``) and to superadmins: users with access through a
+    share or a resource pool carry ``Project.Allocate`` (it is required to
+    open a project) but must not be able to destroy a project they do not
+    own. The owner of a distributed copy is its creator, so recipients can
+    still discard or delete their own copy.
+    """
+
+    if not current_user.is_superadmin and project.created_by != current_user.username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Only the project owner or a superadmin can {action} this project",
+        )
+
+
 async def _attach_project_to_pools(
     pools_repo: ResourcePoolsRepository, project_id: UUID, project_name: str, pool_ids: Iterable[UUID]
 ) -> None:
@@ -139,6 +156,7 @@ async def get_projects(
     current_user: schemas.User = Depends(get_current_active_user),
     rbac_repo: RbacRepository = Depends(get_repository(RbacRepository)),
     name: Optional[str] = Query(None, description="Return only projects whose name exactly matches (case-sensitive)"),
+    discarded: bool = Query(False, description="Return only discarded projects"),
 ) -> List[schemas.Project]:
     """
     Return all projects.
@@ -147,6 +165,7 @@ async def get_projects(
 
     Query Parameters:
     - name: Exact, case-sensitive match on the project name.
+    - discarded: Return only discarded projects (default: exclude them).
     """
 
     controller = Controller.instance()
@@ -155,7 +174,9 @@ async def get_projects(
 
     if current_user.is_superadmin:
         # super admin sees all projects
-        visible = [p for p in controller.projects.values() if name is None or p.name == name]
+        visible = [
+            p for p in controller.projects.values() if (name is None or p.name == name) and p.discarded == discarded
+        ]
         counts = await rbac_repo.get_project_share_counts({p.id: p.created_by for p in visible})
         for p in visible:
             project_dict = p.asdict()
@@ -175,6 +196,8 @@ async def get_projects(
     visible = []
     for p in controller.projects.values():
         if name is not None and p.name != name:
+            continue
+        if p.discarded != discarded:
             continue
         if p.id in direct_ace_ids or p.id in pool_accessible_ids:
             if p.id not in seen_project_ids:
@@ -391,11 +414,7 @@ async def delete_project(
     Required privilege: Project.Allocate, owner or superadmin
     """
 
-    if not current_user.is_superadmin and project.created_by != current_user.username:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the project owner or a superadmin can delete this project",
-        )
+    _ensure_project_owner(current_user, project, "delete")
 
     if project.frozen:
         # a running job has not registered its first copy yet: the
@@ -759,6 +778,68 @@ async def open_project(project: Project = Depends(dep_project)) -> schemas.Proje
     """
 
     await project.open()
+    return project.asdict()
+
+
+@router.post(
+    "/{project_id}/discard",
+    status_code=status.HTTP_200_OK,
+    response_model=schemas.Project,
+    responses={
+        **responses,
+        403: {"model": schemas.ErrorMessage, "description": "Only the owner or a superadmin can discard"},
+    },
+    dependencies=[Depends(has_privilege("Project.Allocate"))],
+)
+async def discard_project(
+    project: Project = Depends(dep_project),
+    current_user: schemas.User = Depends(get_current_active_user),
+    discard_data: Optional[schemas.ProjectDiscard] = None,
+) -> schemas.Project:
+    """
+    Discard a project: stop it and move it to the discarded list.
+
+    No file is removed. The project disappears from the default projects
+    list and can be restored later. Deleting is reserved to the project
+    owner (its ``created_by``) and to superadmins.
+
+    Required privilege: Project.Allocate, owner or superadmin
+    """
+
+    _ensure_project_owner(current_user, project, "discard")
+    await project.discard(reason=discard_data.reason if discard_data else None)
+    return project.asdict()
+
+
+@router.post(
+    "/{project_id}/restore",
+    status_code=status.HTTP_200_OK,
+    response_model=schemas.Project,
+    responses={
+        **responses,
+        400: {"model": schemas.ErrorMessage, "description": "Project is not discarded"},
+        403: {"model": schemas.ErrorMessage, "description": "Only the owner or a superadmin can restore"},
+    },
+    dependencies=[Depends(has_privilege("Project.Allocate"))],
+)
+async def restore_project(
+    project: Project = Depends(dep_project),
+    current_user: schemas.User = Depends(get_current_active_user),
+) -> schemas.Project:
+    """
+    Restore a discarded project: clear the discard mark so the project
+    shows up again in the projects list and can be opened.
+
+    Required privilege: Project.Allocate, owner or superadmin
+    """
+
+    _ensure_project_owner(current_user, project, "restore")
+    if not project.discarded:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Project '{project.name}' is not discarded",
+        )
+    await project.restore()
     return project.asdict()
 
 

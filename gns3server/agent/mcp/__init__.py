@@ -135,8 +135,8 @@ from .projects import (
     close_project_handler,
     create_project_handler,
     delete_distribution_handler,
-    delete_project_handler,
     delete_project_share_handler,
+    discard_project_handler,
     distribute_project_handler,
     duplicate_project_handler,
     get_locked_project_handler,
@@ -485,11 +485,18 @@ async def project_create(
 
 
 @mcp.tool()
-async def project_delete(
-    project_id: Annotated[str, Field(description="Project name or UUID to delete")],
+async def project_discard(
+    project_id: Annotated[str, Field(description="Project name or UUID to discard")],
+    reason: Annotated[str, Field(description="Why this project is discarded, recorded in the discarded list")],
 ) -> list[dict[str, Any]]:
-    """Delete a GNS3 project permanently."""
-    return await asyncio.to_thread(_run_handler_sync, delete_project_handler, {"project_id": project_id})
+    """
+    Discard a GNS3 project: it is stopped and moved to the discarded list.
+    Nothing is permanently deleted; the project can be restored later by
+    the owner from the discarded list.
+    """
+    return await asyncio.to_thread(
+        _run_handler_sync, discard_project_handler, {"project_id": project_id, "reason": reason}
+    )
 
 
 @mcp.tool()

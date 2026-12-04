@@ -64,7 +64,7 @@ TOOL_SPECS: dict[str, FrozenSet[str]] = {
     "project_get": frozenset({"Project.Audit"}),
     "project_create": frozenset({"Project.Allocate"}),
     "project_update": frozenset({"Project.Modify"}),
-    "project_delete": frozenset({"Project.Allocate"}),
+    "project_discard": frozenset({"Project.Allocate"}),
     "project_open": frozenset({"Project.Allocate"}),
     "project_close": frozenset({"Project.Allocate"}),
     "project_duplicate": frozenset({"Project.Duplicate"}),
