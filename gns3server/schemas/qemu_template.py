@@ -233,5 +233,5 @@ QEMU_TEMPLATE_OBJECT_SCHEMA = {
     "description": "A Qemu template object",
     "type": "object",
     "properties": QEMU_TEMPLATE_PROPERTIES,
-    "additionalProperties": False
+    "additionalProperties": True
 }

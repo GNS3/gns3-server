@@ -400,5 +400,5 @@ C1700_DYNAMIPS_TEMPLATE_OBJECT_SCHEMA = {
     "type": "object",
     "properties": C1700_DYNAMIPS_TEMPLATE_PROPERTIES,
     "required": ["chassis"],
-    "additionalProperties": False
+    "additionalProperties": True
 }
