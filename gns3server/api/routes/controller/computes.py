@@ -257,6 +257,9 @@ async def docker_load_image(
     digest: Optional[str] = Query(
         None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
     ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
 ) -> None:
     """
     Load a Docker image on a compute from an archive stream.
@@ -264,14 +267,20 @@ async def docker_load_image(
     The archive (docker save or plain rootfs tarball, plain or compressed)
     is streamed to the compute, which detects its format and loads or
     imports it, without buffering the whole file in the controller memory.
-    A rootfs tarball is imported with docker import semantics and must be
-    named by the image query parameter.
+    A rootfs tarball is imported with docker import semantics; it is named
+    after its id unless the image query parameter provides one. The import
+    is reported on the controller notification stream as docker.image.import
+    events.
 
     Required privilege: Compute.Modify
     """
 
     compute = Controller.instance().get_compute(str(compute_id))
-    params = {key: value for key, value in {"image": image, "digest": digest}.items() if value is not None}
+    params = {
+        key: value
+        for key, value in {"image": image, "digest": digest, "progress_id": progress_id}.items()
+        if value is not None
+    }
     await compute.http_query("POST", "/docker/images/load", data=request.stream(), params=params or None, timeout=None)
 
 

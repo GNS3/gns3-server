@@ -64,6 +64,16 @@ CONFLICTING_CONTAINER_RE = re.compile(r"container ([0-9a-f]{12,64})\b")
 # OCI label instead.
 OCI_CREATED_LABEL = "org.opencontainers.image.created"
 
+# Images imported from a rootfs tarball without an explicit name are tagged
+# with this prefix, followed by the first characters of the id the daemon
+# assigned: the daemon image list already shows short ids, so the name and
+# the IMAGE ID column of "docker images" match by construction.
+IMPORTED_IMAGE_REPO = "imported"
+
+# The id of an image shows up in daemon status messages, for example as the
+# last message of an import: {"status": "sha256:..."}
+IMAGE_ID_RE = re.compile(r"sha256:[0-9a-f]{64}")
+
 
 def image_created_timestamp(image: dict) -> int:
     """
@@ -106,7 +116,7 @@ def split_image_reference(image: str) -> tuple[str, str]:
     return image, "latest"
 
 
-async def _stream_daemon_status(response, progress_callback=None, context: str = "loading") -> None:
+async def _stream_daemon_status(response, progress_callback=None, context: str = "loading") -> str | None:
     """
     Drain the JSON status stream of a daemon images operation, reporting
     each message to the progress callback and raising DockerError on the
@@ -114,8 +124,11 @@ async def _stream_daemon_status(response, progress_callback=None, context: str =
 
     :param response: an aiohttp response whose content is a JSON stream
     :param context: the ongoing operation, for the error messages
+    :returns: the id of the image the operation produced, when a message
+        carries one (an import reports it as its last message)
     """
 
+    image_id = None
     content = ""
     try:
         while True:
@@ -142,8 +155,10 @@ async def _stream_daemon_status(response, progress_callback=None, context: str =
                     if error:
                         raise DockerError(error)
                     message = answer.get("stream") or answer.get("status")
-                    if message and progress_callback:
-                        progress_callback(message.rstrip())
+                    if message:
+                        image_id = IMAGE_ID_RE.search(message.rstrip()) or image_id
+                        if progress_callback:
+                            progress_callback(message.rstrip())
                     content = content[index:]
             except ValueError:  # Partial JSON
                 pass
@@ -152,6 +167,7 @@ async def _stream_daemon_status(response, progress_callback=None, context: str =
             raise DockerError(f"Invalid response while {context} Docker image")
     finally:
         response.close()
+    return image_id.group(0) if image_id else None
 
 
 class DockerImagesMixin:
@@ -314,28 +330,49 @@ class DockerImagesMixin:
         semantics of ``docker import``: the tarball is streamed into the
         Engine API images/create endpoint (fromSrc=-).
 
+        A rootfs tarball carries no name of its own, so when no image name
+        is given, the image is tagged "imported:<first characters of its
+        id>" after the import: unique across imports, and matching the
+        IMAGE ID column of "docker images".
+
         :param stream: An async iterable of bytes (a rootfs filesystem tarball,
             plain or gzip/bzip2/xz compressed)
         :param image: Repository and tag to give the imported image, e.g.
-            "ceos:4.25.1F". The route requires it for a rootfs tarball.
+            "ceos:4.25.1F". Optional: a name is generated when omitted.
         :param progress_callback: A function that receive a log message about image import progress
+        :returns: the name of the imported image
         """
 
         repo, tag = split_image_reference(image or "")
         params = {"fromSrc": "-"}
         if repo:
+            # a tag without a repository is meaningless: both go together
             params["repo"] = repo
-        if tag:
             params["tag"] = tag
         if progress_callback:
             progress_callback("Importing Docker image from stream")
         response = await self.http_query("POST", "images/create", data=stream, params=params, timeout=None)
         # The import api also streams its status via an HTTP JSON stream,
         # ending with the id of the image created on this daemon
-        await _stream_daemon_status(response, progress_callback, context="importing")
+        image_id = await _stream_daemon_status(response, progress_callback, context="importing")
+
+        if image:
+            if progress_callback:
+                progress_callback("Docker image imported")
+            return image
+        if not image_id:
+            raise DockerError("The Docker daemon did not report the id of the imported image")
+
+        # name the image after its id: the daemon image list shows the same
+        # short ids in its IMAGE ID column
+        image = f"{IMPORTED_IMAGE_REPO}:{image_id.split(':')[-1][:12]}"
+        repo, tag = split_image_reference(image)
+        await self.query("POST", f"images/{image_id}/tag", params={"repo": repo, "tag": tag})
+        log.info(f"Docker image '{image}' imported from a rootfs tarball ({image_id})")
 
         if progress_callback:
-            progress_callback("Docker image imported")
+            progress_callback(f"Docker image imported as '{image}'")
+        return image
 
     async def _remember_image_id_translation(self, image, controller_digest):
         """

@@ -179,7 +179,9 @@ class TestImagesRoutes:
             archive.addfile(info)
         content = lzma.compress(out.getvalue())
 
-        with asyncio_patch("gns3server.compute.docker.Docker.import_image") as import_mock:
+        with asyncio_patch(
+            "gns3server.compute.docker.Docker.import_image", return_value="imported:abc123def456"
+        ) as import_mock:
             with asyncio_patch("gns3server.compute.docker.Docker.load_image") as load_mock:
                 response = await compute_client.post(
                     app.url_path_for("compute:load_docker_image"),
@@ -194,9 +196,11 @@ class TestImagesRoutes:
                 stream = import_mock.call_args[0][0]
                 assert await anext(stream) == content[:8192]
 
-    async def test_load_docker_image_rootfs_tarball_requires_image(
+    async def test_load_docker_image_rootfs_tarball_without_name_imports_anyway(
         self, app: FastAPI, compute_client: AsyncClient
     ) -> None:
+        # the user cannot know the archive format and is never asked for a
+        # name: an unnamed rootfs tarball is imported and named by the compute
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w") as archive:
             info = tarfile.TarInfo("./etc/hostname")
@@ -207,7 +211,24 @@ class TestImagesRoutes:
             info.type = tarfile.DIRTYPE
             archive.addfile(info)
 
-        with asyncio_patch("gns3server.compute.docker.Docker.import_image") as import_mock:
-            response = await compute_client.post(app.url_path_for("compute:load_docker_image"), content=out.getvalue())
-            import_mock.assert_not_called()
-            assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        with asyncio_patch(
+            "gns3server.compute.docker.Docker.import_image", return_value="imported:abc123def456"
+        ) as import_mock:
+            with asyncio_patch("gns3server.compute.notification_manager.NotificationManager.emit") as emit_mock:
+                response = await compute_client.post(
+                    app.url_path_for("compute:load_docker_image"),
+                    content=out.getvalue(),
+                    params={"progress_id": "up42"},
+                )
+                assert response.status_code == status.HTTP_204_NO_CONTENT
+                import_mock.assert_called_once()
+                assert import_mock.call_args[1] == {"image": None}
+                # the import is reported as started and completed events,
+                # echoing the progress_id, with the final name of the image
+                assert [(c.args[0], c.args[1]["state"]) for c in emit_mock.call_args_list] == [
+                    ("docker.image.import", "started"),
+                    ("docker.image.import", "completed"),
+                ]
+                completed = emit_mock.call_args_list[-1].args[1]
+                assert completed["image"] == "imported:abc123def456"
+                assert completed["progress_id"] == "up42"

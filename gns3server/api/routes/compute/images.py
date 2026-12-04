@@ -115,30 +115,49 @@ async def load_docker_image(
     digest: Optional[str] = Query(
         None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
     ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
 ) -> None:
     """
     Load a Docker image into the Docker daemon from an archive stream.
 
     The format is detected from the head of the stream: an archive produced
     by docker save (or an OCI image layout) is loaded, a plain rootfs
-    tarball is imported with docker import semantics. A rootfs tarball must
-    be named by the image query parameter.
+    tarball is imported with docker import semantics. A rootfs tarball has
+    no name of its own: it is named after its id when the image query
+    parameter does not provide one.
 
     The optional digest lets the compute remember how the local daemon
-    identifies the image the controller pushed (see Docker.load_image).
+    identifies the image the controller pushed (see Docker.load_image). The
+    import is reported as docker.image.import notifications: a started
+    event and a terminal completed or failed event, echoing the optional
+    progress_id.
     """
 
     archive_format, stream = await detect_docker_archive_format(request.stream())
     docker_manager = Docker.instance()
-    if archive_format == ROOTFS:
-        if not image:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="The image query parameter is required when the archive is a rootfs tarball",
-            )
-        await docker_manager.import_image(stream, image=image)
-    else:
+    if archive_format != ROOTFS:
         await docker_manager.load_image(stream, image=image, digest=digest)
+        return
+
+    def emit(state: str, event_image: Optional[str] = None, message: Optional[str] = None) -> None:
+        event = {"state": state}
+        if event_image is not None:
+            event["image"] = event_image
+        if message is not None:
+            event["message"] = message
+        if progress_id is not None:
+            event["progress_id"] = progress_id
+        NotificationManager.instance().emit("docker.image.import", event)
+
+    emit("started", image)
+    try:
+        imported_image = await docker_manager.import_image(stream, image=image)
+    except DockerError as e:
+        emit("failed", image, str(e))
+        raise
+    emit("completed", imported_image)
 
 
 @router.delete("/docker/images/{image:path}", status_code=status.HTTP_204_NO_CONTENT)
