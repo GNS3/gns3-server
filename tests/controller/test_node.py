@@ -1261,6 +1261,27 @@ async def test_upload_missing_image_from_nested_directory(compute, controller, i
 
 
 @pytest.mark.asyncio
+async def test_upload_missing_image_keeps_subdirectory(compute, controller, images_dir):
+    """The compute looks the image up under the reference, so upload it there."""
+
+    project = Project(str(uuid.uuid4()), controller=controller)
+    node = Node(
+        project,
+        compute,
+        "demo",
+        node_id=str(uuid.uuid4()),
+        node_type="qemu",
+        properties={"hda_disk_image": "vendor/nested.img"},
+    )
+    nested_dir = os.path.join(images_dir, "vendor")
+    os.makedirs(nested_dir)
+    open(os.path.join(nested_dir, "nested.img"), "w+").close()
+
+    assert await node._upload_missing_image("qemu", "vendor/nested.img") is True
+    compute.post.assert_called_with("/qemu/images/vendor/nested.img", data=ANY, timeout=None)
+
+
+@pytest.mark.asyncio
 async def test_sync_missing_docker_image_from_controller_daemon(compute, controller):
 
     project = Project(str(uuid.uuid4()), controller=controller)
