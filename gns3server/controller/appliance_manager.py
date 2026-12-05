@@ -127,7 +127,7 @@ class ApplianceManager:
                             appliance = Appliance(appliance_id, json.load(f), builtin=builtin)
                             json_data = appliance.__json__()  # Check if loaded without error
                             if appliance.status != 'broken':
-                                if appliance.registry_version > MAX_REGISTRY_VERSION_SUPPORTED:
+                                if appliance.registry_version is not None and appliance.registry_version > MAX_REGISTRY_VERSION_SUPPORTED:
                                     log.debug("Appliance '%s' has a registry version %s which is not supported, not loading it...", appliance.name, appliance.registry_version)
                                     continue
                                 self._appliances[appliance.id] = appliance
