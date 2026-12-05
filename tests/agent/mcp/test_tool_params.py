@@ -24,7 +24,7 @@ HANDLER_FILES = {
     "list_projects_handler": "projects.py",
     "get_project_handler": "projects.py",
     "create_project_handler": "projects.py",
-    "delete_project_handler": "projects.py",
+    "discard_project_handler": "projects.py",
     "open_project_handler": "projects.py",
     "close_project_handler": "projects.py",
     "get_project_stats_handler": "projects.py",

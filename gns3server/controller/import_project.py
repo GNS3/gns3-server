@@ -158,6 +158,10 @@ async def import_project(
         # state held by the server is kept.
         topology.pop("frozen", None)
         topology.pop("distribution_master_id", None)
+        # the discard marks never travel in an archive: an imported project
+        # must never be born hidden from the projects list
+        topology.pop("discarded_at", None)
+        topology.pop("discard_reason", None)
         # an owner id claimed by the archive is never trusted: it is either
         # the importing user or the owner of the replaced project
         topology.pop("created_by_id", None)

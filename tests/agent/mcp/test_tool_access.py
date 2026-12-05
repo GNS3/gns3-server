@@ -88,7 +88,7 @@ TOOL_ENDPOINTS: dict[str, list[tuple[str, str]]] = {
     "project_get": [("GET", "/projects/{project_id}")],
     "project_create": [("POST", "/projects")],
     "project_update": [("PUT", "/projects/{project_id}")],
-    "project_delete": [("DELETE", "/projects/{project_id}")],
+    "project_discard": [("POST", "/projects/{project_id}/discard")],
     "project_open": [("POST", "/projects/{project_id}/open")],
     "project_close": [("POST", "/projects/{project_id}/close")],
     "project_duplicate": [("POST", "/projects/{project_id}/duplicate")],

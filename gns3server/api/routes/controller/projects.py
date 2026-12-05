@@ -116,6 +116,39 @@ def dep_project(project_id: UUID) -> Project:
     return project
 
 
+def _ensure_project_owner(current_user: schemas.User, project: Project, action: str) -> None:
+    """
+    Deleting, discarding and restoring are reserved to the project owner
+    (its ``created_by``) and to superadmins: users with access through a
+    share or a resource pool carry ``Project.Allocate`` (it is required to
+    open a project) but must not be able to destroy a project they do not
+    own. The owner of a distributed copy is its creator, so recipients can
+    still discard or delete their own copy.
+    """
+
+    if not current_user.is_superadmin and project.created_by != current_user.username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Only the project owner or a superadmin can {action} this project",
+        )
+
+
+def _ensure_project_not_discarded(project: Project, action: str) -> None:
+    """
+    A discarded project is parked: restore or purge are the only ways out of
+    the discarded list. Every operation that would carry project content or
+    state somewhere else (export, duplicate, distribute, share, import over)
+    or modify it is refused here. Read-only endpoints (project details,
+    stats, notifications) stay available.
+    """
+
+    if project.discarded:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Project '{project.name}' is discarded: restore it before {action}",
+        )
+
+
 async def _attach_project_to_pools(
     pools_repo: ResourcePoolsRepository, project_id: UUID, project_name: str, pool_ids: Iterable[UUID]
 ) -> None:
@@ -139,6 +172,7 @@ async def get_projects(
     current_user: schemas.User = Depends(get_current_active_user),
     rbac_repo: RbacRepository = Depends(get_repository(RbacRepository)),
     name: Optional[str] = Query(None, description="Return only projects whose name exactly matches (case-sensitive)"),
+    discarded: bool = Query(False, description="Return only discarded projects"),
 ) -> List[schemas.Project]:
     """
     Return all projects.
@@ -147,6 +181,7 @@ async def get_projects(
 
     Query Parameters:
     - name: Exact, case-sensitive match on the project name.
+    - discarded: Return only discarded projects (default: exclude them).
     """
 
     controller = Controller.instance()
@@ -155,7 +190,9 @@ async def get_projects(
 
     if current_user.is_superadmin:
         # super admin sees all projects
-        visible = [p for p in controller.projects.values() if name is None or p.name == name]
+        visible = [
+            p for p in controller.projects.values() if (name is None or p.name == name) and p.discarded == discarded
+        ]
         counts = await rbac_repo.get_project_share_counts({p.id: p.created_by for p in visible})
         for p in visible:
             project_dict = p.asdict()
@@ -175,6 +212,8 @@ async def get_projects(
     visible = []
     for p in controller.projects.values():
         if name is not None and p.name != name:
+            continue
+        if p.discarded != discarded:
             continue
         if p.id in direct_ace_ids or p.id in pool_accessible_ids:
             if p.id not in seen_project_ids:
@@ -358,6 +397,8 @@ async def update_project(
     Required privilege: Project.Modify
     """
 
+    _ensure_project_not_discarded(project, "updating it")
+
     async with serialize_updates(f"project:{project.id}"):
         check_if_match(if_match, project.asdict())
         update_dict = jsonable_encoder(project_data, exclude_unset=True)
@@ -391,11 +432,7 @@ async def delete_project(
     Required privilege: Project.Allocate, owner or superadmin
     """
 
-    if not current_user.is_superadmin and project.created_by != current_user.username:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the project owner or a superadmin can delete this project",
-        )
+    _ensure_project_owner(current_user, project, "delete")
 
     if project.frozen:
         # a running job has not registered its first copy yet: the
@@ -639,6 +676,8 @@ async def create_marker_definition(
     Required privilege: Project.Marker
     """
 
+    _ensure_project_not_discarded(project, "managing marker definitions")
+
     if def_data.name and def_data.name.lower().startswith("global"):
         raise ControllerError('Names starting with "global" are reserved for inherited markers')
     name = def_data.name or f"def-{project.id[:8]}"
@@ -668,6 +707,8 @@ async def update_marker_definition(
 
     Required privilege: Project.Marker
     """
+
+    _ensure_project_not_discarded(project, "managing marker definitions")
 
     await project.update_marker_definition(
         name=def_name,
@@ -725,6 +766,8 @@ async def delete_marker_definition(def_name: str, project: Project = Depends(dep
     Required privilege: Project.Marker
     """
 
+    _ensure_project_not_discarded(project, "managing marker definitions")
+
     await project.delete_marker_definition(def_name)
 
 
@@ -759,6 +802,93 @@ async def open_project(project: Project = Depends(dep_project)) -> schemas.Proje
     """
 
     await project.open()
+    return project.asdict()
+
+
+@router.post(
+    "/{project_id}/discard",
+    status_code=status.HTTP_200_OK,
+    response_model=schemas.Project,
+    responses={
+        **responses,
+        403: {"model": schemas.ErrorMessage, "description": "Only the owner or a superadmin can discard"},
+        409: {
+            "model": schemas.ErrorMessage,
+            "description": "A distributed template with existing copies cannot be discarded",
+        },
+    },
+    dependencies=[Depends(has_privilege("Project.Allocate"))],
+)
+async def discard_project(
+    project: Project = Depends(dep_project),
+    current_user: schemas.User = Depends(get_current_active_user),
+    discard_data: Optional[schemas.ProjectDiscard] = None,
+) -> schemas.Project:
+    """
+    Discard a project: stop it and move it to the discarded list.
+
+    No file is removed. The project disappears from the default projects
+    list and can be restored later. Discarding, like deleting, is
+    reserved to the project owner (its ``created_by``) and to superadmins.
+
+    Required privilege: Project.Allocate, owner or superadmin
+    """
+
+    _ensure_project_owner(current_user, project, "discard")
+
+    if project.frozen:
+        # same guards as the delete: the copies of a distributed template
+        # keep overlay disks pointing at its files, and hiding the template
+        # from the projects list while they exist only defers the conflict
+        # to the purge
+        if _running_distributions(project):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A distribution of this project is in progress: wait for it to finish before discarding it",
+            )
+        live_usernames = await _live_distribution_copies(project)
+        if live_usernames:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"This distributed template still has {len(live_usernames)} existing copy/copies "
+                    f"(users: {', '.join(sorted(live_usernames))}): delete the copies before discarding the template"
+                ),
+            )
+
+    await project.discard(reason=discard_data.reason if discard_data else None)
+    return project.asdict()
+
+
+@router.post(
+    "/{project_id}/restore",
+    status_code=status.HTTP_200_OK,
+    response_model=schemas.Project,
+    responses={
+        **responses,
+        400: {"model": schemas.ErrorMessage, "description": "Project is not discarded"},
+        403: {"model": schemas.ErrorMessage, "description": "Only the owner or a superadmin can restore"},
+    },
+    dependencies=[Depends(has_privilege("Project.Allocate"))],
+)
+async def restore_project(
+    project: Project = Depends(dep_project),
+    current_user: schemas.User = Depends(get_current_active_user),
+) -> schemas.Project:
+    """
+    Restore a discarded project: clear the discard mark so the project
+    shows up again in the projects list and can be opened.
+
+    Required privilege: Project.Allocate, owner or superadmin
+    """
+
+    _ensure_project_owner(current_user, project, "restore")
+    if not project.discarded:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Project '{project.name}' is not discarded",
+        )
+    await project.restore()
     return project.asdict()
 
 
@@ -930,6 +1060,10 @@ async def export_project(
     Required privilege: Project.Export
     """
 
+    # an archive carries the project-level state: exporting a discarded
+    # project would leak the discard marks into the portable file
+    _ensure_project_not_discarded(project, "exporting it")
+
     if project.distribution_master_id is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1029,6 +1163,8 @@ async def import_project(
     # Importing over an existing project destroys it, so like deletion it is
     # reserved to the project owner and to superadmins.
     existing_project = controller.projects.get(str(project_id))
+    if existing_project is not None:
+        _ensure_project_not_discarded(existing_project, "importing over it")
     if existing_project is not None and (
         existing_project.frozen or existing_project.distribution_master_id is not None
     ):
@@ -1281,6 +1417,8 @@ async def duplicate_project(
 
     Required privilege: Project.Duplicate, plus Project.Allocate somewhere the copy can live
     """
+
+    _ensure_project_not_discarded(project, "duplicating it")
 
     if project.distribution_master_id is not None:
         raise HTTPException(
@@ -1586,6 +1724,8 @@ async def distribute_project(
 
     Required privilege: Project.Distribute, plus Project.Allocate somewhere the copy can live
     """
+
+    _ensure_project_not_discarded(project, "distributing it")
 
     if project.distribution_master_id is not None:
         raise HTTPException(
@@ -2144,6 +2284,8 @@ async def share_project(
     Required privilege: Project.Share
     """
 
+    _ensure_project_not_discarded(project, "sharing it")
+
     role_name = share_data.role or DISTRIBUTION_DEFAULT_ROLE
     role = await rbac_repo.get_role_by_name(role_name)
     if role is None:
@@ -2379,6 +2521,9 @@ async def write_file(file_path: str, request: Request, project: Project = Depend
 
     Required privilege: Project.Modify
     """
+
+    # a discarded project stays read-only until it is restored
+    _ensure_project_not_discarded(project, "writing project files")
 
     # a frozen template's files include the base disks the overlay disks of
     # its copies point at: writing one would break every copy

@@ -142,6 +142,17 @@ class ProjectUpdate(PartialUpdateModel, ProjectBase):
     update_excluded_fields = ("project_id", "path")
 
 
+class ProjectDiscard(BaseModel):
+    """
+    Properties for discarding a project. The discard mark is managed
+    through the dedicated discard/restore endpoints only.
+    """
+
+    reason: Optional[str] = Field(
+        None, description="Why the project is discarded, recorded in the discarded list", max_length=2000
+    )
+
+
 class Project(ProjectBase):
     project_id: UUID
     status: Optional[ProjectStatus] = None
@@ -155,6 +166,10 @@ class Project(ProjectBase):
         None,
         description="Project id of the distributed template this copy was created from, if this is a distributed copy",
     )
+    discarded_at: Optional[datetime] = Field(
+        None, description="Time the project was discarded (moved to the discarded list), if it is discarded"
+    )
+    discard_reason: Optional[str] = Field(None, description="Reason recorded when the project was discarded, if any")
     share_count: Optional[int] = Field(
         None,
         description="Number of shares on this project, only returned to the project owner and superadmins",

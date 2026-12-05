@@ -35,6 +35,7 @@ from gns3server.db.repositories.rbac import RbacRepository
 
 from .dependencies.database import get_repository
 from .dependencies.rbac import has_privilege
+from .projects import _ensure_project_not_discarded
 
 responses: dict[int | str, dict[str, Any]] = {
     404: {"model": schemas.ErrorMessage, "description": "Could not find project or snapshot"}
@@ -66,6 +67,8 @@ async def create_snapshot(
 
     Required privilege: Snapshot.Allocate
     """
+
+    _ensure_project_not_discarded(project, "creating a snapshot")
 
     snapshot = await project.snapshot(snapshot_data.name, snapshot_data.description)
     return snapshot.asdict()
@@ -102,6 +105,8 @@ async def update_snapshot(
     Required privilege: Snapshot.Allocate
     """
 
+    _ensure_project_not_discarded(project, "updating a snapshot")
+
     snapshot = project.update_snapshot(str(snapshot_id), snapshot_data.description)
     return snapshot.asdict()
 
@@ -117,6 +122,8 @@ async def delete_snapshot(
 
     Required privilege: Snapshot.Allocate
     """
+
+    _ensure_project_not_discarded(project, "deleting a snapshot")
 
     await project.delete_snapshot(str(snapshot_id))
     await rbac_repo.delete_all_ace_starting_with_path(f"/projects/{project.id}/snapshots/{snapshot_id}")
@@ -134,6 +141,8 @@ async def restore_snapshot(snapshot_id: UUID, project: Project = Depends(dep_pro
 
     Required privilege: Snapshot.Restore
     """
+
+    _ensure_project_not_discarded(project, "restoring a snapshot")
 
     snapshot = project.get_snapshot(str(snapshot_id))
     project = await snapshot.restore()

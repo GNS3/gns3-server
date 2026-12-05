@@ -28,6 +28,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import aiofiles
@@ -141,6 +142,8 @@ class Project:
         created_by_deleted=False,
         frozen=False,
         distribution_master_id=None,
+        discarded_at=None,
+        discard_reason=None,
     ):
 
         self._controller = controller
@@ -174,6 +177,10 @@ class Project:
         # set on a distributed copy: the project id of the template it was
         # created from (the copy cannot be duplicated or exported)
         self._distribution_master_id = distribution_master_id
+        # set when the project is discarded (moved to the discarded list):
+        # no file is removed, the real delete is the only destructive step
+        self._discarded_at = discarded_at
+        self._discard_reason = discard_reason
         self._snapshots_config_file = "snapshots.conf"
         # set (and the config read) when the project is opened, see reset()
         self._snapshot_conf_path: str | None = None
@@ -505,6 +512,36 @@ class Project:
     @distribution_master_id.setter
     def distribution_master_id(self, val):
         self._distribution_master_id = val
+
+    @property
+    def discarded_at(self):
+        """
+        ISO 8601 UTC timestamp recorded when the project was discarded
+        (moved to the discarded list), or None for a regular project.
+        """
+        return self._discarded_at
+
+    @discarded_at.setter
+    def discarded_at(self, val):
+        self._discarded_at = val
+
+    @property
+    def discard_reason(self):
+        """
+        Reason recorded when the project was discarded, or None.
+        """
+        return self._discard_reason
+
+    @discard_reason.setter
+    def discard_reason(self, val):
+        self._discard_reason = val
+
+    @property
+    def discarded(self):
+        """
+        Whether the project is on the discarded list.
+        """
+        return self._discarded_at is not None
 
     def check_mutable(self, action: str) -> None:
         """
@@ -1959,6 +1996,32 @@ class Project:
             # Don't fail project close if agent cleanup fails
             log.warning("Failed to cleanup AgentService for project '%s': %s", self.name, e)
 
+    async def discard(self, reason=None):
+        """
+        Move the project to the discarded list: stop it if it is running and
+        mark it. No file is removed on the controller or on the computes; the
+        real delete (DELETE /v3/projects/{id}) is the only destructive step.
+
+        :param reason: optional text recorded with the discard mark
+        """
+
+        await self.close()  # no-op for a closed project
+        self._discarded_at = datetime.now(UTC).isoformat()
+        self._discard_reason = reason
+        self.dump()
+        self.emit_controller_notification("project.discarded", self.asdict())
+
+    async def restore(self):
+        """
+        Remove the discard mark: the project shows up again in the projects
+        list and can be opened.
+        """
+
+        self._discarded_at = None
+        self._discard_reason = None
+        self.dump()
+        self.emit_controller_notification("project.restored", self.asdict())
+
     async def delete(self):
 
         # Check compute connectivity before open() to avoid 120s timeout
@@ -1973,7 +2036,10 @@ class Project:
 
         if self._status != "opened":
             try:
-                await self.open(auto_start=False)
+                # allow_discarded: purge is a legal exit from the discarded
+                # list, and opening the project here is what loads the nodes
+                # so their close can reclaim root-owned leftovers
+                await self.open(auto_start=False, allow_discarded=True)
             except ControllerError as e:
                 # ignore missing images or other conflicts when deleting a project
                 log.warning(f"Conflict while deleting project: {e}")
@@ -2079,16 +2145,24 @@ class Project:
         return self._topology_file()
 
     @locking
-    async def open(self, auto_start=True):
+    async def open(self, auto_start=True, allow_discarded=False):
         """
         Load topology elements
 
         :param auto_start: whether the nodes may be started when the project
             has auto start enabled
+        :param allow_discarded: bypass the discarded-project refusal. Only
+            the delete path may use it: opening a discarded project before
+            deleting it loads the nodes, and the node close is what reclaims
+            root-owned files the containers left behind (without it the
+            final rmtree would fail with permission denied).
         """
 
         if self._closing is True:
             raise ControllerError("Project is closing, please try again in a few seconds...")
+
+        if self._discarded_at and not allow_discarded:
+            raise ControllerError(f"Project '{self._name}' is discarded: restore it before opening it")
 
         if self._status == "opened":
             return
@@ -2736,6 +2810,15 @@ class Project:
             topo["distribution_master_id"] = self._distribution_master_id
         else:
             topo.pop("distribution_master_id", None)
+        # the pop on restore removes stale marks from an already discarded file
+        if self._discarded_at:
+            topo["discarded_at"] = self._discarded_at
+        else:
+            topo.pop("discarded_at", None)
+        if self._discard_reason:
+            topo["discard_reason"] = self._discard_reason
+        else:
+            topo.pop("discard_reason", None)
         log.debug(f"Write topology file '{path}' (project fields only)")
         try:
             with open(path + ".tmp", "w+", encoding="utf-8") as f:
@@ -2918,6 +3001,8 @@ class Project:
             "created_by": self._created_by,
             "frozen": self._frozen,
             "distribution_master_id": self._distribution_master_id,
+            "discarded_at": self._discarded_at,
+            "discard_reason": self._discard_reason,
             "marker_definitions": self._marker_definitions,
         }
 
