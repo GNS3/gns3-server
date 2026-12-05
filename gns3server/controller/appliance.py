@@ -55,6 +55,10 @@ class Appliance:
     def name(self):
         return self._data.get("name")
 
+    @property
+    def registry_version(self):
+        return self._data.get("registry_version")
+
     @symbol.setter
     def symbol(self, new_symbol):
         self._data["symbol"] = new_symbol
