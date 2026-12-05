@@ -68,7 +68,7 @@ class Symbols:
             raise aiohttp.web.HTTPNotFound(text="Could not find symbol theme '{}'".format(symbol_theme))
         symbol_path = theme.get(symbol)
         if symbol_path not in self._symbols_path:
-            log.warning("Default symbol {} was not found".format(symbol_path))
+            log.warning("Default symbol '{}' was not found in theme '{}'".format(symbol, symbol_theme))
             return None
         return symbol_path
 
