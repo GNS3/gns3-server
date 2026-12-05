@@ -148,7 +148,10 @@ class ApplianceManager:
                 return controller.symbols.get_default_symbol("docker_guest", symbol_theme)
             elif "qemu" in appliance:
                 return controller.symbols.get_default_symbol("qemu_guest", symbol_theme)
-        return controller.symbols.get_default_symbol(category, symbol_theme)
+            else:
+                return controller.symbols.get_default_symbol("computer", symbol_theme)
+        symbol = controller.symbols.get_default_symbol(category, symbol_theme)
+        return symbol
 
     async def download_custom_symbols(self):
         """
