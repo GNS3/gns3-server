@@ -8,7 +8,7 @@
     "documentation_url": "https://developer.cisco.com/docs/modeling-labs/",
     "product_name": "Cisco IOL-L2",
     "product_url": "https://developer.cisco.com/modeling-labs/",
-    "registry_version": 8,
+    "registry_version": 9,
     "status": "experimental",
     "availability": "service-contract",
     "maintainer": "GNS3 Team",

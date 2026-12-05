@@ -8,7 +8,7 @@
   "documentation_url": "https://github.com/GNS3/gns3-web-ui",
   "product_name": "GNS3 Web UI",
   "product_url": "https://github.com/GNS3/gns3-web-ui",
-  "registry_version": 8,
+  "registry_version": 9,
   "status": "experimental",
   "availability": "free",
   "maintainer": "YueGuobin",

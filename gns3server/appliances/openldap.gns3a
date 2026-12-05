@@ -8,7 +8,7 @@
     "documentation_url": "https://github.com/osixia/container-openldap",
     "product_name": "OpenLDAP",
     "product_url": "https://github.com/osixia/container-openldap",
-    "registry_version": 8,
+    "registry_version": 9,
     "status": "stable",
     "maintainer": "YueGuobin",
     "maintainer_email": "yueguobin@outlook.com",
