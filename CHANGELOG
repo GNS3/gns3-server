@@ -1,5 +1,11 @@
 # Change Log
 
+## 2.2.63 06/12/2026
+
+* revert: allow support for Python 3.9 (#3263)
+* feat(appliance): ignore registry version > 8 (#3262)
+* fix(appliance): improve default symbol retrieval for appliance guest category (#3261)
+
 ## 2.2.62 04/12/2026
 
 * fix: allow additional properties in QEMU node schema
