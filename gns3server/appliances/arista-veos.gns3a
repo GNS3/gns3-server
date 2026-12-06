@@ -29,6 +29,13 @@
     },
     "images": [
         {
+            "filename": "vEOS64-lab-4.37.0F.qcow2",
+            "version": "4.37.0F",
+            "md5sum": "f8739e4b97047e112f982e09d01355ee",
+            "filesize": 671219712,
+            "download_url": "https://www.arista.com/en/support/software-download"
+        },
+        {
             "filename": "vEOS64-lab-4.35.3F.qcow2",
             "version": "4.35.3F",
             "md5sum": "00d11e33dc4288f509441a4ab6319ca0",
@@ -43,20 +50,6 @@
             "download_url": "https://www.arista.com/en/support/software-download"
         },
         {
-            "filename": "vEOS64-lab-4.32.4.1M.qcow2",
-            "version": "4.32.4.1M",
-            "md5sum": "cd369b5ccfd87ccd83a34538681ba35f",
-            "filesize": 605159424,
-            "download_url": "https://www.arista.com/en/support/software-download"
-        },
-        {
-            "filename": "vEOS64-lab-4.31.6M.qcow2",
-            "version": "4.31.6M",
-            "md5sum": "02fbd929de9416e1096cd2454507d6ce",
-            "filesize": 590479360,
-            "download_url": "https://www.arista.com/en/support/software-download"
-        },
-        {
             "filename": "Aboot-veos-serial-8.0.2.iso",
             "version": "8.0.2",
             "md5sum": "8d7e754efebca1930a93a2587ff7606c",
@@ -65,6 +58,13 @@
         }
     ],
     "versions": [
+        {
+            "name": "4.37.0F",
+            "images": {
+                "hda_disk_image": "Aboot-veos-serial-8.0.2.iso",
+                "hdb_disk_image": "vEOS64-lab-4.37.0F.qcow2"
+            }
+        },
         {
             "name": "4.35.3F",
             "images": {
@@ -77,20 +77,6 @@
             "images": {
                 "hda_disk_image": "Aboot-veos-serial-8.0.2.iso",
                 "hdb_disk_image": "vEOS64-lab-4.33.2F.qcow2"
-            }
-        },
-        {
-            "name": "4.32.4.1M",
-            "images": {
-                "hda_disk_image": "Aboot-veos-serial-8.0.2.iso",
-                "hdb_disk_image": "vEOS64-lab-4.32.4.1M.qcow2"
-            }
-        },
-        {
-            "name": "4.31.6M",
-            "images": {
-                "hda_disk_image": "Aboot-veos-serial-8.0.2.iso",
-                "hdb_disk_image": "vEOS64-lab-4.31.6M.qcow2"
             }
         }
     ]

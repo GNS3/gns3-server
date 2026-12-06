@@ -228,7 +228,7 @@ QEMU_CREATE_SCHEMA = {
         },
         "custom_adapters": CUSTOM_ADAPTERS_ARRAY_SCHEMA
     },
-    "additionalProperties": False,
+    "additionalProperties": True,
     "required": ["name"],
 }
 
@@ -430,7 +430,7 @@ QEMU_UPDATE_SCHEMA = {
         },
         "custom_adapters": CUSTOM_ADAPTERS_ARRAY_SCHEMA
     },
-    "additionalProperties": False,
+    "additionalProperties": True,
 }
 
 QEMU_OBJECT_SCHEMA = {

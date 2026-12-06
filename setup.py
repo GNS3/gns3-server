@@ -20,7 +20,7 @@ import sys
 from setuptools import setup, find_packages
 from setuptools.command.test import test as TestCommand
 
-# we only support Python 3 version >= 3.8
+# we only support Python 3 version >= 3.9
 if len(sys.argv) >= 2 and sys.argv[1] == "install" and sys.version_info < (3, 9):
     raise SystemExit("Python 3.9 or higher is required")
 
@@ -84,6 +84,7 @@ setup(
         "Programming Language :: Python :: 3.12",
         "Programming Language :: Python :: 3.13",
         "Programming Language :: Python :: 3.14",
+        "Programming Language :: Python :: 3.15",
         "Programming Language :: Python :: Implementation :: CPython",
     ],
 )

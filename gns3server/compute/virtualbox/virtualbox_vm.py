@@ -294,7 +294,10 @@ class VirtualBoxVM(BaseNode):
                 await self.manager.execute("guestproperty", ["delete", self._uuid, "SavedByGNS3"])
         elif vm_state == "poweroff":
             await self._set_network_options()
-            await self._set_serial_console()
+            if self.console and self.console_type == "telnet":
+                await self._set_serial_console()
+            else:
+                await self._modify_vm("--uart1 off")
         else:
             raise VirtualBoxError("VirtualBox VM '{}' is not powered off (current state is '{}')".format(self.name, vm_state))
 

@@ -1,5 +1,20 @@
 # Change Log
 
+## 2.2.63 06/12/2026
+
+* revert: allow support for Python 3.9 (#3263)
+* feat(appliance): ignore registry version > 8 (#3262)
+* fix(appliance): improve default symbol retrieval for appliance guest category (#3261)
+
+## 2.2.62 04/12/2026
+
+* fix: allow additional properties in QEMU node schema
+* fix: only allow additional properties for Qemu in template schemas
+* feat(appliance): sync appliances
+* fix(appliance): comment out removal of appliance_id from data (#3243)
+* fix(virtualbox): fix UART when console is disabled (#3129)
+* feat: add support basic support for OpenBSD.
+
 ## 2.2.61 30/07/2026
 
 * Sync appliances

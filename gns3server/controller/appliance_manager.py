@@ -37,6 +37,8 @@ from ..utils.asyncio import locking
 import logging
 log = logging.getLogger(__name__)
 
+MAX_REGISTRY_VERSION_SUPPORTED = 8
+
 
 class ApplianceManager:
     """
@@ -125,12 +127,15 @@ class ApplianceManager:
                             appliance = Appliance(appliance_id, json.load(f), builtin=builtin)
                             json_data = appliance.__json__()  # Check if loaded without error
                             if appliance.status != 'broken':
+                                if appliance.registry_version is not None and appliance.registry_version > MAX_REGISTRY_VERSION_SUPPORTED:
+                                    log.debug("Appliance '%s' has a registry version %s which is not supported, not loading it...", appliance.name, appliance.registry_version)
+                                    continue
                                 self._appliances[appliance.id] = appliance
-                            if not appliance.symbol or appliance.symbol.startswith(":/symbols/"):
-                                # apply a default symbol if the appliance has none or a default symbol
-                                default_symbol = self._get_default_symbol(json_data, symbol_theme)
-                                if default_symbol:
-                                    appliance.symbol = default_symbol
+                                if not appliance.symbol or appliance.symbol.startswith(":/symbols/"):
+                                    # apply a default symbol if the appliance has none or a default symbol
+                                    default_symbol = self._get_default_symbol(json_data, symbol_theme)
+                                    if default_symbol:
+                                        appliance.symbol = default_symbol
                     except (ValueError, OSError, KeyError) as e:
                         log.warning("Cannot load appliance file '%s': %s", path, str(e))
                         continue
@@ -148,7 +153,10 @@ class ApplianceManager:
                 return controller.symbols.get_default_symbol("docker_guest", symbol_theme)
             elif "qemu" in appliance:
                 return controller.symbols.get_default_symbol("qemu_guest", symbol_theme)
-        return controller.symbols.get_default_symbol(category, symbol_theme)
+            else:
+                return controller.symbols.get_default_symbol("computer", symbol_theme)
+        symbol = controller.symbols.get_default_symbol(category, symbol_theme)
+        return symbol
 
     async def download_custom_symbols(self):
         """
@@ -233,10 +241,18 @@ class ApplianceManager:
                                 continue
                             path = os.path.join(appliances_dir, appliance_name)
                             try:
+
+                                appliance_info = json.loads(appliance_data)
+                                registry_version = appliance_info.get("registry_version")
+                                if registry_version and registry_version > MAX_REGISTRY_VERSION_SUPPORTED:
+                                    log.warning(
+                                        "Appliance '{}' has a registry version {} which is not supported, not saving it...".format(
+                                            appliance_name, registry_version))
+                                    continue
                                 log.info("Saving {} file to {}".format(appliance_name, path))
                                 with open(path, 'wb') as f:
                                     f.write(appliance_data)
-                            except OSError as e:
+                            except (ValueError, OSError, TypeError) as e:
                                 raise aiohttp.web.HTTPConflict(text="Could not write appliance file '{}': {}".format(path, e))
                         downloaded_appliance_files.append(appliance_name)
 
