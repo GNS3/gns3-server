@@ -29,12 +29,14 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
 import aiohttp
 import psutil
 
 from gns3server.compute.compute_error import ComputeError
 from gns3server.compute.ubridge.ubridge_error import UbridgeNamespaceError
+from gns3server.config import Config
 from gns3server.services.configurations.shared.node_lease import lifecycle_action, node_lease
 from gns3server.services.configurations.shared.startup_journal import mark_started
 from gns3server.utils import int_to_macaddress, macaddress_to_int
@@ -53,6 +55,14 @@ from .docker_error import DockerError, DockerHttp404Error, DockerHttp409Error
 from .docker_kernel_datapath import DockerKernelDatapathMixin
 
 log = logging.getLogger(__name__)
+
+
+class _HostBind(NamedTuple):
+    """A host path bind parsed from an extra_volumes entry ("host:container[:ro]")."""
+
+    source: str
+    target: str
+    read_only: bool
 
 
 class DockerVM(DockerKernelDatapathMixin, BaseNode):
@@ -161,7 +171,7 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         self._console_http_port = console_http_port
         self._console_websocket = None
         self.extra_hosts = extra_hosts
-        self._extra_volumes = extra_volumes or []
+        self.extra_volumes = extra_volumes
         # Image ID captured at create time (see _mount_binds): unlike the
         # image tag it keeps resolving even if the tag is removed later.
         self._image_id = None
@@ -379,7 +389,106 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
 
     @extra_volumes.setter
     def extra_volumes(self, extra_volumes):
-        self._extra_volumes = extra_volumes
+        self._set_extra_volumes(extra_volumes)
+
+    @property
+    def host_bind_targets(self):
+        """Container paths mounted directly from a host path via extra_volumes host binds."""
+        return [bind.target for bind in self._host_binds]
+
+    @staticmethod
+    def _parse_host_bind(entry):
+        """
+        Parse an extra_volumes entry as a host path bind ("host:container[:ro]").
+
+        An entry is a host bind only if it has a colon-separated pair of
+        absolute paths (an optional trailing ":ro" mounts it read-only).
+        Anything else keeps the historical container-path semantics and is
+        returned as None. The raw entry is never modified: "/data:ro" stays
+        a (weird but legal) container path named "/data:ro".
+        """
+
+        if not isinstance(entry, str):
+            return None
+        rest = entry
+        read_only = False
+        if rest.endswith(":ro"):
+            rest = rest[: -len(":ro")]
+            read_only = True
+        host_path, sep, container_path = rest.rpartition(":")
+        if sep and host_path.startswith("/") and container_path.startswith("/"):
+            return _HostBind(source=host_path, target=container_path.rstrip("/") or "/", read_only=read_only)
+        return None
+
+    @staticmethod
+    def _targets_overlap(a, b):
+        """Whether container paths a and b are equal or one covers the other."""
+
+        def normalize(path):
+            path = path.rstrip("/") or "/"
+            return path if path.endswith("/") else path + "/"
+
+        na, nb = normalize(a), normalize(b)
+        return na == nb or na.startswith(nb) or nb.startswith(na)
+
+    def _validate_host_bind_target(self, target, entry):
+        if not target.startswith("/") or ".." in target.split("/"):
+            raise DockerError(
+                f"Host bind target '{target}' in extra volume '{entry}' must be an absolute container path and not contain '..'."
+            )
+        if target == "/gns3" or target.startswith("/gns3/"):
+            raise DockerError(
+                f"Host bind target '{target}' in extra volume '{entry}' conflicts with the GNS3 resources mounted at /gns3."
+            )
+        if target == "/gns3volumes" or target.startswith("/gns3volumes/"):
+            raise DockerError(
+                f"Host bind target '{target}' in extra volume '{entry}' conflicts with the persistent volume mount point /gns3volumes."
+            )
+
+    def _set_extra_volumes(self, extra_volumes):
+        """
+        Validate and store extra_volumes, splitting container paths (made
+        persistent on /gns3volumes) from host path binds ("/host:/container[:ro]").
+
+        Host binds are kept out of the persistence chain by construction: they
+        never enter _persistent_volume_list, GNS3_VOLUMES or the permission
+        fixes, and are mounted directly by _mount_binds.
+        """
+
+        entries = list(extra_volumes or [])
+        host_binds = []
+        host_bind_entries = set()
+        container_paths = []
+        for entry in entries:
+            bind = self._parse_host_bind(entry)
+            if bind is None:
+                container_paths.append(entry)
+                continue
+            host_bind_entries.add(entry)
+            if not Config.instance().settings.Docker.allow_host_binds:
+                raise DockerError(
+                    f"Host path bind '{entry}' is refused: host binds in extra_volumes are disabled "
+                    "on this server (allow_host_binds in the [Docker] section of the config)"
+                )
+            if not bind.source.startswith("/") or ".." in bind.source.split("/"):
+                raise DockerError(
+                    f"Host path '{bind.source}' in extra volume '{entry}' must be an absolute path and not contain '..'."
+                )
+            self._validate_host_bind_target(bind.target, entry)
+            for other in host_binds:
+                if self._targets_overlap(bind.target, other.target):
+                    raise DockerError(
+                        f"Host bind target '{bind.target}' in extra volume '{entry}' overlaps "
+                        f"host bind target '{other.target}'"
+                    )
+            host_binds.append(bind)
+        for container_path in container_paths:
+            for bind in host_binds:
+                if self._targets_overlap(container_path, bind.target):
+                    raise DockerError(f"Extra volume '{container_path}' overlaps host bind target '{bind.target}'")
+        self._extra_volumes = entries
+        self._host_binds = host_binds
+        self._host_bind_entries = host_bind_entries
 
     @property
     def extra_configs(self):
@@ -454,7 +563,9 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         if include_network_config:
             volumes.append("/etc/network")
         volumes.extend((image_info.get("Config", {}).get("Volumes") or {}).keys())
-        volumes.extend(self._extra_volumes)
+        # Host path binds never become persistent volumes: they are mounted
+        # directly by _mount_binds, outside the /gns3volumes chain.
+        volumes.extend(v for v in self._extra_volumes if v not in self._host_bind_entries)
 
         deduped = []
         # define lambdas for validation checks
@@ -504,6 +615,32 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             os.makedirs(source, exist_ok=True)
             binds.append({"Type": "bind", "Source": source, "Target": f"/gns3volumes{volume}"})
 
+        # Host path binds from extra_volumes ("host:container[:ro]"): mount a
+        # host path directly at its container path, outside the /gns3volumes
+        # chain (init.sh seeding, GNS3_VOLUMES, permission fixes never see it).
+        # Refuse a target that an image-declared volume would shadow, or that
+        # would shadow one: the winner depends on mount order and would be
+        # silently platform-dependent.
+        for bind in self._host_binds:
+            for volume in self._volumes:
+                if self._targets_overlap(bind.target, volume):
+                    raise DockerError(
+                        f"Host bind target '{bind.target}' conflicts with persisted volume '{volume}' "
+                        f"on container '{self._name}'"
+                    )
+            # Create missing host directories as the GNS3 user: a bind to a
+            # non-existent path would be created by Docker as root, causing
+            # root-owned files the GNS3 process cannot clean up.
+            os.makedirs(bind.source, exist_ok=True)
+            binds.append(
+                {
+                    "Type": "bind",
+                    "Source": bind.source,
+                    "Target": bind.target,
+                    "ReadOnly": bind.read_only,
+                }
+            )
+
         # Inject extra config files: write each to the node working directory and
         # bind-mount it read-only at its target path. Single-file binds are applied
         # at create time, so this works for the generic init.sh path AND for vendor
@@ -525,6 +662,16 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                         target,
                         self._name,
                         volume,
+                    )
+            for bind_target in self.host_bind_targets:
+                # Same story for a single-file bind hidden by a host path bind.
+                if target == bind_target or target.startswith(bind_target.rstrip("/") + "/"):
+                    log.warning(
+                        "Extra config target '%s' on container '%s' is shadowed by host bind '%s' "
+                        "and will not take effect; pick a target outside host binds.",
+                        target,
+                        self._name,
+                        bind_target,
                     )
             host_path = os.path.join(self.working_dir, "configs", target.lstrip("/"))
             os.makedirs(os.path.dirname(host_path), exist_ok=True)

@@ -56,7 +56,10 @@ class DockerTemplateBase(TemplateBase):
         "1024x768", pattern="^[0-9]+x[0-9]+$", description="Console resolution for VNC"
     )
     extra_hosts: Optional[str] = Field("", description="Docker extra hosts (added to /etc/hosts)")
-    extra_volumes: Optional[List] = Field([], description="Additional directories to make persistent")
+    extra_volumes: Optional[List] = Field(
+        [],
+        description="Additional directories to make persistent. An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
+    )
     extra_configs: Optional[List[ExtraConfig]] = Field(
         default_factory=list, description="Configuration files injected into the container (bind-mounted read-only)"
     )

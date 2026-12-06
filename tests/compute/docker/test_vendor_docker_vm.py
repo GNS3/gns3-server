@@ -284,6 +284,33 @@ async def test_create_drops_etc_network_for_skip_init(compute_project, manager):
 
 
 @pytest.mark.asyncio
+async def test_create_host_bind_passes_through_vendor_retarget(compute_project, manager):
+
+    from gns3server.config import Config
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = _create_response(None)
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "srlinux"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = VendorDockerVM(
+                "srlinux-1",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "srlinux:latest",
+                console_type="docker_exec",
+                extra_volumes=["/tmp/share:/data:ro"],
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            binds = {m["Target"]: m for m in sent["HostConfig"]["Mounts"]}
+            # the host bind is mounted directly at its real path, untouched
+            # by the /gns3volumes re-target, with its read-only flag intact
+            assert binds["/data"] == {"Type": "bind", "Source": "/tmp/share", "Target": "/data", "ReadOnly": True}
+            assert not any(t.startswith("/gns3volumes/data") for t in binds)
+
+
+@pytest.mark.asyncio
 async def test_create_keeps_etc_network_without_skip_init(compute_project, manager):
 
     response = _create_response(None)

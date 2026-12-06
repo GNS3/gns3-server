@@ -591,7 +591,11 @@ class ConfigurationService:
             return (ExportFile(filename="etc/network/interfaces", content=content),)
         if not 1 <= len(entries) <= 64:
             raise ConfigurationError("no_declared_files")
-        volumes = set(self.node.extra_volumes or ()) | set(self.node._volumes or ())
+        volumes = (
+            set(self.node.extra_volumes or ())
+            | set(self.node._volumes or ())
+            | set(getattr(self.node, "host_bind_targets", []))
+        )
         files = []
         for entry in entries:
             target = entry.get("target") if isinstance(entry, dict) else getattr(entry, "target", None)

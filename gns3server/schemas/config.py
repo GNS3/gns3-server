@@ -225,6 +225,14 @@ class BuiltinSymbolTheme(StrEnum):
     affinity_circle_gray = "Affinity-circle-gray"
 
 
+class DockerSettings(BaseModel):
+    allow_host_binds: bool = Field(
+        False,
+        description="Allow extra_volumes entries of the form host:container[:ro] to bind host paths into Docker containers",
+    )
+    model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
+
+
 class ServerSettings(BaseModel):
     local: bool = Field(
         False, description="Local server mode, set by the --local command line argument (not meant to be set by hand)"
@@ -439,6 +447,7 @@ class ServerConfig(BaseModel):
     Dynamips: DynamipsSettings = DynamipsSettings()
     IOU: IOUSettings = IOUSettings()
     Qemu: QemuSettings = QemuSettings()
+    Docker: DockerSettings = DockerSettings()
     VirtualBox: VirtualBoxSettings = VirtualBoxSettings()
     VMware: VMwareSettings = VMwareSettings()
     WebWireshark: WebWiresharkSettings = WebWiresharkSettings()

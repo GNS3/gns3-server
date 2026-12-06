@@ -31,6 +31,7 @@ from gns3server.compute.docker.docker_error import DockerError, DockerHttp404Err
 from gns3server.compute.docker.docker_vm import DockerVM
 from gns3server.compute.error import ImageMissingError
 from gns3server.compute.ubridge.ubridge_error import UbridgeNamespaceError
+from gns3server.config import Config
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
 
@@ -1058,6 +1059,163 @@ async def test_create_with_extra_volumes(compute_project, manager):
                 },
             )
         assert vm._cid == "e90e34656806"
+
+
+# --- host path binds in extra_volumes ("host:container[:ro]") ---
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_refused_when_disabled(compute_project, manager):
+
+    # Host binds are off by default: the refusal happens at node creation,
+    # before any container exists.
+    with pytest.raises(DockerError, match="allow_host_binds"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert {
+                "Type": "bind",
+                "Source": "/tmp/share",
+                "Target": "/data",
+                "ReadOnly": False,
+            } in sent["HostConfig"]["Mounts"]
+            # host binds stay out of the persistence chain: /data must not
+            # appear in GNS3_VOLUMES and no /gns3volumes alias is created
+            assert not any(e.startswith("GNS3_VOLUMES=") and "/data" in e for e in sent["Env"])
+            assert not any(m["Target"].startswith("/gns3volumes/data") for m in sent["HostConfig"]["Mounts"])
+            # raw entries round-trip unchanged
+            assert vm.asdict()["extra_volumes"] == ["/tmp/share:/data"]
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_read_only(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=["/tmp/share:/data:ro"],
+            )
+            await vm.create()
+            mounts = mock.call_args.kwargs["data"]["HostConfig"]["Mounts"]
+            assert {"Type": "bind", "Source": "/tmp/share", "Target": "/data", "ReadOnly": True} in mounts
+            assert vm.host_bind_targets == ["/data"]
+
+
+@pytest.mark.asyncio
+async def test_host_bind_container_path_semantics_preserved(compute_project, manager):
+
+    # "/data:ro" has only one absolute path: it keeps the historical
+    # container-path semantics and must NOT be treated as a host bind.
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data:ro"]
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert vm.host_bind_targets == []
+            assert {
+                "Type": "bind",
+                "Source": os.path.join(vm.working_dir, "data:ro"),
+                "Target": "/gns3volumes/data:ro",
+            } in sent["HostConfig"]["Mounts"]
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_target_reserved_paths(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    with pytest.raises(DockerError, match="/gns3"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/gns3"]
+        )
+    with pytest.raises(DockerError, match="gns3volumes"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=["/tmp/share:/gns3volumes/etc/network"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_conflicts(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    # a container path and a host bind cannot cover each other
+    with pytest.raises(DockerError, match="overlaps"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=["/data", "/tmp/share:/data"],
+        )
+    # two host binds cannot cover each other either
+    with pytest.raises(DockerError, match="overlaps"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=["/tmp/a:/data", "/tmp/b:/data/sub"],
+        )
+    # the host path must be absolute and cannot contain '..'
+    with pytest.raises(DockerError, match="must be an absolute path"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=["/tmp/../etc:/data"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_conflicts_with_image_volume(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {
+        "Id": "e90e34656806",
+        "Warnings": [],
+        "Config": {
+            "Volumes": {"/data": None},
+        },
+    }
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
+            )
+            with pytest.raises(DockerError, match="conflicts with persisted volume"):
+                await vm.create()
 
 
 @pytest.mark.asyncio

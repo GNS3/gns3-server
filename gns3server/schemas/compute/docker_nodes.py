@@ -61,7 +61,10 @@ class DockerBase(BaseModel):
     )
     environment: Optional[str] = Field(None, description="Docker environment variables")
     extra_hosts: Optional[str] = Field(None, description="Docker extra hosts (added to /etc/hosts)")
-    extra_volumes: Optional[List[str]] = Field(None, description="Additional directories to make persistent")
+    extra_volumes: Optional[List[str]] = Field(
+        None,
+        description="Additional directories to make persistent. An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
+    )
     extra_configs: Optional[List[ExtraConfig]] = Field(
         None, description="Configuration files injected into the container (bind-mounted read-only)"
     )

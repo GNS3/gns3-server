@@ -207,6 +207,16 @@ async def test_generic_docker_only_reads_declared_bind_files(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_generic_docker_refuses_declared_bind_file_shadowed_by_host_bind(tmp_path):
+    target = "/etc/frr/frr.conf"
+    node = export_node(tmp_path, status="started", extra_configs=[{"target": target, "content": "template default"}])
+    # a host bind covering the declared file shadows it just like a volume
+    node.host_bind_targets = ["/etc/frr"]
+    with pytest.raises(ConfigurationError, match="configuration_mount_shadowed"):
+        await ConfigurationService(node, Engine.docker).export(ExportOptions(source=Source.saved_files))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["started", "stopped"])
 async def test_generic_linux_docker_exports_existing_saved_network_configuration(tmp_path, status):
     node = export_node(tmp_path, status=status)
