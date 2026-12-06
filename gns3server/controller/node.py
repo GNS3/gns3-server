@@ -1312,9 +1312,12 @@ class Node:
         if image is None:
             return False
         self.project.emit_notification("log.info", {"message": f"Uploading missing image {img}"})
+        # keep the sub-directory of a relative reference: the compute looks the
+        # image up under it. A controller-local absolute path cannot be reused.
+        destination = os.path.basename(img) if os.path.isabs(img) else img
         try:
             with open(image, "rb") as f:
-                await self._compute.post(f"/{self._node_type}/images/{os.path.basename(img)}", data=f, timeout=None)
+                await self._compute.post(f"/{self._node_type}/images/{destination}", data=f, timeout=None)
         except OSError as e:
             raise ControllerError(f"Can't upload {image}: {e!s}")
         self.project.emit_notification("log.info", {"message": f"Upload finished for {img}"})
