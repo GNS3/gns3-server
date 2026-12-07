@@ -131,7 +131,7 @@ async def test_create(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -173,7 +173,7 @@ async def test_create_with_tag(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -220,7 +220,7 @@ async def test_create_vnc(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -466,7 +466,7 @@ async def test_create_start_cmd(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -639,7 +639,7 @@ async def test_create_with_user(compute_project, manager):
                     "StdinOnce": False,
                     "User": "root",
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -730,7 +730,7 @@ async def test_create_with_extra_volumes_duplicate_1_image(compute_project, mana
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -782,7 +782,7 @@ async def test_create_with_extra_volumes_duplicate_2_user(compute_project, manag
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -834,7 +834,7 @@ async def test_create_with_extra_volumes_duplicate_3_subdir(compute_project, man
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -886,7 +886,7 @@ async def test_create_with_extra_volumes_duplicate_4_backslash(compute_project, 
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -936,7 +936,7 @@ async def test_create_with_extra_volumes_duplicate_5_subdir_issue_1595(compute_p
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -988,7 +988,7 @@ async def test_create_with_extra_volumes_duplicate_6_subdir_issue_1595(compute_p
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -1039,7 +1039,7 @@ async def test_create_with_extra_volumes(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -1304,7 +1304,7 @@ async def test_create_without_privilege(compute_project, manager):
             vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=False)
             await vm.create()
             sent = mock.call_args.kwargs["data"]
-            assert sent["HostConfig"]["CapAdd"] == ["NET_ADMIN"]
+            assert sent["HostConfig"]["CapAdd"] == ["NET_ADMIN", "SYS_ADMIN"]
             assert sent["HostConfig"]["Privileged"] is False
 
 
@@ -1837,7 +1837,7 @@ async def test_update(vm):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                "CapAdd": ["NET_ADMIN"],
+                "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                 "Mounts": [
                     {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                     {
@@ -1909,7 +1909,7 @@ async def test_update_running(vm):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                "CapAdd": ["NET_ADMIN"],
+                "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                 "Mounts": [
                     {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                     {
@@ -2646,7 +2646,7 @@ async def test_cpus(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
@@ -2688,7 +2688,7 @@ async def test_memory(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["NET_ADMIN"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {

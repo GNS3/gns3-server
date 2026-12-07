@@ -938,7 +938,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                "CapAdd": ["ALL"] if self.effective_privileged else ["NET_ADMIN"],
+                # auto tier: SYS_ADMIN is kept for images whose daemons raise
+                # it at startup (FRR zebra's privs_init); mount(2) stays
+                # blocked by the default seccomp profile, so the
+                # container-to-host filesystem access of #1944 stays closed.
+                "CapAdd": ["ALL"] if self.effective_privileged else ["NET_ADMIN", "SYS_ADMIN"],
                 "Privileged": self.effective_privileged,
                 "Mounts": self._mount_binds(image_infos),
                 "Memory": self._memory * (1024 * 1024),  # convert memory to bytes

@@ -88,6 +88,7 @@ async def create_docker_node(project_id: UUID, node_create: schemas.DockerCreate
         extra_configs=node_data.get("extra_configs"),
         memory=node_data.get("memory", 0),
         cpus=node_data.get("cpus", 0),
+        privileged=node_data.get("privileged"),
         image_digest=node_data.get("image_digest"),
     )
     # Pop keys already consumed by create_node above so the setattr
@@ -110,6 +111,7 @@ async def create_docker_node(project_id: UUID, node_create: schemas.DockerCreate
         "extra_configs",
         "memory",
         "cpus",
+        "privileged",
         "image_digest",
     ):
         node_data.pop(key, None)
