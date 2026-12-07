@@ -164,6 +164,7 @@ async def _update_docker_node(node_update, node):
         "startup_config_content",
         "memory",
         "cpus",
+        "privileged",
     ]
 
     node_data = jsonable_encoder(node_update, exclude_unset=True)

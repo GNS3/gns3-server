@@ -346,6 +346,7 @@ class Docker(BaseModel):
         None,
         description="Additional directories to make persistent that are not included in the images VOLUME directive. An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
     )
+    privileged: Optional[bool] = Field(None, title="Run the container in privileged mode")
     extra_configs: Optional[List[ExtraConfig]] = Field(
         None, description="Configuration files injected into the container (bind-mounted read-only)"
     )
@@ -510,6 +511,7 @@ class DockerPropertiesV8(BaseModel):
         title="Additional directories to make persistent",
         description="An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
     )
+    privileged: Optional[bool] = Field(None, title="Run the container in privileged mode")
     custom_adapters: Optional[List[CustomAdapterItem]] = Field(None, title="Custom adapters")
     extra_configs: Optional[List[ExtraConfig]] = Field(
         None, title="Configuration files injected into the container (bind-mounted read-only)"

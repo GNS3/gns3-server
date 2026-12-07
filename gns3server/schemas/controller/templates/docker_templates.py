@@ -65,6 +65,9 @@ class DockerTemplateBase(TemplateBase):
     )
     memory: Optional[int] = Field(0, ge=0, description="Maximum amount of memory the container can use in MB")
     cpus: Optional[float] = Field(0, ge=0, description="Maximum amount of CPU resources the container can use")
+    privileged: bool = Field(
+        True, description="Run the container in privileged mode. De-privileging requires a recent GNS3 version"
+    )
     custom_adapters: Optional[List[CustomAdapter]] = Field(default_factory=list, description="Custom adapters")
 
 

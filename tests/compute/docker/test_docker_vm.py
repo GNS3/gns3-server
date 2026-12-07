@@ -80,6 +80,7 @@ def test_json(vm, compute_project):
         "extra_configs": [],
         "memory": 0,
         "cpus": 0,
+        "privileged": True,
         "aux": vm.aux,
         "start_command": vm.start_command,
         "environment": vm.environment,
@@ -1216,6 +1217,31 @@ async def test_create_with_host_bind_conflicts_with_image_volume(compute_project
             )
             with pytest.raises(DockerError, match="conflicts with persisted volume"):
                 await vm.create()
+
+
+# --- privileged flag ---
+
+
+@pytest.mark.asyncio
+async def test_privileged_none_keeps_privileged_default(compute_project, manager):
+
+    # legacy templates never stored the setting: absence keeps the
+    # historical all-privileged behavior
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=None)
+    assert vm.privileged is True
+
+
+@pytest.mark.asyncio
+async def test_create_without_privilege(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=False)
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert sent["HostConfig"]["CapAdd"] == ["NET_ADMIN"]
+            assert sent["HostConfig"]["Privileged"] is False
 
 
 @pytest.mark.asyncio

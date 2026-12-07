@@ -138,6 +138,7 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         extra_configs=None,
         memory=0,
         cpus=0,
+        privileged=True,
         image_digest=None,
     ):
 
@@ -178,6 +179,7 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         self._extra_configs = extra_configs or []
         self._memory = memory
         self._cpus = cpus
+        self.privileged = privileged
         self._permissions_fixed = True
         self._display = None
         self._closing = False
@@ -241,6 +243,7 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             "extra_configs": self.extra_configs,
             "memory": self.memory,
             "cpus": self.cpus,
+            "privileged": self.privileged,
         }
 
     @staticmethod
@@ -395,6 +398,16 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
     def host_bind_targets(self):
         """Container paths mounted directly from a host path via extra_volumes host binds."""
         return [bind.target for bind in self._host_binds]
+
+    @property
+    def privileged(self):
+        return self._privileged
+
+    @privileged.setter
+    def privileged(self, privileged):
+        # None (legacy templates that never stored the setting) keeps the
+        # historical all-privileged behavior until de-privileging is explicit.
+        self._privileged = True if privileged is None else bool(privileged)
 
     @staticmethod
     def _parse_host_bind(entry):
@@ -801,8 +814,8 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                "CapAdd": ["ALL"],
-                "Privileged": True,
+                "CapAdd": ["ALL"] if self.privileged else ["NET_ADMIN"],
+                "Privileged": self.privileged,
                 "Mounts": self._mount_binds(image_infos),
                 "Memory": self._memory * (1024 * 1024),  # convert memory to bytes
                 "NanoCpus": int(self._cpus * 1e9),  # convert cpus to nano cpus

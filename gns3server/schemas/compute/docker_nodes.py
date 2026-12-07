@@ -73,6 +73,9 @@ class DockerBase(BaseModel):
     )
     memory: Optional[int] = Field(None, ge=0, description="Maximum amount of memory the container can use in MB")
     cpus: Optional[float] = Field(None, ge=0, description="Maximum amount of CPU resources the container can use")
+    privileged: bool = Field(
+        True, description="Run the container in privileged mode. De-privileging requires a recent GNS3 version"
+    )
     custom_adapters: Optional[List[CustomAdapter]] = Field(None, description="Custom adapters")
 
 
