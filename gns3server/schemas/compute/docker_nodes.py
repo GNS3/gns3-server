@@ -75,7 +75,7 @@ class DockerBase(BaseModel):
     cpus: Optional[float] = Field(None, ge=0, description="Maximum amount of CPU resources the container can use")
     privileged: Optional[bool] = Field(
         None,
-        description="Run the container in privileged mode. Unset runs privileged only for containers that skip GNS3 init.sh (systemd-based NOS images)",
+        description="Run the container in privileged mode. Unset runs privileged only for containers that skip GNS3 init.sh (systemd-based NOS images), and otherwise adds NET_ADMIN and SYS_ADMIN; false is the strict NET_ADMIN-only tier (no SYS_ADMIN, so images that need it to boot cannot run)",
     )
     custom_adapters: Optional[List[CustomAdapter]] = Field(None, description="Custom adapters")
 

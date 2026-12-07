@@ -382,12 +382,23 @@ the base class just created. Without `GNS3_SKIP_INIT` the mount is kept
 
 Containers run privileged only when it is still needed. The `privileged`
 template setting is a tri-state: `true` forces privileged mode, `false`
-forces NET_ADMIN-only with the default seccomp/AppArmor profiles, and unset
-(the default) resolves automatically — privileged only for containers that
-skip init.sh (systemd-based NOS images), unprivileged for everything else.
-init.sh no longer mounts anything in-container, so ordinary images no longer
-need privileged mode, which closes the container→host filesystem access of
-GNS3 issue #1944 for the default case.
+forces a strict NET_ADMIN-only container with the default seccomp/AppArmor
+profiles, and unset (the default) resolves automatically — privileged only
+for containers that skip init.sh (systemd-based NOS images), otherwise
+NET_ADMIN + SYS_ADMIN. init.sh no longer mounts anything in-container, so
+ordinary images no longer need privileged mode, which closes the
+container→host filesystem access of GNS3 issue #1944 for the default case.
+
+The auto tier keeps SYS_ADMIN because some daemons raise it at startup (FRR
+zebra's `privs_init`). With SYS_ADMIN present, the default seccomp profile
+still refuses `mount(2)` — the #1944 host-filesystem vector — but allows
+`umount(2)` of the container's own mounts: a container user could unmount
+its persistent volumes and keep working against the overlay layer, silently
+losing configuration on restart (host files are untouched, and nothing can
+be mounted back). This is accepted for the auto tier; set
+`privileged=false` for the strict tier, where SYS_ADMIN is absent and
+`umount(2)` is refused too — at the cost that SYS_ADMIN-hungry images (FRR)
+cannot boot on it.
 
 Host path binds — `extra_volumes` entries of the form `host:container[:ro]` —
 are gated behind the `[Docker] allow_host_binds` server setting (default

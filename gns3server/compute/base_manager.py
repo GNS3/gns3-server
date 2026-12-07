@@ -198,10 +198,21 @@ class BaseManager:
             node_id = str(uuid4())
 
         node = self._NODE_CLASS(name, node_id, project, self, *args, **kwargs)
-        if inspect.iscoroutinefunction(node.create):
-            await node.create()
-        else:
-            node.create()
+        try:
+            if inspect.iscoroutinefunction(node.create):
+                await node.create()
+            else:
+                node.create()
+        except Exception:
+            # A failed creation must not litter the project with an orphan
+            # node directory (seeded volumes etc. create it eagerly, before
+            # the failure can happen). Only an empty directory is removed:
+            # whatever the failed attempt wrote is left for inspection.
+            try:
+                os.rmdir(os.path.join(project.path, "project-files", self.module_name.lower(), node_id))
+            except OSError:
+                pass
+            raise
         self._nodes[node.id] = node
         project.add_node(node)
         return node

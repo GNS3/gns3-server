@@ -657,6 +657,12 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 "docker",
                 "create",
                 getattr(self, "_startup_restore_image", None) or self._image,
+                # The daemon refuses "docker create" with neither image
+                # ENTRYPOINT nor CMD (e.g. ceos). The seed container never
+                # starts, so any command satisfies it -- /bin/true is fine
+                # even when the image does not contain it (the path is only
+                # resolved at start time).
+                "/bin/true",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -938,11 +944,21 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                # auto tier: SYS_ADMIN is kept for images whose daemons raise
-                # it at startup (FRR zebra's privs_init); mount(2) stays
-                # blocked by the default seccomp profile, so the
-                # container-to-host filesystem access of #1944 stays closed.
-                "CapAdd": ["ALL"] if self.effective_privileged else ["NET_ADMIN", "SYS_ADMIN"],
+                # Three capability tiers (see effective_privileged):
+                # - privileged=true: all capabilities;
+                # - unset (auto): NET_ADMIN + SYS_ADMIN. SYS_ADMIN is kept for
+                #   images whose daemons raise it at startup (FRR zebra's
+                #   privs_init). The default seccomp profile keeps mount(2)
+                #   blocked, so the container-to-host filesystem access of
+                #   #1944 stays closed; umount(2) of the container's own
+                #   mounts stays possible (self-inflicted config loss only,
+                #   the host is untouched);
+                # - privileged=false: strict NET_ADMIN -- no SYS_ADMIN, so
+                #   umount(2) is refused too (images needing SYS_ADMIN to
+                #   boot, like FRR, cannot run on this tier).
+                "CapAdd": ["ALL"]
+                if self.effective_privileged
+                else (["NET_ADMIN"] if self.privileged is False else ["NET_ADMIN", "SYS_ADMIN"]),
                 "Privileged": self.effective_privileged,
                 "Mounts": self._mount_binds(image_infos),
                 "Memory": self._memory * (1024 * 1024),  # convert memory to bytes

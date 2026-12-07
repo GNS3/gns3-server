@@ -76,6 +76,11 @@ async def mock_volume_seeding():
         yield seed_mock
 
 
+# The autouse fixture above replaces the seeding helpers; tests that exercise
+# the real seeding code re-bind this capture over the mock.
+_real_create_seed_container = DockerVM._create_seed_container
+
+
 def test_json(vm, compute_project):
 
     assert vm.asdict() == {
@@ -1304,8 +1309,60 @@ async def test_create_without_privilege(compute_project, manager):
             vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=False)
             await vm.create()
             sent = mock.call_args.kwargs["data"]
+            # explicit false is the strict tier: NET_ADMIN only, no SYS_ADMIN
+            assert sent["HostConfig"]["CapAdd"] == ["NET_ADMIN"]
+            assert sent["HostConfig"]["Privileged"] is False
+
+
+@pytest.mark.asyncio
+async def test_create_auto_tier_adds_sys_admin(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            # auto tier for an init.sh image: NET_ADMIN + SYS_ADMIN (some
+            # daemons raise it at startup, e.g. FRR zebra); mount(2) stays
+            # blocked by the default seccomp profile
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=None)
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
             assert sent["HostConfig"]["CapAdd"] == ["NET_ADMIN", "SYS_ADMIN"]
             assert sent["HostConfig"]["Privileged"] is False
+
+
+@pytest.mark.asyncio
+async def test_seed_container_is_created_with_a_command(compute_project, manager, mock_volume_seeding):
+
+    # Images with neither ENTRYPOINT nor CMD (e.g. ceos) are refused by
+    # "docker create" without a command. The seed container never starts,
+    # so any command satisfies the daemon.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    process = MagicMock(returncode=0)
+    process.communicate = AsyncMock(return_value=(b"seedcid\n", b""))
+    with patch.object(DockerVM, "_create_seed_container", _real_create_seed_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(return_value=process)) as mock_exec:
+            assert await vm._create_seed_container() == "seedcid"
+    assert mock_exec.await_args.args == ("docker", "create", "ubuntu:latest", "/bin/true")
+
+
+@pytest.mark.asyncio
+async def test_failed_node_creation_removes_empty_working_dir(compute_project, manager):
+
+    async def fail_create(self):
+        _ = self.working_dir  # the eager mkdir any staging step performs
+        raise DockerError("boom")
+
+    # compare against what older tests may already have left under the
+    # shared project-files directory: only new leftovers are ours
+    docker_files_dir = os.path.join(compute_project.path, "project-files", "docker")
+    before = set(os.listdir(docker_files_dir)) if os.path.isdir(docker_files_dir) else set()
+
+    with patch.object(DockerVM, "create", fail_create):
+        with pytest.raises(DockerError):
+            await manager.create_node("test", str(compute_project.id), None, image="ubuntu")
+
+    after = set(os.listdir(docker_files_dir)) if os.path.isdir(docker_files_dir) else set()
+    assert after == before
 
 
 @pytest.mark.asyncio
