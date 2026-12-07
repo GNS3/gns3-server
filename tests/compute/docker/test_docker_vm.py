@@ -79,6 +79,7 @@ async def mock_volume_seeding():
 # The autouse fixture above replaces the seeding helpers; tests that exercise
 # the real seeding code re-bind this capture over the mock.
 _real_create_seed_container = DockerVM._create_seed_container
+_real_seed_volume_from_container = DockerVM._seed_volume_from_container
 
 
 def test_json(vm, compute_project):
@@ -154,7 +155,7 @@ async def test_create(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -196,7 +197,7 @@ async def test_create_with_tag(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:16.04",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -251,6 +252,7 @@ async def test_create_vnc(compute_project, manager):
                     "Image": "ubuntu:latest",
                     "Env": [
                         "container=docker",
+                        "GNS3_VOLUMES=/etc/network",
                         "GNS3_MAX_ETHERNET=eth0",
                         "QT_GRAPHICSSYSTEM=native",
                         "DISPLAY=:42",
@@ -491,7 +493,7 @@ async def test_create_start_cmd(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                 },
             )
         assert vm._cid == "e90e34656806"
@@ -512,6 +514,7 @@ async def test_create_environment(compute_project, manager):
             await vm.create()
             assert mock.call_args[1]["data"]["Env"] == [
                 "container=docker",
+                "GNS3_VOLUMES=/etc/network",
                 "GNS3_MAX_ETHERNET=eth0",
                 "YES=1",
                 "NO=0",
@@ -533,6 +536,7 @@ async def test_create_environment_with_last_new_line_character(compute_project, 
             await vm.create()
             assert mock.call_args[1]["data"]["Env"] == [
                 "container=docker",
+                "GNS3_VOLUMES=/etc/network",
                 "GNS3_MAX_ETHERNET=eth0",
                 "YES=1",
                 "NO=0",
@@ -664,6 +668,7 @@ async def test_create_with_user(compute_project, manager):
                     "Image": "ubuntu:latest",
                     "Env": [
                         "container=docker",
+                        "GNS3_VOLUMES=/etc/network",
                         "GNS3_MAX_ETHERNET=eth0",
                         "GNS3_USER=test",
                     ],
@@ -758,7 +763,7 @@ async def test_create_with_extra_volumes_duplicate_1_image(compute_project, mana
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol/1", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -810,7 +815,7 @@ async def test_create_with_extra_volumes_duplicate_2_user(compute_project, manag
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol/1", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -862,7 +867,7 @@ async def test_create_with_extra_volumes_duplicate_3_subdir(compute_project, man
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -914,7 +919,7 @@ async def test_create_with_extra_volumes_duplicate_4_backslash(compute_project, 
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -959,7 +964,7 @@ async def test_create_with_extra_volumes_duplicate_5_subdir_issue_1595(compute_p
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -1011,7 +1016,7 @@ async def test_create_with_extra_volumes_duplicate_6_subdir_issue_1595(compute_p
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -1072,7 +1077,7 @@ async def test_create_with_extra_volumes(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol/1:/vol/2", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -1343,6 +1348,154 @@ async def test_seed_container_is_created_with_a_command(compute_project, manager
         with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(return_value=process)) as mock_exec:
             assert await vm._create_seed_container() == "seedcid"
     assert mock_exec.await_args.args == ("docker", "create", "ubuntu:latest", "/bin/true")
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_copies_directory_when_host_dir_absent(compute_project, manager, mock_volume_seeding):
+
+    # First seed: copy the volume DIRECTORY itself so the image-native
+    # ownership/modes of its root land on the host tree (images running as a
+    # non-root USER could not read a server-owned volume root).
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "data")
+    process = MagicMock(returncode=0)
+    process.communicate = AsyncMock(return_value=(b"", b""))
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(return_value=process)) as mock_exec:
+            await vm._seed_volume_from_container("seedcid", "/data", host_dir)
+    assert mock_exec.await_args.args[1:4] == ("cp", "-a", "seedcid:/data")
+    assert mock_exec.await_args.args[4] == vm.working_dir + "/"
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_merges_content_into_existing_directory(compute_project, manager, mock_volume_seeding):
+
+    # A directory left behind by an interrupted earlier seed is merged into,
+    # never replaced.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    process = MagicMock(returncode=0)
+    process.communicate = AsyncMock(return_value=(b"", b""))
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(return_value=process)) as mock_exec:
+            await vm._seed_volume_from_container("seedcid", "/data", host_dir)
+    assert mock_exec.await_args.args[1:5] == ("cp", "-a", "seedcid:/data/.", host_dir + "/")
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_writes_native_perms_record(compute_project, manager, mock_volume_seeding):
+
+    # The record (.gns3_perms) must describe the seeded tree in the
+    # mode:uid:gid:path format the start-time ownership restore applies.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/vol/1"])
+    host_dir = os.path.join(vm.working_dir, "vol", "1")
+    os.makedirs(host_dir)
+    with open(os.path.join(host_dir, "conf"), "w") as f:
+        f.write("x")
+
+    async def fake_seed(self, seed_cid, volume, host_dir):
+        return True
+
+    with patch.object(DockerVM, "_seed_volume_from_container", fake_seed):
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    record_path = os.path.join(host_dir, ".gns3_perms")
+    with open(record_path) as f:
+        record = f.read()
+    uid, gid = os.getuid(), os.getgid()
+    assert f"644:{uid}:{gid}:/vol/1/conf" in record.split()
+    assert f"755:{uid}:{gid}:/vol/1" in record.split()
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_marks_volumes_missing_from_image(compute_project, manager, mock_volume_seeding):
+
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+
+    async def failed_seed(self, seed_cid, volume, host_dir):
+        return False  # the image does not provide the volume
+
+    with patch.object(DockerVM, "_seed_volume_from_container", failed_seed):
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    with open(os.path.join(host_dir, ".gns3_perms")) as f:
+        assert "not provided by the image" in f.read()
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_repairs_poisoned_record(compute_project, manager, mock_volume_seeding):
+
+    # A fix-permissions pass that ran on an already server-owned tree poisons
+    # the record (all entries server-uid): the repair re-owns the tree from
+    # the image's own directory owner and rewrites the record.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/etc/network", "/data"]
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    uid, gid = os.getuid(), os.getgid()
+    with open(os.path.join(host_dir, "file"), "w") as f:
+        f.write("x")
+    with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
+        f.write(f"644:{uid}:{gid}:/data/file\n755:{uid}:{gid}:/data\n")
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._ensure_native_volume_ownership()
+    assert helper.await_count == 1
+    assert 'stat -c "%u:%g" "/data"' in helper.await_args.args[0]
+    assert helper.await_args.args[1] == [(host_dir, "/hostvol")]
+    # the record has been rewritten from the (unchanged, mocked) tree
+    with open(os.path.join(host_dir, ".gns3_perms")) as f:
+        assert "/data/file" in f.read()
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_applies_record_for_skip_init(compute_project, manager, mock_volume_seeding):
+
+    # Images that skip init.sh never restore ownership in-container: the
+    # host-side helper applies the record (mounted at the real volume path
+    # so the recorded paths resolve).
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/data"]
+    vm._gns3_init = False
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
+        f.write("700:911:911:/data\n644:911:911:/data/file\n")
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._ensure_native_volume_ownership()
+    assert helper.await_count == 1
+    assert 'done < "/data/.gns3_perms"' in helper.await_args.args[0]
+    assert helper.await_args.args[1] == [(host_dir, "/data")]
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_skips_standard_images(compute_project, manager, mock_volume_seeding):
+
+    # Standard images restore ownership in init.sh, before the entrypoint:
+    # no helper container on the start path.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/data"]
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
+        f.write("700:911:911:/data\n")
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._ensure_native_volume_ownership()
+    helper.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_respects_opt_out(compute_project, manager, mock_volume_seeding):
+
+    # Subclasses that manage ownership themselves (IOL's runner maps the
+    # server uid; the image has no shell) stay out of the machinery.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/data"]
+    vm._MANAGES_VOLUME_OWNERSHIP = False
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._ensure_native_volume_ownership()
+    helper.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1912,7 +2065,7 @@ async def test_update(vm):
             "NetworkDisabled": True,
             "Hostname": "test",
             "Image": "ubuntu:latest",
-            "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+            "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
             "Entrypoint": ["/gns3/init.sh"],
             "Cmd": ["/bin/sh"],
         },
@@ -1984,7 +2137,7 @@ async def test_update_running(vm):
             "NetworkDisabled": True,
             "Hostname": "test",
             "Image": "ubuntu:latest",
-            "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+            "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
             "Entrypoint": ["/gns3/init.sh"],
             "Cmd": ["/bin/sh"],
         },
@@ -2721,7 +2874,7 @@ async def test_cpus(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -2763,7 +2916,7 @@ async def test_memory(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },

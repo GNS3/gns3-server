@@ -276,8 +276,10 @@ async def test_create_drops_etc_network_for_skip_init(compute_project, manager):
                 assert "/opt/srlinux/appmgr" in targets
                 assert "/etc/opt/srlinux" in targets
                 assert not any(t.startswith("/gns3volumes/") for t in targets)
-                # direct binds need no GNS3_VOLUMES env hand-off
-                assert not any(v.startswith("GNS3_VOLUMES=") for v in sent["Env"])
+                # GNS3_VOLUMES feeds the init.sh ownership-restore loop;
+                # skip-init images never run init.sh and get the host-side
+                # restore instead (see _ensure_native_volume_ownership)
+                assert "GNS3_VOLUMES=/opt/srlinux/appmgr:/etc/opt/srlinux" in sent["Env"]
                 # host skeleton dir removed
                 assert not os.path.exists(os.path.join(vm.working_dir, "etc", "network"))
 
@@ -485,7 +487,10 @@ async def test_prepare_volumes_seeds_unmarked_volume(compute_project, manager):
         assert mock_exec.call_count == 3
         argvs = [c.args for c in mock_exec.call_args_list]
         assert argvs[0][1:3] == ("create", "srlinux:latest")
-        assert argvs[1][1:4] == ("cp", "-a", "seedcid:/etc/opt/srlinux/.")
+        # first seed copies the volume DIRECTORY itself, so the image-native
+        # ownership/modes of its root land on the host tree
+        assert argvs[1][1:4] == ("cp", "-a", "seedcid:/etc/opt/srlinux")
+        assert argvs[1][4] == os.path.join(vm.working_dir, "etc", "opt") + "/"
         assert argvs[2][1:3] == ("rm", "-f")
         host_dir = os.path.join(vm.working_dir, "etc", "opt", "srlinux")
         assert os.path.exists(os.path.join(host_dir, ".gns3_perms"))

@@ -332,13 +332,38 @@ create() 时:    host ──Docker bind mount──▶ /etc/opt/srlinux   (direc
 1. **`_prepare_volumes()`** — host-side, at `create()` time (after the image
    is present, before the container is created), in the base class. For each
    persistent volume except `/etc/network` (GNS3 generates its skeleton
-   server-side) whose host directory lacks the `.gns3_perms` marker, a
+   server-side) whose host directory lacks the `.gns3_perms` record, a
    throwaway `docker create` container (nothing executes) is used as a
-   `docker cp -a` source to seed the host directory with the image's original
-   content. The marker is written after the copy attempt — a volume that has
-   it (every node that ever started, on any GNS3 version) is **never
-   re-seeded**, so saved configuration is never overwritten with factory
-   content.
+   `docker cp -a` source to seed the host tree with the image's original
+   content — on the first seed the volume **directory itself** is copied, so
+   the image-native ownership and modes of its root (e.g. `700 ldap:ldap` on
+   osixia/openldap) land on the host tree. The record is written after the
+   copy attempt — a volume that has it (every node that ever started, on any
+   GNS3 version) is **never re-seeded**, so saved configuration is never
+   overwritten with factory content.
+
+### The ownership contract
+
+The image's own startup logic must meet its volumes in the ownership the
+image expects, while the server-uid runtime pass (for the web file browser)
+leaves them owned by the server user. The bridge is the `.gns3_perms` record
+(`mode:uid:gid:path` lines, paths at their real in-container locations):
+
+- written at seed time from the image's original content;
+- re-applied at every start **before the image entrypoint runs** — by
+  `init.sh` (which receives the volume list via `GNS3_VOLUMES`) for standard
+  images, and by a one-shot `docker run --user 0:0` helper container for
+  images that skip init.sh;
+- the runtime server-uid pass deliberately does **not** run at start.
+
+Without this contract, images running their services as a non-root `USER`
+cannot use their own volumes: osixia/openldap's first-start bootstrap runs
+`slapadd` as `ldap` (uid 911), which can neither read nor write a volume
+owned by the server user in mode 700 — the node dies at "Load LDIFs" within
+seconds. A record poisoned by a fix-permissions pass that ran over an
+already server-owned tree (a failed-startup loop) is detected (all entries
+server-uid) and repaired from the image's own directory owner; volumes the
+image does not provide carry a marker line and are left alone.
 
 2. **`_mount_binds()`** — the volume binds target the **real in-container
    paths** (`/etc/opt/srlinux`); there is no `/gns3volumes<volume>` aliasing
@@ -580,7 +605,7 @@ ordering requirement left to verify when adopting a new NOS image.
 
 | Version | Date | Changes |
 |---------|------|---------|
-| 1.8 | 2026-12-07 | De-privileging: persistent volumes are bound directly at their real in-container paths and seeded host-side at create time for every Docker node (the `_prepare_volumes` hook moved from the vendor subclass into the base class; `/etc/network` is generated server-side and never seeded). init.sh lost its volume loop, so nothing in the container calls `mount(2)` and the `GNS3_VOLUMES` env is gone. The `privileged` template setting is a tri-state (true / false / unset = auto): unset runs privileged only for containers that skip init.sh (systemd NOS); plain images run with NET_ADMIN + SYS_ADMIN and the default seccomp/AppArmor profiles (SYS_ADMIN kept for images whose daemons raise it at startup, e.g. FRR zebra; mount(2) stays seccomp-blocked) — closing the container-to-host filesystem access of issue #1944 for the default case. Host path binds (`extra_volumes` entries `host:container[:ro]`) added behind the `[Docker] allow_host_binds` server setting (default off). |
+| 1.8 | 2026-12-07 | De-privileging: persistent volumes are bound directly at their real in-container paths and seeded host-side at create time for every Docker node (the `_prepare_volumes` hook moved from the vendor subclass into the base class; `/etc/network` is generated server-side and never seeded). init.sh lost its volume mount loop — nothing in the container calls `mount(2)` anymore — and now only applies each volume's recorded native ownership (`.gns3_perms`, fed via `GNS3_VOLUMES`) before the image entrypoint; images that skip init.sh get the same restore from a one-shot helper container. The `privileged` template setting is a tri-state (true / false / unset = auto): unset runs privileged only for containers that skip init.sh (systemd NOS); plain images run with NET_ADMIN + SYS_ADMIN and the default seccomp/AppArmor profiles (SYS_ADMIN kept for images whose daemons raise it at startup, e.g. FRR zebra; mount(2) stays seccomp-blocked; umount(2) of the container's own mounts stays possible and is accepted — set `privileged=false` for the strict NET_ADMIN-only tier) — closing the container-to-host filesystem access of issue #1944 for the default case. Host path binds (`extra_volumes` entries `host:container[:ro]`) added behind the `[Docker] allow_host_binds` server setting (default off). |
 | 1.7 | 2026-08-22 | SKIP_INIT volume persistence rebuilt: host-side seeding at create time (`docker create` + `docker cp -a`, marker-gated so saved config is never overwritten) and direct bind mounts at the real in-container paths replace the post-start `docker exec` bridge. Root cause: the exec bridge raced the NOS reading its startup config — SR Linux read `config.json` at ~2–4 s and booted factory whenever concurrent node starts (server restart + project reload) delayed the exec past that point, while single-node stop/start and XRd (systemd touches `/xr-storage` tens of seconds in) never lost the race. New `_prepare_volumes` hook on `DockerVM`; `_fix_permissions` now targets the volume paths directly. |
 | 1.6 | 2026-08-20 | Terminal geometry and size forwarding: WS binary control frames `{"cols","rows"}` → NAWS / asyncssh resize (controller now forwards binary frames; compute intercepts them); tall 511×10000 default kept for non-NAWS clients, applied post-creation and restored on last disconnect (client size racing exec creation wins over the default); new `GNS3_CONSOLE_RESIZE=0` knob for paging CLIs (XRd) where a browser resize would break concurrent netmiko sessions on the shared exec; documented the SR Linux flicker root cause (tall rows × CPR-answering client → ~2.4× re-emitted output; rows-driven, width-independent). |
 | 1.5 | 2026-08-13 | Add appliance (`gns3a`) packaging section: 35-adapter full-chassis design, the three server-side schema fixes (DockerConsoleType, ApplianceV1_6.custom_adapters, extra_volumes passthrough), and the symbol-theme caveat (any `:/symbols/` symbol is rewritten to the category default at load). |

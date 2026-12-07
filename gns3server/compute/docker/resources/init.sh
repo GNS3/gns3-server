@@ -33,7 +33,21 @@ fi
 
 # Persistent volumes are bound directly at their real in-container paths by
 # the server (seeded host-side before the container is created), so there is
-# no volume mount pass here anymore.
+# no volume mount pass here anymore. What remains is ownership: the server's
+# runtime pass leaves the volumes owned by the server user (for the file
+# browser), and images that run their services as a non-root USER (e.g.
+# osixia/openldap's slapadd) must not meet that state. Apply each volume's
+# recorded native ownership (.gns3_perms, written at seed time from the
+# image's original content) before handing over to the image entrypoint.
+echo "$GNS3_VOLUMES" | tr ":" "\n" | while read i
+do
+    [ -n "$i" ] && [ -d "$i" ] && [ -s "$i/.gns3_perms" ] || continue
+    while IFS=: read PERMS OWNER GROUP FILE
+    do
+        [ -L "$FILE" ] || chmod "$PERMS" "$FILE"
+        chown -h "${OWNER}:${GROUP}" "$FILE"
+    done < "$i/.gns3_perms"
+done
 
 # A startup configuration for FRR is staged by the server and installed once, here: after the first
 # start has seeded /etc/frr from the image, which would otherwise overwrite it.

@@ -115,6 +115,12 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
     )
     _INTERFACE_STATUS_RESYNC_INTERVAL = 10
 
+    # Whether this class participates in the .gns3_perms ownership contract
+    # (seed-time record, start-time native restore). Subclasses that map the
+    # image to the server uid themselves (IOL's runner) or have no shell for
+    # the busybox passes opt out.
+    _MANAGES_VOLUME_OWNERSHIP = True
+
     def __init__(
         self,
         name,
@@ -619,8 +625,12 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         files. /etc/network is skipped: GNS3 generates its skeleton
         server-side (see _create_network_config).
 
-        `.gns3_perms` doubles as the seeded marker: a volume that has it
-        (every node that ever started, on any GNS3 version) is never
+        The seed carries the image-native ownership of the volume root with
+        it (the directory is copied, not its content into a server-created
+        directory), and `.gns3_perms` records the seeded tree in the
+        mode:uid:gid:path format the ownership restore applies at every
+        start (see _ensure_native_volume_ownership). A volume that has the
+        record (every node that ever started, on any GNS3 version) is never
         re-seeded — a re-seed would overwrite the node's saved configuration
         with the factory image content.
         """
@@ -629,19 +639,22 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         to_seed = []
         for volume in volumes:
             host_dir = os.path.join(self.working_dir, os.path.relpath(volume, "/"))
-            os.makedirs(host_dir, exist_ok=True)
-            if not os.path.exists(os.path.join(host_dir, ".gns3_perms")):
+            if not os.path.isdir(host_dir):
+                os.makedirs(os.path.dirname(host_dir), exist_ok=True)
+                to_seed.append((volume, host_dir))
+            elif not os.path.exists(os.path.join(host_dir, ".gns3_perms")):
                 to_seed.append((volume, host_dir))
         if not to_seed:
             return
         seed_cid = await self._create_seed_container()
         try:
             for volume, host_dir in to_seed:
-                await self._seed_volume_from_container(seed_cid, volume, host_dir)
-                # Write the marker only after the copy attempt, mirroring
+                seeded = await self._seed_volume_from_container(seed_cid, volume, host_dir)
+                os.makedirs(host_dir, exist_ok=True)
+                # Write the record only after the copy attempt, mirroring
                 # init.sh: a volume without it is (re)seeded on the next
                 # create(), so a partial seed self-heals.
-                open(os.path.join(host_dir, ".gns3_perms"), "a").close()
+                self._write_volume_perms_record(volume, host_dir, not_in_image=not seeded)
         finally:
             await self._remove_seed_container(seed_cid)
 
@@ -681,15 +694,29 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         Copy one volume's original content from the seeding container to its
         host directory with ``docker cp -a`` (preserves modes/ownership; no
         dependency on tools inside the image).
+
+        On the first seed the volume DIRECTORY itself is copied, so the
+        image-native ownership and modes of its root (e.g. 700 ldap:ldap on
+        osixia/openldap) land on the host tree — images that run their
+        services as a non-root USER would otherwise find their volume owned
+        by the server user and could neither read nor write it. A directory
+        left behind by an interrupted earlier seed is merged into instead.
         """
+
+        if not os.path.isdir(host_dir):
+            source = f"{seed_cid}:{volume}"
+            target = os.path.dirname(host_dir) + "/"
+        else:
+            source = f"{seed_cid}:{volume}/."
+            target = host_dir + "/"
 
         try:
             process = await asyncio.subprocess.create_subprocess_exec(
                 "docker",
                 "cp",
                 "-a",
-                f"{seed_cid}:{volume}/.",
-                host_dir + "/",
+                source,
+                target,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -707,8 +734,9 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 self._image,
                 stderr.decode(errors="replace").strip(),
             )
-            return
+            return False
         log.info("Seeded persistent volume '%s' for '%s' from image '%s'", volume, self._name, self._image)
+        return True
 
     async def _remove_seed_container(self, seed_cid):
         """
@@ -727,6 +755,231 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         except OSError:
             return
         await process.communicate()
+
+    # ------------------------------------------------------------------
+    # Volume ownership contract
+    #
+    # The image's own startup logic must meet its volumes in the ownership
+    # the image expects (images running their services as a non-root USER —
+    # osixia/openldap's slapadd is the canonical case — cannot even read
+    # server-owned mode-700 volume files), while the server-uid runtime
+    # pass (_fix_permissions, for the web file browser) leaves them owned
+    # by the server user. The bridge between the two states is the
+    # .gns3_perms record (mode:uid:gid:path lines, paths at their real
+    # in-container locations): written at seed time from the image's
+    # original content and re-applied at every start before the image
+    # entrypoint runs — by init.sh for standard images, by the one-shot
+    # helper container for skip-init images.
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _volume_tree_stats(host_dir, volume):
+        """
+        Snapshot the ownership/modes of the volume's host tree, keyed by
+        the paths' real in-container locations (the volume root included).
+        """
+
+        stats = {}
+        try:
+            st = os.lstat(host_dir)
+            stats[volume] = (st.st_mode & 0o7777, st.st_uid, st.st_gid)
+        except OSError:
+            return stats
+        for root, dirs, files in os.walk(host_dir):
+            for entry in dirs + files:
+                path = os.path.join(root, entry)
+                try:
+                    st = os.lstat(path)
+                except OSError:
+                    continue
+                rel = os.path.join(volume, os.path.relpath(path, host_dir))
+                stats[rel] = (st.st_mode & 0o7777, st.st_uid, st.st_gid)
+        return stats
+
+    def _write_volume_perms_record(self, volume, host_dir, not_in_image=False):
+        """
+        Write the volume's current ownership/modes to .gns3_perms as the
+        native-ownership record applied at every start. A volume the image
+        does not provide gets a marker line: there is no image-side owner to
+        repair from, so the poison-repair heuristic must leave it alone
+        (its server-uid state is the best derivable).
+        """
+
+        stats = self._volume_tree_stats(host_dir, volume)
+        record = os.path.join(host_dir, ".gns3_perms")
+        tmp = f"{record}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            if not_in_image:
+                f.write("# gns3: volume not provided by the image\n")
+            for path in sorted(stats):
+                mode, uid, gid = stats[path]
+                f.write(f"{mode:o}:{uid}:{gid}:{path}\n")
+        os.replace(tmp, record)
+
+    @staticmethod
+    def _read_volume_perms_record(host_dir):
+        """
+        Parse .gns3_perms into ({in-container path: (mode, uid, gid)},
+        not_in_image). Comment lines are ignored.
+        """
+
+        try:
+            with open(os.path.join(host_dir, ".gns3_perms"), encoding="utf-8") as f:
+                lines = f.readlines()
+        except OSError:
+            return {}, False
+        entries = {}
+        not_in_image = False
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                not_in_image = not_in_image or "not provided by the image" in stripped
+                continue
+            parts = line.rstrip("\n").split(":", 3)
+            if len(parts) != 4:
+                continue
+            try:
+                entries[parts[3]] = (int(parts[0], 8), int(parts[1]), int(parts[2]))
+            except ValueError:
+                continue
+        return entries, not_in_image
+
+    def _record_matches_tree(self, entries, host_dir, volume):
+        """
+        True when every recorded entry still exists on the host tree with
+        exactly the recorded ownership/modes. Entries for files that no
+        longer exist are ignored (runtime files may legitimately have been
+        deleted while the node was stopped).
+        """
+
+        current = self._volume_tree_stats(host_dir, volume)
+        for path, expected in entries.items():
+            if path in current and current[path] != expected:
+                return False
+        return True
+
+    async def _ensure_native_volume_ownership(self):
+        """
+        Bring the persistent volumes back to their recorded native
+        ownership before the container starts (the binds put the host
+        trees in front of the image verbatim). Standard images get this
+        from init.sh; skip-init images, which never run init.sh, get it
+        from the one-shot helper container here. A poisoned record — one a
+        fix-permissions pass wrote over an already server-owned tree, e.g.
+        in a failed-startup loop — is repaired from the image's own
+        directory owner first.
+        """
+
+        if not self._MANAGES_VOLUME_OWNERSHIP:
+            return
+        for volume in self._volumes:
+            if volume == "/etc/network":
+                # server-generated skeleton, server-uid owned by design
+                continue
+            host_dir = os.path.join(self.working_dir, os.path.relpath(volume, "/"))
+            if not os.path.isdir(host_dir):
+                continue
+            entries, not_in_image = self._read_volume_perms_record(host_dir)
+            poisoned = bool(entries) and not not_in_image and all(uid == os.getuid() for _, uid, _ in entries.values())
+            if poisoned or (not entries and not not_in_image and self._volume_tree_stats(host_dir, volume)):
+                await self._repair_volume_ownership_from_image(volume, host_dir)
+            elif entries and not self._gns3_init and not self._record_matches_tree(entries, host_dir, volume):
+                # init.sh never runs for skip-init images: apply host-side
+                await self._apply_volume_perms_record(volume, host_dir)
+
+    async def _repair_volume_ownership_from_image(self, volume, host_dir):
+        """
+        Re-own a volume tree after its record was lost or poisoned: take
+        the owner of the volume directory as the image ships it and apply
+        it to the whole tree (modes are kept — the bootstrap-created files
+        carry the right modes, only the ownership was rewritten). Best
+        effort: a volume the image does not contain cannot be repaired and
+        stays as it is.
+        """
+
+        log.info(
+            "Volume '%s' on '%s' has lost its native ownership record; repairing from image '%s'",
+            volume,
+            self._name,
+            self._image,
+        )
+        script = (
+            f'OWNER=$(/gns3/bin/busybox stat -c "%u:%g" "{volume}" 2>/dev/null) || exit 1\n'
+            f'/gns3/bin/busybox find /hostvol -depth -exec /gns3/bin/busybox chown -h "$OWNER" {{}} +'
+        )
+        if await self._run_ownership_helper(script, [(host_dir, "/hostvol")]):
+            self._write_volume_perms_record(volume, host_dir)
+
+    async def _apply_volume_perms_record(self, volume, host_dir):
+        """
+        Apply a volume's .gns3_perms record with the one-shot helper
+        container (the host-side twin of the init.sh restore loop, for
+        images that skip init.sh).
+        """
+
+        script = (
+            "while IFS=: read -r PERMS OWNER GROUP FILE; do\n"
+            '    [ -L "$FILE" ] || /gns3/bin/busybox chmod "$PERMS" "$FILE"\n'
+            '    /gns3/bin/busybox chown -h "${OWNER}:${GROUP}" "$FILE"\n'
+            f'done < "{volume}/.gns3_perms"'
+        )
+        await self._run_ownership_helper(script, [(host_dir, volume)])
+
+    async def _run_ownership_helper(self, script, binds):
+        """
+        Run a sh script as root in a one-shot container built from the
+        node's own image (its chown, not the static busybox one — busybox
+        chown dlopens NSS modules from the image and can abort on NOS
+        images with a different glibc, same reasoning as the reclaim
+        helper). ``binds`` maps host paths into the helper.
+        """
+
+        try:
+            resources_path = self.manager.resources_path()
+        except OSError as e:
+            log.warning("Docker container '%s': cannot access resources for the ownership helper: %s", self._name, e)
+            return False
+        cmd = [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--pull",
+            "never",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "/gns3/bin/busybox",
+            "-v",
+            f"{resources_path}:/gns3:ro",
+        ]
+        for host_path, container_path in binds:
+            cmd += ["-v", f"{host_path}:{container_path}"]
+        cmd += [self._image_id or self._image, "sh", "-c", script]
+        try:
+            process = await asyncio.subprocess.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+        except OSError as e:
+            log.warning("Docker container '%s': could not run the ownership helper: %s", self._name, e)
+            return False
+        try:
+            _, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
+        except TimeoutError:
+            process.kill()
+            await process.communicate()
+            log.warning("Docker container '%s': the ownership helper timed out", self._name)
+            return False
+        if process.returncode != 0:
+            log.warning(
+                "Docker container '%s': the ownership helper failed (exit %d): %s",
+                self._name,
+                process.returncode,
+                stderr.decode(errors="replace").strip(),
+            )
+            return False
+        return True
 
     def _mount_binds(self, image_info):
         """
@@ -935,6 +1188,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         # Prepare persistent volume content before the container and its
         # mounts are created (no-op for the init.sh path).
         await self._prepare_volumes(image_infos)
+        # The volume list (recomputed identically inside _mount_binds below)
+        # is handed to init.sh via GNS3_VOLUMES: the direct binds put the
+        # host trees at the real paths and init.sh applies each volume's
+        # recorded native ownership before the image entrypoint runs.
+        self._volumes = self._persistent_volume_list(image_infos)
 
         params = {
             "Hostname": self._name,
@@ -966,7 +1224,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 "UsernsMode": "host",
             },
             "Volumes": {},
-            "Env": ["container=docker"],  # Systemd compliant: https://github.com/GNS3/gns3-server/issues/573
+            # container=docker: https://github.com/GNS3/gns3-server/issues/573.
+            # GNS3_VOLUMES feeds the init.sh ownership-restore loop only (the
+            # volumes themselves are bound at their real paths, see
+            # _mount_binds); self._volumes is set just above.
+            "Env": ["container=docker", "GNS3_VOLUMES=" + ":".join(self._volumes)],
             "Cmd": [],
             "Entrypoint": image_infos.get("Config", {"Entrypoint": []}).get("Entrypoint"),
         }
@@ -1274,14 +1536,17 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             await self._clean_servers()
 
             mark_started(self)
+            # The image's startup logic must meet its volumes in their
+            # recorded native ownership (see the volume ownership contract):
+            # init.sh applies it in-container for standard images; skip-init
+            # images get the host-side helper here.
+            await self._ensure_native_volume_ownership()
             await self.manager.query("POST", f"containers/{self._cid}/start")
             await asyncio.sleep(0.5)  # give the Docker container some time to start
-            # Fix host-side directory ownership after Docker (re)creates
-            # volume mount points as root (rootful Docker only).
-            # This allows the GNS3 process to write files into node directories
-            # while the container is running. Permissions are recorded and
-            # restored inside the container by init.sh on next startup.
-            # await self._fix_permissions()
+            # The server-uid ownership pass (_fix_permissions) deliberately
+            # does NOT run at start: it would strip the native ownership the
+            # image's startup logic is about to rely on. The runtime pass is
+            # left to the stop path.
             self._namespace = await self._get_namespace()
 
             await self._start_ubridge(require_privileged_access=True)
