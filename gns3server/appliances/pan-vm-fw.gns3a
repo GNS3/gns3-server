@@ -8,24 +8,34 @@
     "documentation_url": "https://www.paloaltonetworks.com/documentation/80/virtualization/virtualization",
     "product_name": "PAN VM-Series Firewall",
     "product_url": "https://www.paloaltonetworks.com/products/secure-the-network/virtualized-next-generation-firewall/vm-series",
-    "registry_version": 4,
+    "registry_version": 8,
     "status": "experimental",
     "maintainer": "Community",
     "maintainer_email": "",
     "usage": "Default Username: admin\r\nDefault Password: admin\r\nPAN-VM goes through several iterations of host prompts during boot. This is normal and expected.\r\nLogin is available when prompt is PA-VM login:\r\n\r\nGetting Started:\r\nTo configure a static IP address at the console enter the following commands:\r\n\r\nconfigure\r\nset deviceconfig system ip-address <Static IP> netmask <Netmask> default-gateway <Gateway IP> type static\r\nset deviceconfig system dns-setting servers primary <DNS Server IP> secondary <DNS Server IP>\r\ncommit\r\n",
     "symbol": "pan-vm-fw.svg",
-    "first_port_name": "management",
-    "port_name_format": "ethernet1/{port1}",
-    "qemu": {
-        "adapter_type": "virtio-net-pci",
-        "adapters": 25,
-        "ram": 4096,
-        "hda_disk_interface": "virtio",
-        "arch": "x86_64",
-        "console_type": "telnet",
-        "kvm": "require",
-        "options": "-smp 2"
-    },
+    "default_username": "admin",
+    "default_password": "admin",
+    "netmiko_device_type": "paloalto_panos_telnet",
+    "settings": [
+        {
+            "name": "default",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "platform": "x86_64",
+                "first_port_name": "management",
+                "port_name_format": "ethernet1/{port1}",
+                "adapter_type": "virtio-net-pci",
+                "adapters": 25,
+                "ram": 4096,
+                "cpus": 2,
+                "hda_disk_interface": "virtio",
+                "startup_media_profile": "paloalto-panos",
+                "console_type": "telnet"
+            }
+        }
+    ],
     "images": [
 		{
             "filename": "PA-VM-KVM-11.0.0.qcow2",

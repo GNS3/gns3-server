@@ -8,24 +8,32 @@
     "documentation_url": "https://developer.cisco.com/docs/modeling-labs/nx-os-9000/",
     "product_name": "NX-OSv 9000",
     "product_url": "https://developer.cisco.com/modeling-labs/",
-    "registry_version": 4,
+    "registry_version": 8,
     "status": "stable",
     "availability": "service-contract",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "The old (I5) versions might require 8192 MB of RAM; adjust it if necessary.",
-    "first_port_name": "mgmt0",
-    "port_name_format": "Ethernet1/{port1}",
-    "qemu": {
-        "adapter_type": "e1000",
-        "adapters": 10,
-        "ram": 8096,
-        "cpus": 2,
-        "hda_disk_interface": "sata",
-        "arch": "x86_64",
-        "console_type": "telnet",
-        "kvm": "require"
-    },
+    "netmiko_device_type": "cisco_nxos_telnet",
+    "settings": [
+        {
+            "name": "default",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "platform": "x86_64",
+                "first_port_name": "mgmt0",
+                "port_name_format": "Ethernet1/{port1}",
+                "adapter_type": "e1000",
+                "adapters": 10,
+                "ram": 8192,
+                "cpus": 2,
+                "hda_disk_interface": "sata",
+                "startup_media_profile": "cisco-nxosv9k",
+                "console_type": "telnet"
+            }
+        }
+    ],
     "images": [
         {
             "filename": "nexus9300v64.10.6.2.F.qcow2",

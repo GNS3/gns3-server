@@ -9,22 +9,30 @@
     "documentation_url": "https://developer.cisco.com/docs/modeling-labs/iosv/",
     "product_name": "IOSv",
     "product_url": "https://developer.cisco.com/modeling-labs/",
-    "registry_version": 4,
+    "registry_version": 8,
     "status": "stable",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "There is no default password and enable password. There is no default configuration present.",
-    "port_name_format": "Gi0/{0}",
-    "qemu": {
-        "adapter_type": "e1000",
-        "adapters": 4,
-        "ram": 512,
-        "hda_disk_interface": "virtio",
-        "hdb_disk_interface": "virtio",
-        "arch": "x86_64",
-        "console_type": "telnet",
-        "kvm": "require"
-    },
+    "netmiko_device_type": "cisco_ios_telnet",
+    "settings": [
+        {
+            "name": "default",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "platform": "x86_64",
+                "port_name_format": "Gi0/{0}",
+                "adapter_type": "e1000",
+                "adapters": 4,
+                "ram": 512,
+                "hda_disk_interface": "virtio",
+                "hdb_disk_interface": "virtio",
+                "startup_media_profile": "cisco-iosv",
+                "console_type": "telnet"
+            }
+        }
+    ],
     "images": [
         {
             "filename": "vios-adventerprisek9-m.spa.159-3.m12.qcow2",
