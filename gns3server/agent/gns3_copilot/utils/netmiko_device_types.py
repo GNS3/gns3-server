@@ -25,8 +25,9 @@ waits for an SSH banner and gets Telnet negotiation bytes instead. This
 module is the single source of truth used to:
 
 * expose only usable device types to the Web UI (controller Netmiko API),
-* reject unsupported values when creating or updating templates,
 * reject unsupported device types before opening console connections.
+
+Templates may also use device types backed by GNS3 configuration export recipes.
 
 Keep this module dependency-free (standard library only) so it can be
 imported from the controller, the API layer and the agent without pulling

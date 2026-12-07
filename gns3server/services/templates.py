@@ -14,6 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import logging
 import os
 import uuid
 from typing import List, Optional
@@ -24,7 +25,6 @@ from fastapi.encoders import jsonable_encoder
 
 import gns3server.db.models as models
 from gns3server import schemas
-from gns3server.agent.gns3_copilot.utils.netmiko_device_types import unsupported_netmiko_device_type_error
 from gns3server.config import Config
 from gns3server.controller.controller_error import (
     ControllerBadRequestError,
@@ -33,6 +33,9 @@ from gns3server.controller.controller_error import (
     ControllerNotFoundError,
 )
 from gns3server.db.repositories.templates import TemplatesRepository
+from gns3server.utils.template_device_types import unsupported_template_device_type_error
+
+log = logging.getLogger(__name__)
 
 TEMPLATE_TYPE_TO_SCHEMA: dict[str, type[pydantic.BaseModel]] = {
     "cloud": schemas.CloudTemplate,
@@ -232,9 +235,12 @@ class TemplatesService:
 
     async def create_template(self, template_create: schemas.TemplateCreate) -> dict:
 
-        netmiko_error = unsupported_netmiko_device_type_error(template_create.netmiko_device_type)
+        netmiko_error = unsupported_template_device_type_error(template_create.netmiko_device_type)
         if netmiko_error:
-            raise ControllerBadRequestError(netmiko_error)
+            if not template_create.appliance_metadata:
+                raise ControllerBadRequestError(netmiko_error)
+            log.warning("Ignoring appliance template '%s' device type: %s", template_create.name, netmiko_error)
+            template_create.netmiko_device_type = None
 
         if await self._templates_repo.get_template_by_name_and_version(template_create.name, template_create.version):
             if template_create.version:
@@ -293,7 +299,7 @@ class TemplatesService:
 
     async def update_template(self, template_id: UUID, template_update: schemas.TemplateUpdate) -> dict:
 
-        netmiko_error = unsupported_netmiko_device_type_error(template_update.netmiko_device_type)
+        netmiko_error = unsupported_template_device_type_error(template_update.netmiko_device_type)
         if netmiko_error:
             raise ControllerBadRequestError(netmiko_error)
 

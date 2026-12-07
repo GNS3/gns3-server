@@ -15,11 +15,15 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import json
+from pathlib import Path
+
 import pydantic
 import pytest
 
 from gns3server.controller.appliance_to_template import ApplianceToTemplate
 from gns3server.controller.controller_error import ControllerError
+from gns3server.schemas.configurations import CONSOLE_DEVICE_TYPES, normalize_device_type
 from gns3server.schemas.controller.appliances import ApplianceModel
 
 # reduced mirror of the upstream vyos.gns3a (registry version 8, qemu, 2 settings sets)
@@ -99,6 +103,23 @@ def test_v8_netmiko_device_type_copied_to_template():
 
     template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
     assert template["netmiko_device_type"] == "gns3_ruijie_telnet"
+
+
+@pytest.mark.parametrize(
+    "filename, device_type",
+    [
+        ("arista-veos", "arista_eos_telnet"),
+    ],
+)
+def test_bundled_appliance_preserves_configuration_export_device_type(filename, device_type):
+    appliance_path = Path(__file__).resolve().parents[2] / "gns3server" / "appliances" / f"{filename}.gns3a"
+    appliance = json.loads(appliance_path.read_text(encoding="utf-8"))
+    assert ApplianceModel.model_validate(appliance).netmiko_device_type == device_type
+
+    template = ApplianceToTemplate().new_template(appliance, appliance["versions"][0], "local")
+
+    assert template["netmiko_device_type"] == device_type
+    assert normalize_device_type(template["netmiko_device_type"]) in CONSOLE_DEVICE_TYPES
 
 
 def test_unsupported_netmiko_device_type_dropped():
