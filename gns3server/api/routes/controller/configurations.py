@@ -91,6 +91,9 @@ async def loaded(project):
 
 
 def eligible_nodes(project):
+    # A closed project's nodes are only the dictionaries of its topology file; the routes refuse it afterwards.
+    if project.status != "opened":
+        return set()
     return {node_id for node_id, node in project.nodes.items() if node.node_type in STARTUP_ENGINES}
 
 
@@ -357,6 +360,7 @@ async def get_status(
     repository=Depends(get_repository(RbacRepository)),
 ):
     await access(project, user, repository, eligible_nodes(project))
+    require_open(project)
     data = state(project)
     revision, selection_revision = await run_file_io(read_revisions, project)
     return {
