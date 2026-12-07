@@ -8,21 +8,31 @@
     "documentation_url": "http://www.cisco.com/",
     "product_name": "VIPtela Smart",
     "product_url": "http://www.cisco.com/",
-    "registry_version": 4,
+    "registry_version": 8,
     "status": "experimental",
     "maintainer": "Laurent LEVIER",
     "maintainer_email": "laurent.levier@orange.com",
     "usage": "Initial username is admin, password is admin as well.",
-    "qemu": {
-        "adapter_type": "vmxnet3",
-        "adapters": 6,
-        "ram": 4096,
-        "hda_disk_interface": "ide",
-        "arch": "x86_64",
-        "console_type": "telnet",
-        "kvm": "require",
-        "options": "-smp 2,maxcpus=2 -cpu host"
-    },
+    "default_username": "admin",
+    "default_password": "admin",
+    "settings": [
+        {
+            "name": "default",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "platform": "x86_64",
+                "adapter_type": "vmxnet3",
+                "adapters": 6,
+                "ram": 4096,
+                "cpus": 2,
+                "hda_disk_interface": "ide",
+                "startup_media_profile": "cisco-viptela",
+                "console_type": "telnet",
+                "options": "-cpu host"
+            }
+        }
+    ],
     "images": [
 		{
             "filename": "viptela-smart-20.12.4-genericx86-64.qcow2",

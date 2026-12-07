@@ -1,0 +1,35 @@
+{
+    "appliance_id": "f5f55dbb-0afb-4e9f-aa91-17145450679e",
+    "name": "OpenLDAP",
+    "category": "guest",
+    "description": "OpenLDAP is a free, open source implementation of the Lightweight Directory Access Protocol (LDAP) developed by the OpenLDAP Project. This appliance runs the slapd server in a Docker container (osixia/openldap image) and can be used for labs involving centralized authentication, directory lookups or AAA testing.",
+    "vendor_name": "OpenLDAP Foundation",
+    "vendor_url": "https://www.openldap.org/",
+    "documentation_url": "https://github.com/osixia/container-openldap",
+    "product_name": "OpenLDAP",
+    "product_url": "https://github.com/osixia/container-openldap",
+    "registry_version": 9,
+    "status": "stable",
+    "maintainer": "YueGuobin",
+    "maintainer_email": "yueguobin@outlook.com",
+    "usage": "Default directory: dc=example,dc=org. Admin DN: cn=admin,dc=example,dc=org with password admin; config admin DN: cn=admin,cn=config with password config.\n\nThe console opens a shell inside the container with the OpenLDAP client tools installed, e.g.:\n\nldapsearch -x -H ldap://localhost:3890 -b dc=example,dc=org -D \"cn=admin,dc=example,dc=org\" -w admin \"(objectClass=*)\"\n\nTo change the organisation, domain or passwords, edit the template's environment before starting the node for the first time (bootstrap only runs when the configuration and data are empty): OPENLDAP_BOOTSTRAP_ORGANIZATION, OPENLDAP_BOOTSTRAP_SUFFIX, OPENLDAP_BOOTSTRAP_DATA_ROOT_PASSWORD_HASHED, OPENLDAP_BOOTSTRAP_CONFIG_ROOT_PASSWORD_HASHED. If a password is left empty, a random one is generated at first start and printed in the container logs ('docker logs <container>' on the GNS3 server host).\n\nThe internal listener ports are 3890 (LDAP) and 6360 (LDAPS). Plain ldap:// on port 3890 is always available. TLS is disabled by default: set OPENLDAP_BOOTSTRAP_TLS=true in the template environment before the first start to enable ldaps://:6360 and STARTTLS. Bootstrap settings are applied on first start only and cannot be changed afterwards without recreating the node.\n\nThe LDAP database (/var/lib/openldap/openldap-data), configuration (/etc/openldap/slapd.d) and backups (/var/lib/openldap/openldap-backups) are persisted as Docker volumes per project. Delete and re-add the node to start from an empty directory. The image also ships an openldap-ctl helper with backup and restore commands.\n\nThis appliance uses the v2 image, which is a breaking release of osixia/openldap: nodes created from older appliance versions (v1.x images, ports 389/636, LDAP_* variables) are not migrated automatically - delete and re-add such a node to start from an empty directory.\n\nTypical ldapsearch errors tell you which layer fails: 'Can't contact LDAP server (-1)' means a network/port problem, 'Invalid credentials (49)' means the network is fine but the bind DN or password is wrong.\n\nThe directory can also be managed remotely with GUI tools (Apache Directory Studio, LDAP Admin, JXplorer) connecting to the node IP on port 3890.",
+    "symbol": ":/symbols/affinity/circle/blue/ldap.svg",
+    "settings": [
+        {
+            "name": "Default template settings",
+            "default": true,
+            "template_type": "docker",
+            "template_properties": {
+                "adapters": 1,
+                "image": "osixia/openldap:2.6.15",
+                "console_type": "docker_exec",
+                "environment": "OPENLDAP_BOOTSTRAP_ORGANIZATION=Example Inc.\nOPENLDAP_BOOTSTRAP_SUFFIX=dc=example,dc=org\nOPENLDAP_BOOTSTRAP_DATA_ROOT_PASSWORD_HASHED=admin\nOPENLDAP_BOOTSTRAP_CONFIG_ROOT_PASSWORD_HASHED=config",
+                "extra_volumes": [
+                    "/var/lib/openldap/openldap-data",
+                    "/etc/openldap/slapd.d",
+                    "/var/lib/openldap/openldap-backups"
+                ]
+            }
+        }
+    ]
+}
