@@ -72,6 +72,7 @@ async def mock_volume_seeding():
         patch.object(DockerVM, "_create_seed_container", AsyncMock(return_value="seedcid")),
         patch.object(DockerVM, "_seed_volume_from_container", AsyncMock()) as seed_mock,
         patch.object(DockerVM, "_remove_seed_container", AsyncMock()),
+        patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)),
     ):
         yield seed_mock
 
@@ -1294,15 +1295,16 @@ async def test_create_binds_volumes_at_real_paths(compute_project, manager):
 async def test_prepare_volumes_seeds_unseeded_volumes(compute_project, manager, mock_volume_seeding):
 
     vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/vol/1"])
-    await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
     seeded = [call.args[1] for call in mock_volume_seeding.await_args_list]
     assert "/data" in seeded
     assert "/vol/1" in seeded
     # /etc/network is GNS3-generated server-side, never seeded from the image
     assert "/etc/network" not in seeded
-    # the seeded marker is written after each copy attempt
-    assert os.path.exists(os.path.join(vm.working_dir, "data", ".gns3_perms"))
-    assert os.path.exists(os.path.join(vm.working_dir, "vol", "1", ".gns3_perms"))
+    # ownership establishment happens at the first start, not at create:
+    # no helper runs here
+    helper.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1384,26 +1386,29 @@ async def test_seed_volume_merges_content_into_existing_directory(compute_projec
 
 
 @pytest.mark.asyncio
-async def test_prepare_volumes_writes_native_perms_record(compute_project, manager, mock_volume_seeding):
+async def test_prepare_volumes_records_pending_ownership_for_seeded_volume(
+    compute_project, manager, mock_volume_seeding
+):
 
-    # The record (.gns3_perms) must describe the seeded tree in the
-    # mode:uid:gid:path format the start-time ownership restore applies.
+    # A volume the image provides is recorded server-side as it currently is
+    # (server-owned): docker cp extracts as the invoking user and cannot
+    # chown. The all-server-uid record is the pending-establishment signal
+    # the first start acts on, and the server-owned window keeps staging
+    # (startup configs etc.) writable until then.
     vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/vol/1"])
     host_dir = os.path.join(vm.working_dir, "vol", "1")
     os.makedirs(host_dir)
-    with open(os.path.join(host_dir, "conf"), "w") as f:
-        f.write("x")
 
     async def fake_seed(self, seed_cid, volume, host_dir):
         return True
 
     with patch.object(DockerVM, "_seed_volume_from_container", fake_seed):
-        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
-    record_path = os.path.join(host_dir, ".gns3_perms")
-    with open(record_path) as f:
-        record = f.read()
+        with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+            await vm._prepare_volumes({"Config": {"Volumes": {}}})
+    helper.assert_not_awaited()
     uid, gid = os.getuid(), os.getgid()
-    assert f"644:{uid}:{gid}:/vol/1/conf" in record.split()
+    with open(os.path.join(host_dir, ".gns3_perms")) as f:
+        record = f.read()
     assert f"755:{uid}:{gid}:/vol/1" in record.split()
 
 
@@ -1417,7 +1422,10 @@ async def test_prepare_volumes_marks_volumes_missing_from_image(compute_project,
         return False  # the image does not provide the volume
 
     with patch.object(DockerVM, "_seed_volume_from_container", failed_seed):
-        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+        with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+            await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    # no ownership helper for a volume the image cannot provide an owner for
+    helper.assert_not_awaited()
     with open(os.path.join(host_dir, ".gns3_perms")) as f:
         assert "not provided by the image" in f.read()
 
@@ -1427,7 +1435,8 @@ async def test_ensure_native_ownership_repairs_poisoned_record(compute_project, 
 
     # A fix-permissions pass that ran on an already server-owned tree poisons
     # the record (all entries server-uid): the repair re-owns the tree from
-    # the image's own directory owner and rewrites the record.
+    # the image's own directory owner and rewrites the record, all inside
+    # the root helper (the server cannot write into the re-owned tree).
     vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
     vm._volumes = ["/etc/network", "/data"]
     host_dir = os.path.join(vm.working_dir, "data")
@@ -1442,9 +1451,6 @@ async def test_ensure_native_ownership_repairs_poisoned_record(compute_project, 
     assert helper.await_count == 1
     assert 'stat -c "%u:%g" "/data"' in helper.await_args.args[0]
     assert helper.await_args.args[1] == [(host_dir, "/hostvol")]
-    # the record has been rewritten from the (unchanged, mocked) tree
-    with open(os.path.join(host_dir, ".gns3_perms")) as f:
-        assert "/data/file" in f.read()
 
 
 @pytest.mark.asyncio
@@ -1465,6 +1471,27 @@ async def test_ensure_native_ownership_applies_record_for_skip_init(compute_proj
     assert helper.await_count == 1
     assert 'done < "/data/.gns3_perms"' in helper.await_args.args[0]
     assert helper.await_args.args[1] == [(host_dir, "/data")]
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_failure_fails_the_start(compute_project, manager, mock_volume_seeding):
+
+    # The restore is a precondition of the start: a failing helper fails
+    # the start with the reason instead of silently booting the image
+    # against server-owned volumes. The poisoned record (all entries
+    # server-uid) routes to the repair path, which is where it fails.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/data"]
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    uid, gid = os.getuid(), os.getgid()
+    with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
+        f.write(f"700:{uid}:{gid}:/data\n")
+    with patch.object(
+        DockerVM, "_run_ownership_helper", AsyncMock(side_effect=DockerError("Ownership helper for 'test' failed"))
+    ):
+        with pytest.raises(DockerError, match="Ownership helper"):
+            await vm._ensure_native_volume_ownership()
 
 
 @pytest.mark.asyncio

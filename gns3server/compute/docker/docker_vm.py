@@ -651,10 +651,26 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             for volume, host_dir in to_seed:
                 seeded = await self._seed_volume_from_container(seed_cid, volume, host_dir)
                 os.makedirs(host_dir, exist_ok=True)
-                # Write the record only after the copy attempt, mirroring
-                # init.sh: a volume without it is (re)seeded on the next
-                # create(), so a partial seed self-heals.
-                self._write_volume_perms_record(volume, host_dir, not_in_image=not seeded)
+                if seeded:
+                    # The volume exists in the image. The record written here
+                    # describes the tree as it currently is (server-owned:
+                    # docker cp extracts as the invoking user and cannot
+                    # chown) — at the first start the ownership restore
+                    # detects it as needing establishment and brings the
+                    # tree to its image-native owner under root, via the
+                    # helper. Writing it server-side keeps this window
+                    # writable for the server itself (startup-config staging
+                    # etc.); the establish happens later, at start.
+                    self._write_volume_perms_record(volume, host_dir)
+                else:
+                    # The image does not provide the volume: it stays a
+                    # server-owned empty directory for good. Mark the record
+                    # so the start-time restore does not chase an owner the
+                    # image cannot provide. Written after the copy attempt,
+                    # mirroring init.sh: a volume without the record is
+                    # (re)seeded on the next create(), so a partial seed
+                    # self-heals.
+                    self._write_volume_perms_record(volume, host_dir, not_in_image=True)
         finally:
             await self._remove_seed_container(seed_cid)
 
@@ -692,15 +708,18 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
     async def _seed_volume_from_container(self, seed_cid, volume, host_dir):
         """
         Copy one volume's original content from the seeding container to its
-        host directory with ``docker cp -a`` (preserves modes/ownership; no
-        dependency on tools inside the image).
+        host directory with ``docker cp -a`` (preserves modes; no dependency
+        on tools inside the image).
 
         On the first seed the volume DIRECTORY itself is copied, so the
-        image-native ownership and modes of its root (e.g. 700 ldap:ldap on
-        osixia/openldap) land on the host tree — images that run their
-        services as a non-root USER would otherwise find their volume owned
-        by the server user and could neither read nor write it. A directory
-        left behind by an interrupted earlier seed is merged into instead.
+        image-native modes of its root (e.g. 700 on /etc/frr) land on the
+        host tree — a merged-in copy into a server-created directory would
+        leave a 755 root where the image expects a 700 service dir.
+        Ownership does NOT survive this copy on an unprivileged server
+        (docker cp extracts as the invoking user and silently drops chown);
+        the native owner is established right after, under root, see
+        _establish_volume_ownership. A directory left behind by an
+        interrupted earlier seed is merged into instead.
         """
 
         if not os.path.isdir(host_dir):
@@ -868,6 +887,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         fix-permissions pass wrote over an already server-owned tree, e.g.
         in a failed-startup loop — is repaired from the image's own
         directory owner first.
+
+        The restore is a precondition of the start, not a nicety: images
+        running their services as a non-root USER cannot use server-owned
+        volumes, so a failed restore fails the start with the reason
+        instead of deferring the breakage to a cryptic runtime error.
         """
 
         if not self._MANAGES_VOLUME_OWNERSHIP:
@@ -882,33 +906,62 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             entries, not_in_image = self._read_volume_perms_record(host_dir)
             poisoned = bool(entries) and not not_in_image and all(uid == os.getuid() for _, uid, _ in entries.values())
             if poisoned or (not entries and not not_in_image and self._volume_tree_stats(host_dir, volume)):
-                await self._repair_volume_ownership_from_image(volume, host_dir)
+                # Lost or poisoned record (or a non-server-owned tree whose
+                # record is unreadable): re-own from the image and write a
+                # fresh record. Idempotent — for restrictive trees the
+                # record stays unreadable to the server, so this reruns on
+                # every start and always converges.
+                log.info(
+                    "Volume '%s' on '%s' has lost its native ownership record; repairing from image '%s'",
+                    volume,
+                    self._name,
+                    self._image,
+                )
+                await self._establish_volume_ownership(volume, host_dir)
             elif entries and not self._gns3_init and not self._record_matches_tree(entries, host_dir, volume):
                 # init.sh never runs for skip-init images: apply host-side
                 await self._apply_volume_perms_record(volume, host_dir)
 
-    async def _repair_volume_ownership_from_image(self, volume, host_dir):
+    async def _establish_volume_ownership(self, volume, host_dir):
         """
-        Re-own a volume tree after its record was lost or poisoned: take
-        the owner of the volume directory as the image ships it and apply
-        it to the whole tree (modes are kept — the bootstrap-created files
-        carry the right modes, only the ownership was rewritten). Best
-        effort: a volume the image does not contain cannot be repaired and
-        stays as it is.
+        Bring a volume tree to its image-native ownership and write the
+        .gns3_perms record — both under root, in the one-shot helper
+        container mounted at the volume's real in-container path:
+
+        - docker cp preserved the image's modes but lands the tree owned
+          by the server user (the CLI-side extraction cannot chown), and
+          the server can neither chown it back nor write into the
+          restrictive modes the copy preserved;
+        - the record (mode:uid:gid:path lines, excluding the record file
+          itself, root-owned world-readable) is what init.sh and the
+          skip-init apply re-establish at every start.
+
+        Raises DockerError on failure — the caller fails the create/start
+        with this reason.
         """
 
         log.info(
-            "Volume '%s' on '%s' has lost its native ownership record; repairing from image '%s'",
+            "Establishing native ownership of volume '%s' on '%s' from image '%s'",
             volume,
             self._name,
             self._image,
         )
+        # The tree is mounted at /hostvol so that <volume> still resolves to
+        # the image's own directory inside the helper — the owner we want is
+        # the image's, not the tree's current one (binding at the real path
+        # would shadow it and reduce the whole pass to a no-op). The record
+        # is written under root (the server cannot write into the re-owned
+        # restrictive tree) and its paths are rewritten to the real
+        # in-container locations.
         script = (
             f'OWNER=$(/gns3/bin/busybox stat -c "%u:%g" "{volume}" 2>/dev/null) || exit 1\n'
-            f'/gns3/bin/busybox find /hostvol -depth -exec /gns3/bin/busybox chown -h "$OWNER" {{}} +'
+            f'/gns3/bin/busybox find /hostvol -depth -exec /gns3/bin/busybox chown -h "$OWNER" {{}} +\n'
+            f'/gns3/bin/busybox find /hostvol -depth ! -name ".gns3_perms" -print0 | '
+            f"/gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n' | "
+            f'/gns3/bin/busybox sed "s|^/hostvol|{volume}|" > /hostvol/.gns3_perms\n'
+            f"/gns3/bin/busybox chmod 644 /hostvol/.gns3_perms"
         )
-        if await self._run_ownership_helper(script, [(host_dir, "/hostvol")]):
-            self._write_volume_perms_record(volume, host_dir)
+        await self._run_ownership_helper(script, [(host_dir, "/hostvol")])
 
     async def _apply_volume_perms_record(self, volume, host_dir):
         """
@@ -932,13 +985,16 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         chown dlopens NSS modules from the image and can abort on NOS
         images with a different glibc, same reasoning as the reclaim
         helper). ``binds`` maps host paths into the helper.
+
+        Raises DockerError on any failure (docker missing, script exit,
+        timeout) — ownership surgery is a precondition of create/start,
+        and the caller reports it verbatim.
         """
 
         try:
             resources_path = self.manager.resources_path()
         except OSError as e:
-            log.warning("Docker container '%s': cannot access resources for the ownership helper: %s", self._name, e)
-            return False
+            raise DockerError(f"Ownership helper for '{self._name}' cannot access resources: {e}")
         cmd = [
             "docker",
             "run",
@@ -962,24 +1018,18 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
         except OSError as e:
-            log.warning("Docker container '%s': could not run the ownership helper: %s", self._name, e)
-            return False
+            raise DockerError(f"Ownership helper for '{self._name}' could not run: {e}")
         try:
             _, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
         except TimeoutError:
             process.kill()
             await process.communicate()
-            log.warning("Docker container '%s': the ownership helper timed out", self._name)
-            return False
+            raise DockerError(f"Ownership helper for '{self._name}' timed out")
         if process.returncode != 0:
-            log.warning(
-                "Docker container '%s': the ownership helper failed (exit %d): %s",
-                self._name,
-                process.returncode,
-                stderr.decode(errors="replace").strip(),
+            raise DockerError(
+                f"Ownership helper for '{self._name}' failed (exit {process.returncode}): "
+                f"{stderr.decode(errors='replace').strip()}"
             )
-            return False
-        return True
 
     def _mount_binds(self, image_info):
         """

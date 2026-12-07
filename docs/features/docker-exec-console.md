@@ -345,25 +345,37 @@ create() 时:    host ──Docker bind mount──▶ /etc/opt/srlinux   (direc
 ### The ownership contract
 
 The image's own startup logic must meet its volumes in the ownership the
-image expects, while the server-uid runtime pass (for the web file browser)
-leaves them owned by the server user. The bridge is the `.gns3_perms` record
+image expects (osixia/openldap's first-start bootstrap runs `slapadd` as
+`ldap`, uid 911, which can neither read nor write a server-owned mode-700
+volume — the node dies at "Load LDIFs" within seconds), while server-side
+features — startup-config staging, the file browser, export — need the
+trees writable by the server user. The bridge is the `.gns3_perms` record
 (`mode:uid:gid:path` lines, paths at their real in-container locations):
 
-- written at seed time from the image's original content;
-- re-applied at every start **before the image entrypoint runs** — by
-  `init.sh` (which receives the volume list via `GNS3_VOLUMES`) for standard
-  images, and by a one-shot `docker run --user 0:0` helper container for
-  images that skip init.sh;
-- the runtime server-uid pass deliberately does **not** run at start.
+- **create**: the seed copies the image's content and modes; `docker cp`
+  extracts as the invoking user, so the tree lands server-owned — the
+  server records it as-is. This server-owned window is deliberate: staging
+  writes (startup configs etc.) must succeed here.
+- **first start**: an all-server-uid record means the native owner was
+  never established — the restore runs it now, under root, in a one-shot
+  `docker run --user 0:0` helper mounted beside the tree (mounted at
+  `/hostvol` so the image's own directory owner can still be read at the
+  real path): derive the owner from the image, chown the whole tree, write
+  a fresh record (the record excludes itself and stays root-owned
+  world-readable). This is a precondition of the start — the restore
+  fails the start with the reason, it never degrades silently.
+- **later starts**: by then the record describes the native state and is
+  readable, and `init.sh` (fed the volume list via `GNS3_VOLUMES`)
+  re-applies it in-container before the image entrypoint — no helper
+  needed. Images that skip init.sh get the same apply from the helper
+  when their tree drifted.
+- **stop**: the existing server-uid pass records the (native) state and
+  chowns the tree to the server user — that is the state staging, browser
+  and export see while the node is stopped.
 
-Without this contract, images running their services as a non-root `USER`
-cannot use their own volumes: osixia/openldap's first-start bootstrap runs
-`slapadd` as `ldap` (uid 911), which can neither read nor write a volume
-owned by the server user in mode 700 — the node dies at "Load LDIFs" within
-seconds. A record poisoned by a fix-permissions pass that ran over an
-already server-owned tree (a failed-startup loop) is detected (all entries
-server-uid) and repaired from the image's own directory owner; volumes the
-image does not provide carry a marker line and are left alone.
+Volumes the image does not provide carry a marker line in their record
+and stay server-owned for good. IOL opts out of the contract entirely
+(its runner maps the server uid itself).
 
 2. **`_mount_binds()`** — the volume binds target the **real in-container
    paths** (`/etc/opt/srlinux`); there is no `/gns3volumes<volume>` aliasing
