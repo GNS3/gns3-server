@@ -11,14 +11,11 @@ depends_on = None
 
 def upgrade():
     # Idempotent: databases touched by earlier builds may already have the column.
-    # Backfilled to True: containers ran privileged unconditionally before the
-    # setting existed, so every legacy template keeps that behavior.
+    # Nullable on purpose: NULL means "auto" — privileged only for containers
+    # that skip GNS3 init.sh (systemd-based NOS images).
     existing = {column["name"] for column in sa.inspect(op.get_bind()).get_columns("docker_templates")}
     if "privileged" not in existing:
-        op.add_column(
-            "docker_templates",
-            sa.Column("privileged", sa.Boolean(), nullable=False, server_default=sa.true()),
-        )
+        op.add_column("docker_templates", sa.Column("privileged", sa.Boolean(), nullable=True))
 
 
 def downgrade():

@@ -154,20 +154,8 @@ class VendorDockerVM(DockerVM):
         /etc/network volume. It holds GNS3's own network config consumed by
         init.sh's `ifup`; init.sh never runs for SKIP_INIT containers (the
         NOS manages its own interfaces), so the mount would be dead weight.
-        Removes the bind, drops the volume from self._volumes (so
-        GNS3_VOLUMES and the vendor passes stay consistent) and deletes the
-        host-side skeleton directory the base class just created.
-
-        Additionally, the persistent volumes are bound directly at their
-        real in-container paths instead of /gns3volumes<volume>. With
-        init.sh skipped there is no in-container mount pass, so a volume
-        bound at /gns3volumes would only be moved into place by a post-start
-        ``docker exec`` — racing the NOS reading its startup configuration
-        (an SR Linux node booted factory whenever the exec lost that race,
-        e.g. on the concurrent node starts of a project reload). Binding at
-        the real path is safe because the content is seeded host-side before
-        the container is created (see _prepare_volumes): the image's files
-        are never shadowed by an empty mount.
+        Removes the bind, drops the volume from self._volumes and deletes
+        the host-side skeleton directory the base class just created.
         """
         binds = super()._mount_binds(image_info)
         if self._unix_socket_nio:
@@ -189,135 +177,12 @@ class VendorDockerVM(DockerVM):
                 )
         if self._gns3_init:
             return binds
-        binds = [b for b in binds if b.get("Target") != "/gns3volumes/etc/network"]
+        binds = [b for b in binds if b.get("Target") != "/etc/network"]
         self._volumes = [v for v in self._volumes if v != "/etc/network"]
         shutil.rmtree(os.path.join(self.working_dir, "etc", "network"), ignore_errors=True)
         with contextlib.suppress(OSError):
             os.rmdir(os.path.join(self.working_dir, "etc"))
-
-        # Re-target the volume binds from /gns3volumes<volume> to <volume>.
-        retargeted = []
-        for bind in binds:
-            target = bind.get("Target", "")
-            if target.startswith("/gns3volumes"):
-                volume = target[len("/gns3volumes") :]
-                if volume in self._volumes:
-                    bind = {**bind, "Target": volume}
-            retargeted.append(bind)
-        return retargeted
-
-    async def _prepare_volumes(self, image_info):
-        """
-        Override: for SKIP_INIT containers, seed every persistent volume's
-        host directory with the image's original content *before* the
-        container is created. This is the host-side replacement of init.sh's
-        first-copy: because the volume is then bound directly at its real
-        in-container path (see _mount_binds), the seed must exist first or
-        the NOS would boot with an empty config directory.
-
-        ``.gns3_perms`` doubles as the seeded marker: a volume that has it
-        (every node that ever started, on any GNS3 version) is never
-        re-seeded — a re-seed would overwrite the node's saved
-        configuration with the factory image content.
-        """
-        if self._gns3_init:
-            return
-        volumes = self._persistent_volume_list(image_info, include_network_config=False)
-        to_seed = []
-        for volume in volumes:
-            host_dir = os.path.join(self.working_dir, os.path.relpath(volume, "/"))
-            os.makedirs(host_dir, exist_ok=True)
-            if not os.path.exists(os.path.join(host_dir, ".gns3_perms")):
-                to_seed.append((volume, host_dir))
-        if not to_seed:
-            return
-        seed_cid = await self._create_seed_container()
-        try:
-            for volume, host_dir in to_seed:
-                await self._seed_volume_from_container(seed_cid, volume, host_dir)
-                # Write the marker only after the copy attempt, mirroring
-                # init.sh: a volume without it is (re)seeded on the next
-                # create(), so a partial seed self-heals.
-                open(os.path.join(host_dir, ".gns3_perms"), "a").close()
-        finally:
-            await self._remove_seed_container(seed_cid)
-
-    async def _create_seed_container(self):
-        """
-        A throwaway ``docker create`` container (nothing executes) used as
-        the copy source for seeding persistent volumes with the image's
-        original content.
-        """
-
-        try:
-            process = await asyncio.subprocess.create_subprocess_exec(
-                "docker",
-                "create",
-                getattr(self, "_startup_restore_image", None) or self._image,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except OSError as e:
-            raise DockerError(f"Could not seed persistent volumes for '{self._name}': {e}")
-        stdout, stderr = await process.communicate()
-        if process.returncode != 0:
-            raise DockerError(
-                f"Could not create a seeding container for image '{self._image}': "
-                f"{stderr.decode(errors='replace').strip()}"
-            )
-        return stdout.decode().strip()
-
-    async def _seed_volume_from_container(self, seed_cid, volume, host_dir):
-        """
-        Copy one volume's original content from the seeding container to its
-        host directory with ``docker cp -a`` (preserves modes/ownership; no
-        dependency on tools inside the image).
-        """
-
-        try:
-            process = await asyncio.subprocess.create_subprocess_exec(
-                "docker",
-                "cp",
-                "-a",
-                f"{seed_cid}:{volume}/.",
-                host_dir + "/",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except OSError as e:
-            raise DockerError(f"Could not seed persistent volume '{volume}' for '{self._name}': {e}")
-        _, stderr = await process.communicate()
-        if process.returncode != 0:
-            # A path the image does not contain (e.g. XRd's /xr-storage-shadow)
-            # is not an error: the volume starts empty. Same tolerance as
-            # init.sh's first copy (cp -a ... 2>/dev/null).
-            log.info(
-                "Persistent volume '%s' on '%s' not seedable from image '%s' (%s); starting empty",
-                volume,
-                self._name,
-                self._image,
-                stderr.decode(errors="replace").strip(),
-            )
-            return
-        log.info("Seeded persistent volume '%s' for '%s' from image '%s'", volume, self._name, self._image)
-
-    async def _remove_seed_container(self, seed_cid):
-        """
-        Best-effort removal of the seeding container.
-        """
-
-        try:
-            process = await asyncio.subprocess.create_subprocess_exec(
-                "docker",
-                "rm",
-                "-f",
-                seed_cid,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except OSError:
-            return
-        await process.communicate()
+        return binds
 
     def _prepare_init_and_interface_env(self, params):
         """

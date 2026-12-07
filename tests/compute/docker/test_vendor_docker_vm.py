@@ -276,9 +276,8 @@ async def test_create_drops_etc_network_for_skip_init(compute_project, manager):
                 assert "/opt/srlinux/appmgr" in targets
                 assert "/etc/opt/srlinux" in targets
                 assert not any(t.startswith("/gns3volumes/") for t in targets)
-                # GNS3_VOLUMES env must also exclude /etc/network
-                vol_env = [v for v in sent["Env"] if v.startswith("GNS3_VOLUMES=")][0]
-                assert "/etc/network" not in vol_env
+                # direct binds need no GNS3_VOLUMES env hand-off
+                assert not any(v.startswith("GNS3_VOLUMES=") for v in sent["Env"])
                 # host skeleton dir removed
                 assert not os.path.exists(os.path.join(vm.working_dir, "etc", "network"))
 
@@ -322,7 +321,8 @@ async def test_create_keeps_etc_network_without_skip_init(compute_project, manag
             await vm.create()
             sent = mock.call_args.kwargs["data"]
             targets = [m["Target"] for m in sent["HostConfig"]["Mounts"]]
-            assert "/gns3volumes/etc/network" in targets
+            assert "/etc/network" in targets
+            assert "/gns3volumes/etc/network" not in targets
 
 
 # ---------------------------------------------------------------------------
@@ -537,15 +537,6 @@ async def test_prepare_volumes_tolerates_missing_image_path(compute_project, man
         assert calls["n"] == 3  # rm still ran (finally path)
     host_dir = os.path.join(vm.working_dir, "xr-storage-shadow")
     assert os.path.exists(os.path.join(host_dir, ".gns3_perms"))
-
-
-@pytest.mark.asyncio
-async def test_prepare_volumes_skips_without_skip_init(compute_project, manager):
-
-    vm = _make_vm(compute_project, manager)  # no SKIP_INIT
-    with patch("asyncio.subprocess.create_subprocess_exec", return_value=_seed_proc()) as mock_exec:
-        await vm._prepare_volumes({"Config": {"Volumes": {"/etc/opt/srlinux": None}}})
-        mock_exec.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -73,8 +73,9 @@ class DockerBase(BaseModel):
     )
     memory: Optional[int] = Field(None, ge=0, description="Maximum amount of memory the container can use in MB")
     cpus: Optional[float] = Field(None, ge=0, description="Maximum amount of CPU resources the container can use")
-    privileged: bool = Field(
-        True, description="Run the container in privileged mode. De-privileging requires a recent GNS3 version"
+    privileged: Optional[bool] = Field(
+        None,
+        description="Run the container in privileged mode. Unset runs privileged only for containers that skip GNS3 init.sh (systemd-based NOS images)",
     )
     custom_adapters: Optional[List[CustomAdapter]] = Field(None, description="Custom adapters")
 

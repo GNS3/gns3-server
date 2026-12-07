@@ -59,6 +59,23 @@ async def vm(compute_project, manager):
     return vm
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def mock_volume_seeding():
+    """
+    create() seeds persistent volumes with real `docker create`/`docker cp`
+    subprocess calls. Every create-path test must stay off the real Docker
+    CLI; the seeding test below consumes the yielded mock to assert on the
+    seeded volumes.
+    """
+
+    with (
+        patch.object(DockerVM, "_create_seed_container", AsyncMock(return_value="seedcid")),
+        patch.object(DockerVM, "_seed_volume_from_container", AsyncMock()) as seed_mock,
+        patch.object(DockerVM, "_remove_seed_container", AsyncMock()),
+    ):
+        yield seed_mock
+
+
 def test_json(vm, compute_project):
 
     assert vm.asdict() == {
@@ -80,7 +97,7 @@ def test_json(vm, compute_project):
         "extra_configs": [],
         "memory": 0,
         "cpus": 0,
-        "privileged": True,
+        "privileged": None,
         "aux": vm.aux,
         "start_command": vm.start_command,
         "environment": vm.environment,
@@ -114,16 +131,16 @@ async def test_create(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -132,7 +149,7 @@ async def test_create(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -156,16 +173,16 @@ async def test_create_with_tag(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -174,7 +191,7 @@ async def test_create_with_tag(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:16.04",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -203,13 +220,13 @@ async def test_create_vnc(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
@@ -218,7 +235,7 @@ async def test_create_vnc(compute_project, manager):
                                 "ReadOnly": True,
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -230,7 +247,6 @@ async def test_create_vnc(compute_project, manager):
                     "Env": [
                         "container=docker",
                         "GNS3_MAX_ETHERNET=eth0",
-                        "GNS3_VOLUMES=/etc/network",
                         "QT_GRAPHICSSYSTEM=native",
                         "DISPLAY=:42",
                     ],
@@ -450,16 +466,16 @@ async def test_create_start_cmd(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -470,7 +486,7 @@ async def test_create_start_cmd(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                 },
             )
         assert vm._cid == "e90e34656806"
@@ -492,7 +508,6 @@ async def test_create_environment(compute_project, manager):
             assert mock.call_args[1]["data"]["Env"] == [
                 "container=docker",
                 "GNS3_MAX_ETHERNET=eth0",
-                "GNS3_VOLUMES=/etc/network",
                 "YES=1",
                 "NO=0",
             ]
@@ -514,7 +529,6 @@ async def test_create_environment_with_last_new_line_character(compute_project, 
             assert mock.call_args[1]["data"]["Env"] == [
                 "container=docker",
                 "GNS3_MAX_ETHERNET=eth0",
-                "GNS3_VOLUMES=/etc/network",
                 "YES=1",
                 "NO=0",
             ]
@@ -625,16 +639,16 @@ async def test_create_with_user(compute_project, manager):
                     "StdinOnce": False,
                     "User": "root",
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -646,7 +660,6 @@ async def test_create_with_user(compute_project, manager):
                     "Env": [
                         "container=docker",
                         "GNS3_MAX_ETHERNET=eth0",
-                        "GNS3_VOLUMES=/etc/network",
                         "GNS3_USER=test",
                     ],
                     "Entrypoint": ["/gns3/init.sh"],
@@ -717,21 +730,21 @@ async def test_create_with_extra_volumes_duplicate_1_image(compute_project, mana
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol", "1"),
-                                "Target": "/gns3volumes/vol/1",
+                                "Target": "/vol/1",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -740,7 +753,7 @@ async def test_create_with_extra_volumes_duplicate_1_image(compute_project, mana
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol/1"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -769,21 +782,21 @@ async def test_create_with_extra_volumes_duplicate_2_user(compute_project, manag
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol", "1"),
-                                "Target": "/gns3volumes/vol/1",
+                                "Target": "/vol/1",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -792,7 +805,7 @@ async def test_create_with_extra_volumes_duplicate_2_user(compute_project, manag
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol/1"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -821,21 +834,21 @@ async def test_create_with_extra_volumes_duplicate_3_subdir(compute_project, man
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol"),
-                                "Target": "/gns3volumes/vol",
+                                "Target": "/vol",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -844,7 +857,7 @@ async def test_create_with_extra_volumes_duplicate_3_subdir(compute_project, man
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -873,21 +886,21 @@ async def test_create_with_extra_volumes_duplicate_4_backslash(compute_project, 
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol"),
-                                "Target": "/gns3volumes/vol",
+                                "Target": "/vol",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -896,7 +909,7 @@ async def test_create_with_extra_volumes_duplicate_4_backslash(compute_project, 
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -923,16 +936,16 @@ async def test_create_with_extra_volumes_duplicate_5_subdir_issue_1595(compute_p
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc"),
-                                "Target": "/gns3volumes/etc",
+                                "Target": "/etc",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -941,7 +954,7 @@ async def test_create_with_extra_volumes_duplicate_5_subdir_issue_1595(compute_p
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -975,16 +988,16 @@ async def test_create_with_extra_volumes_duplicate_6_subdir_issue_1595(compute_p
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc"),
-                                "Target": "/gns3volumes/etc",
+                                "Target": "/etc",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -993,7 +1006,7 @@ async def test_create_with_extra_volumes_duplicate_6_subdir_issue_1595(compute_p
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -1026,26 +1039,26 @@ async def test_create_with_extra_volumes(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol", "1"),
-                                "Target": "/gns3volumes/vol/1",
+                                "Target": "/vol/1",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol", "2"),
-                                "Target": "/gns3volumes/vol/2",
+                                "Target": "/vol/2",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -1054,7 +1067,7 @@ async def test_create_with_extra_volumes(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol/1:/vol/2"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -1140,7 +1153,7 @@ async def test_host_bind_container_path_semantics_preserved(compute_project, man
             assert {
                 "Type": "bind",
                 "Source": os.path.join(vm.working_dir, "data:ro"),
-                "Target": "/gns3volumes/data:ro",
+                "Target": "/data:ro",
             } in sent["HostConfig"]["Mounts"]
 
 
@@ -1223,12 +1236,63 @@ async def test_create_with_host_bind_conflicts_with_image_volume(compute_project
 
 
 @pytest.mark.asyncio
-async def test_privileged_none_keeps_privileged_default(compute_project, manager):
+async def test_privileged_unset_means_auto(compute_project, manager):
 
-    # legacy templates never stored the setting: absence keeps the
-    # historical all-privileged behavior
+    # unset privileged resolves automatically: plain init.sh containers run
+    # unprivileged, containers that skip init.sh (systemd NOS) stay privileged
     vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=None)
-    assert vm.privileged is True
+    assert vm.privileged is None
+    assert vm.effective_privileged is False
+    vm._gns3_init = False
+    assert vm.effective_privileged is True
+    vm.privileged = True
+    assert vm.effective_privileged is True
+    vm.privileged = False
+    assert vm.effective_privileged is False
+
+
+@pytest.mark.asyncio
+async def test_create_with_privilege(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=True)
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert sent["HostConfig"]["CapAdd"] == ["ALL"]
+            assert sent["HostConfig"]["Privileged"] is True
+
+
+@pytest.mark.asyncio
+async def test_create_binds_volumes_at_real_paths(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/vol/1"]
+            )
+            await vm.create()
+            mounts = mock.call_args.kwargs["data"]["HostConfig"]["Mounts"]
+            assert {"Type": "bind", "Source": os.path.join(vm.working_dir, "vol", "1"), "Target": "/vol/1"} in mounts
+            # no /gns3volumes aliasing anywhere: volumes live at their real paths
+            assert not any(m["Target"].startswith("/gns3volumes") for m in mounts)
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_seeds_unseeded_volumes(compute_project, manager, mock_volume_seeding):
+
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/vol/1"])
+    await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    seeded = [call.args[1] for call in mock_volume_seeding.await_args_list]
+    assert "/data" in seeded
+    assert "/vol/1" in seeded
+    # /etc/network is GNS3-generated server-side, never seeded from the image
+    assert "/etc/network" not in seeded
+    # the seeded marker is written after each copy attempt
+    assert os.path.exists(os.path.join(vm.working_dir, "data", ".gns3_perms"))
+    assert os.path.exists(os.path.join(vm.working_dir, "vol", "1", ".gns3_perms"))
 
 
 @pytest.mark.asyncio
@@ -1773,16 +1837,16 @@ async def test_update(vm):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                "CapAdd": ["ALL"],
+                "CapAdd": ["NET_ADMIN"],
                 "Mounts": [
                     {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                     {
                         "Type": "bind",
                         "Source": os.path.join(vm.working_dir, "etc", "network"),
-                        "Target": "/gns3volumes/etc/network",
+                        "Target": "/etc/network",
                     },
                 ],
-                "Privileged": True,
+                "Privileged": False,
                 "Memory": 0,
                 "NanoCpus": 0,
                 "UsernsMode": "host",
@@ -1791,7 +1855,7 @@ async def test_update(vm):
             "NetworkDisabled": True,
             "Hostname": "test",
             "Image": "ubuntu:latest",
-            "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+            "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
             "Entrypoint": ["/gns3/init.sh"],
             "Cmd": ["/bin/sh"],
         },
@@ -1845,16 +1909,16 @@ async def test_update_running(vm):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                "CapAdd": ["ALL"],
+                "CapAdd": ["NET_ADMIN"],
                 "Mounts": [
                     {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                     {
                         "Type": "bind",
                         "Source": os.path.join(vm.working_dir, "etc", "network"),
-                        "Target": "/gns3volumes/etc/network",
+                        "Target": "/etc/network",
                     },
                 ],
-                "Privileged": True,
+                "Privileged": False,
                 "Memory": 0,
                 "NanoCpus": 0,
                 "UsernsMode": "host",
@@ -1863,7 +1927,7 @@ async def test_update_running(vm):
             "NetworkDisabled": True,
             "Hostname": "test",
             "Image": "ubuntu:latest",
-            "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+            "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
             "Entrypoint": ["/gns3/init.sh"],
             "Cmd": ["/bin/sh"],
         },
@@ -2189,9 +2253,9 @@ async def test_mount_binds(vm):
         {
             "Type": "bind",
             "Source": os.path.join(vm.working_dir, "etc", "network"),
-            "Target": "/gns3volumes/etc/network",
+            "Target": "/etc/network",
         },
-        {"Type": "bind", "Source": dst, "Target": "/gns3volumes/test/experimental"},
+        {"Type": "bind", "Source": dst, "Target": "/test/experimental"},
     ]
 
     assert vm._volumes == ["/etc/network", "/test/experimental"]
@@ -2582,16 +2646,16 @@ async def test_cpus(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 500000000,
                         "UsernsMode": "host",
@@ -2600,7 +2664,7 @@ async def test_cpus(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -2624,16 +2688,16 @@ async def test_memory(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 33554432,  # 32MB in bytes
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -2642,7 +2706,7 @@ async def test_memory(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },

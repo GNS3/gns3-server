@@ -31,37 +31,9 @@ if [ ! -d /tmp/gns3/bin ]; then
 	done
 fi
 
-#  Restore file permission and mount volumes
-echo "$GNS3_VOLUMES" | tr ":" "\n" | while read i
-do
-    # ensure, that the mount directory exists
-    mkdir -p "$i"
-
-    # Copy original files if destination is empty (first start)
-    if [ ! -f "/gns3volumes$i/.gns3_perms" ]; then
-        cp -a "$i/." "/gns3volumes$i"
-    fi
-    if [ ! -s "/gns3volumes$i/.gns3_perms" ]; then
-        # Record the image-side ownership of the whole tree; the bind
-        # mount below is not in place yet, so "$i" still shows the
-        # image's own directory. This is the first-start counterpart of
-        # the stop-time record: without it a brand-new node has no
-        # record at all and images running as a non-root USER find
-        # their volumes owned by the server user inside the container.
-        # A file that exists but is empty (e.g. a failed stop-time
-        # record) is refreshed the same way; existing data is never
-        # re-copied over.
-        find "$i" -depth -print0 | xargs -0 stat -c '%a:%u:%g:%n' \
-            > "/gns3volumes$i/.gns3_perms"
-    fi
-
-    mount --bind "/gns3volumes$i" "$i"
-    while IFS=: read PERMS OWNER GROUP FILE
-    do
-        [ -L "$FILE" ] || chmod "$PERMS" "$FILE"
-        chown -h "${OWNER}:${GROUP}" "$FILE"
-    done < "$i/.gns3_perms"
-done
+# Persistent volumes are bound directly at their real in-container paths by
+# the server (seeded host-side before the container is created), so there is
+# no volume mount pass here anymore.
 
 # A startup configuration for FRR is staged by the server and installed once, here: after the first
 # start has seeded /etc/frr from the image, which would otherwise overwrite it.

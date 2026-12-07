@@ -219,8 +219,9 @@ async def test_create_auto_adds_config_and_tmp_run_volumes(compute_project, mana
                 assert len(tmp_mounts) == 1
                 assert tmp_mounts[0]["Source"] == _wiring_dir(vm)
                 assert not any(t.startswith("/gns3volumes/") for t in targets)
-                vol_env = [v for v in sent["Env"] if v.startswith("GNS3_VOLUMES=")][0]
-                assert "/config" in vol_env and "/tmp/run" in vol_env
+                # volumes are declared to init.sh via GNS3_VOLUMES... no longer:
+                # direct binds need no env hand-off
+                assert not any(v.startswith("GNS3_VOLUMES=") for v in sent["Env"])
 
 
 @pytest.mark.asyncio
