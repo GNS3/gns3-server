@@ -934,11 +934,13 @@ async def test_a_closed_project_neither_shows_nor_loses_its_saved_configurations
     store = await _saved_entry(node)
     before = store.read()
     path = f"/v3/projects/{node.project.id}/startup-configurations"
+    node.project.dump()  # the nodes of a closed project are read back from this file, as dictionaries
     node.project._status = "closed"
     node.project._nodes.clear()
     empty = {"version": 1, "revision": before.revision, "selected": str(before.selected), "sets": []}
     for response in (
         await client.get(path),
+        await client.get(path + "/status"),
         await client.get(path + f"/sets/{before.selected}/export"),
         await client.put(path, json=empty),
         await client.post(path + "/sets", json={"name": "x", "revision": before.revision}),
