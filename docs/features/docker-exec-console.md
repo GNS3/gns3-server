@@ -315,43 +315,36 @@ For SR Linux, persist `/etc/opt/srlinux` (config / AAA users / TLS certs) and
 `extra_volumes`. The image also declares its own `VOLUME` directories
 (e.g. `/opt/srlinux/appmgr`), which GNS3 persists automatically.
 
-## Volume persistence with `GNS3_SKIP_INIT`
+## Volume persistence
 
-This is the one place where skipping init.sh changes behaviour beyond boot:
-`/gns3/init.sh` normally performs the volume-persistence bridge, and without it
-**nothing writes through to the host** — the container writes to its overlay
-filesystem and the data is lost on stop.
-
-init.sh (as the entrypoint) is safe because it runs **before** the
-application: for each volume it seeds the host directory with the image's
-original files on first start, then `mount --bind /gns3volumes<path> <path>`
-bridges persistent storage into place.
-
-`VendorDockerVM` cannot use that position (the NOS must own its entrypoint),
-so the same persistence is established entirely **outside the container and
-before it exists**:
+Persistent volumes are bound **directly at their real in-container paths**
+and seeded **host-side, before the container is created** — the same
+mechanism for every Docker node, with or without `GNS3_SKIP_INIT`. Nothing
+in the container calls `mount(2)` anymore, so ordinary images run without
+privileged mode (see "Privileged mode" below).
 
 ```
 create() 之前:  host dir seeded from the image (docker create + docker cp, first time only)
 create() 时:    host ──Docker bind mount──▶ /etc/opt/srlinux   (direct, at the real path)
-启动:           NOS native entrypoint — the persisted config is visible from the first process
+启动:           the persisted config is visible from the first process
 ```
 
 1. **`_prepare_volumes()`** — host-side, at `create()` time (after the image
-   is present, before the container is created). For each persistent volume
-   whose host directory lacks the `.gns3_perms` marker, a throwaway
-   `docker create` container (nothing executes) is used as a `docker cp -a`
-   source to seed the host directory with the image's original content. The
-   marker is written after the copy attempt — a volume that has it (every
-   node that ever started, on any GNS3 version) is **never re-seeded**, so
-   saved configuration is never overwritten with factory content.
+   is present, before the container is created), in the base class. For each
+   persistent volume except `/etc/network` (GNS3 generates its skeleton
+   server-side) whose host directory lacks the `.gns3_perms` marker, a
+   throwaway `docker create` container (nothing executes) is used as a
+   `docker cp -a` source to seed the host directory with the image's original
+   content. The marker is written after the copy attempt — a volume that has
+   it (every node that ever started, on any GNS3 version) is **never
+   re-seeded**, so saved configuration is never overwritten with factory
+   content.
 
-2. **`_mount_binds()` override** — the volume binds target the **real
-   in-container paths** (`/etc/opt/srlinux`) instead of `/gns3volumes<volume>`.
-   With the content seeded first, the image's files are never shadowed by an
-   empty mount, and the NOS sees its persisted configuration from the very
-   first process — no post-start mount pass that could race the NOS reading
-   its startup config (see "History: the exec-bridge race" below).
+2. **`_mount_binds()`** — the volume binds target the **real in-container
+   paths** (`/etc/opt/srlinux`); there is no `/gns3volumes<volume>` aliasing
+   and no post-start mount pass that could race the NOS reading its startup
+   config (see "History: the exec-bridge race" below). With the content
+   seeded first, the image's files are never shadowed by an empty mount.
 
 3. **Container-side `_fix_permissions()` override** — runs the same busybox
    record/chmod/chown script **inside the container (as root) on the volume
@@ -380,10 +373,25 @@ the base class just created. Without `GNS3_SKIP_INIT` the mount is kept
 
 | Phase | Normal Docker node | `VendorDockerVM` + `GNS3_SKIP_INIT` |
 |-------|--------------------|--------------------------------------|
-| create | — | `_prepare_volumes()` seeds host dirs from the image (first create only); volumes bound **directly** at their real paths |
-| start | init.sh seeds + bind-mounts + restores perms (in-container, before the app starts) | container-side `_fix_permissions` on the volume paths (skips dead containers, no restart) |
-| stop | container-side `_fix_permissions` on in-container paths (restarts an exited container) | container-side `_fix_permissions` on the volume paths (skips dead containers, no restart) |
-| volume config | `_mount_binds`: host → `/gns3volumes<path>` | `_mount_binds` override: host → `<path>` directly |
+| create | `_prepare_volumes()` seeds host dirs from the image (first create only); volumes bound **directly** at their real paths | same seeding; `/etc/network` dropped entirely |
+| start | container-side `_fix_permissions` on the volume paths | container-side `_fix_permissions` on the volume paths (skips dead containers, no restart) |
+| stop | container-side `_fix_permissions` on in-container paths | same as start |
+| volume config | `_mount_binds`: host → `<path>` directly | `_mount_binds` override: host → `<path>` directly (minus `/etc/network`) |
+
+### Privileged mode
+
+Containers run privileged only when it is still needed. The `privileged`
+template setting is a tri-state: `true` forces privileged mode, `false`
+forces NET_ADMIN-only with the default seccomp/AppArmor profiles, and unset
+(the default) resolves automatically — privileged only for containers that
+skip init.sh (systemd-based NOS images), unprivileged for everything else.
+init.sh no longer mounts anything in-container, so ordinary images no longer
+need privileged mode, which closes the container→host filesystem access of
+GNS3 issue #1944 for the default case.
+
+Host path binds — `extra_volumes` entries of the form `host:container[:ro]` —
+are gated behind the `[Docker] allow_host_binds` server setting (default
+off): binding host paths is a template-level capability for trusted users.
 
 ### Runtime ownership safety
 
@@ -561,6 +569,7 @@ ordering requirement left to verify when adopting a new NOS image.
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.8 | 2026-12-07 | De-privileging: persistent volumes are bound directly at their real in-container paths and seeded host-side at create time for every Docker node (the `_prepare_volumes` hook moved from the vendor subclass into the base class; `/etc/network` is generated server-side and never seeded). init.sh lost its volume loop, so nothing in the container calls `mount(2)` and the `GNS3_VOLUMES` env is gone. The `privileged` template setting is a tri-state (true / false / unset = auto): unset runs privileged only for containers that skip init.sh (systemd NOS); plain images run with NET_ADMIN and the default seccomp/AppArmor profiles — closing the container-to-host filesystem access of issue #1944 for the default case. Host path binds (`extra_volumes` entries `host:container[:ro]`) added behind the `[Docker] allow_host_binds` server setting (default off). |
 | 1.7 | 2026-08-22 | SKIP_INIT volume persistence rebuilt: host-side seeding at create time (`docker create` + `docker cp -a`, marker-gated so saved config is never overwritten) and direct bind mounts at the real in-container paths replace the post-start `docker exec` bridge. Root cause: the exec bridge raced the NOS reading its startup config — SR Linux read `config.json` at ~2–4 s and booted factory whenever concurrent node starts (server restart + project reload) delayed the exec past that point, while single-node stop/start and XRd (systemd touches `/xr-storage` tens of seconds in) never lost the race. New `_prepare_volumes` hook on `DockerVM`; `_fix_permissions` now targets the volume paths directly. |
 | 1.6 | 2026-08-20 | Terminal geometry and size forwarding: WS binary control frames `{"cols","rows"}` → NAWS / asyncssh resize (controller now forwards binary frames; compute intercepts them); tall 511×10000 default kept for non-NAWS clients, applied post-creation and restored on last disconnect (client size racing exec creation wins over the default); new `GNS3_CONSOLE_RESIZE=0` knob for paging CLIs (XRd) where a browser resize would break concurrent netmiko sessions on the shared exec; documented the SR Linux flicker root cause (tall rows × CPR-answering client → ~2.4× re-emitted output; rows-driven, width-independent). |
 | 1.5 | 2026-08-13 | Add appliance (`gns3a`) packaging section: 35-adapter full-chassis design, the three server-side schema fixes (DockerConsoleType, ApplianceV1_6.custom_adapters, extra_volumes passthrough), and the symbol-theme caveat (any `:/symbols/` symbol is rewritten to the category default at load). |
