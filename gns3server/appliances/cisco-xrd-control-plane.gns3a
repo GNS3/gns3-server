@@ -8,7 +8,7 @@
     "documentation_url": "https://xrdocs.io/virtual-routing/",
     "product_name": "XRd Control Plane",
     "product_url": "https://www.cisco.com/c/en/us/products/collateral/routers/ios-xrd/datasheet-c78-744298.html",
-    "registry_version": 8,
+    "registry_version": 9,
     "status": "experimental",
     "availability": "service-contract",
     "maintainer": "GNS3 Team",

@@ -8,24 +8,34 @@
     "documentation_url": "https://developer.cisco.com/docs/modeling-labs/ios-xrv-9000/",
     "product_name": "IOS XRv 9000",
     "product_url": "https://developer.cisco.com/modeling-labs/",
-    "registry_version": 4,
+    "registry_version": 8,
     "status": "experimental",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "Default username/password: admin/admin, cisco/cisco and lab/lab. There is no default configuration present. Interfaces may take several minutes to be usable after appliance boot.\n\nThe interfaces are mapped the following way:\n- NIC0: unused\n- NIC1: unused\n- NIC2: Gi0/0/0/0\n- NIC3: Gi0/0/0/1\n- NICn: Gi0/0/0/(n-2)",
-    "first_port_name": "MgmtEth0/0/CPU0/0",
-    "port_name_format": "NIC{0}",
-    "qemu": {
-        "adapter_type": "virtio-net-pci",
-        "adapters": 7,
-        "ram": 16384,
-        "cpus": 4,
-        "hda_disk_interface": "ide",
-        "arch": "x86_64",
-        "console_type": "telnet",
-        "kvm": "require",
-        "options": "-cpu host"
-    },
+    "default_username": "admin",
+    "default_password": "admin",
+    "netmiko_device_type": "cisco_xr_telnet",
+    "settings": [
+        {
+            "name": "default",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "platform": "x86_64",
+                "first_port_name": "MgmtEth0/0/CPU0/0",
+                "port_name_format": "NIC{0}",
+                "adapter_type": "virtio-net-pci",
+                "adapters": 7,
+                "ram": 16384,
+                "cpus": 4,
+                "hda_disk_interface": "ide",
+                "startup_media_profile": "cisco-iosxrv9k",
+                "console_type": "telnet",
+                "options": "-cpu host"
+            }
+        }
+    ],
     "images": [
         {
             "filename": "xrv9k-fullk9-x-25.1.1.qcow2",

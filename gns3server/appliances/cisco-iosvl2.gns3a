@@ -9,22 +9,30 @@
     "documentation_url": "https://developer.cisco.com/docs/modeling-labs/iosvl2/",
     "product_name": "IOSvL2",
     "product_url": "https://developer.cisco.com/modeling-labs/",
-    "registry_version": 4,
+    "registry_version": 8,
     "status": "stable",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "There is no default password and enable password. There is no default configuration present.",
-    "port_name_format": "Gi{1}/{0}",
-    "port_segment_size": 4,
-    "qemu": {
-        "adapter_type": "e1000",
-        "adapters": 16,
-        "ram": 768,
-        "hda_disk_interface": "virtio",
-        "arch": "x86_64",
-        "console_type": "telnet",
-        "kvm": "require"
-    },
+    "netmiko_device_type": "cisco_ios_telnet",
+    "settings": [
+        {
+            "name": "default",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "platform": "x86_64",
+                "port_name_format": "Gi{1}/{0}",
+                "port_segment_size": 4,
+                "adapter_type": "e1000",
+                "adapters": 16,
+                "ram": 768,
+                "hda_disk_interface": "virtio",
+                "startup_media_profile": "cisco-iosv",
+                "console_type": "telnet"
+            }
+        }
+    ],
     "images": [
         {
             "filename": "vios_l2-adventerprisek9-m.ssa.high_iron_20200929.qcow2",
