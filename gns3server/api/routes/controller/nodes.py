@@ -33,7 +33,6 @@ from fastapi.routing import APIRoute
 
 from gns3server import schemas
 from gns3server.api.openapi import binary_request_body, binary_response
-from gns3server.config import Config
 from gns3server.controller import Controller
 from gns3server.controller.controller_error import (
     ControllerBadRequestError,
@@ -621,6 +620,7 @@ async def create_disk_image(
     """
 
     _check_node_type(node, "qemu")
+    node.project.check_mutable("creating a QEMU disk image")
     await node.post(f"/disk_image/{disk_name}", data=disk_data.model_dump(exclude_unset=True))
 
 
@@ -639,6 +639,7 @@ async def update_disk_image(
     """
 
     _check_node_type(node, "qemu")
+    node.project.check_mutable("resizing a QEMU disk image")
     await node.put(f"/disk_image/{disk_name}", data=disk_data.model_dump(exclude_unset=True))
 
 
@@ -655,6 +656,7 @@ async def delete_disk_image(disk_name: str, node: Node = Depends(dep_node)) -> N
     """
 
     _check_node_type(node, "qemu")
+    node.project.check_mutable("deleting a QEMU disk image")
     await node.delete(f"/disk_image/{disk_name}")
 
 
@@ -748,6 +750,8 @@ async def post_file(file_path: str, request: Request, node: Node = Depends(dep_n
     Required privilege: Node.Modify
     """
 
+    node.project.check_mutable("writing node files")
+
     path = force_unix_path(file_path)
 
     # Raise error if user try to escape
@@ -774,6 +778,8 @@ async def delete_node_file(file_path: str, node: Node = Depends(dep_node)) -> No
 
     Required privilege: Node.Modify
     """
+
+    node.project.check_mutable("deleting node files")
 
     path = force_unix_path(file_path)
 
@@ -859,18 +865,15 @@ async def ws_console(
     try:
         # forward WebSocket data in both directions between the client and the compute console WebSocket
         log.info(f"Forwarding console WebSocket to '{ws_console_compute_url}'")
-        server_config = Config.instance().settings.Server
-        user = server_config.compute_username
-        password = server_config.compute_password
-        if not user:
-            raise ControllerForbiddenError("Compute username is not set")
-        user = user.strip()
-        if user and password:
-            auth = aiohttp.BasicAuth(user, password.get_secret_value(), "utf-8")
-        else:
-            auth = aiohttp.BasicAuth(user, "")
+        # authenticate with the credentials of this compute, not with the local server
+        # credentials: they only match for the local compute
+        headers = {}
+        if compute.auth_header:
+            headers["Authorization"] = compute.auth_header
         ssl_context = Controller.instance().ssl_context()
-        async with HTTPClient.get_client().ws_connect(ws_console_compute_url, auth=auth, ssl_context=ssl_context) as ws:
+        async with HTTPClient.get_client().ws_connect(
+            ws_console_compute_url, headers=headers, ssl_context=ssl_context
+        ) as ws:
             tasks = [
                 asyncio.ensure_future(ws_receive(ws)),
                 asyncio.ensure_future(ws_send(ws)),
@@ -957,19 +960,14 @@ async def vnc_console(
     try:
         # forward WebSocket data in both directions between the client and the compute VNC console WebSocket
         log.info(f"Forwarding VNC console WebSocket to '{vnc_console_compute_url}'")
-        server_config = Config.instance().settings.Server
-        user = server_config.compute_username
-        password = server_config.compute_password
-        if not user:
-            raise ControllerForbiddenError("Compute username is not set")
-        user = user.strip()
-        if user and password:
-            auth = aiohttp.BasicAuth(user, password.get_secret_value(), "utf-8")
-        else:
-            auth = aiohttp.BasicAuth(user, "")
+        # authenticate with the credentials of this compute, not with the local server
+        # credentials: they only match for the local compute
+        headers = {}
+        if compute.auth_header:
+            headers["Authorization"] = compute.auth_header
         ssl_context = Controller.instance().ssl_context()
         async with HTTPClient.get_client().ws_connect(
-            vnc_console_compute_url, auth=auth, ssl_context=ssl_context
+            vnc_console_compute_url, headers=headers, ssl_context=ssl_context
         ) as ws:
             tasks = [
                 asyncio.ensure_future(vnc_receive(ws)),

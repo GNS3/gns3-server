@@ -33,7 +33,7 @@ import json
 import uuid
 from typing import Any, Dict
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 
 def _ensure_string(content: Any) -> str:
@@ -44,6 +44,28 @@ def _ensure_string(content: Any) -> str:
         return json.dumps(content, ensure_ascii=False, indent=2)
     else:
         return str(content)
+
+
+def _flatten_content(content: Any) -> str:
+    """Flatten message content to plain display text.
+
+    Current providers return content as a list of typed blocks instead of a
+    string (Anthropic native content blocks, the OpenAI Responses API), and
+    that shape is what gets stored in the checkpoints. The history API speaks
+    OpenAI-compatible string content, so text blocks are joined in order and
+    non-text blocks (tool_use, thinking, signatures) contribute nothing.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return _ensure_string(content)
 
 
 def convert_langchain_to_openai(lc_message) -> Dict[str, Any]:
@@ -72,10 +94,10 @@ def convert_langchain_to_openai(lc_message) -> Dict[str, Any]:
 
     # Convert based on message type
     if isinstance(lc_message, HumanMessage):
-        return {**base_msg, "role": "user", "content": lc_message.content}
+        return {**base_msg, "role": "user", "content": _flatten_content(lc_message.content)}
 
     elif isinstance(lc_message, AIMessage):
-        msg = {**base_msg, "role": "assistant", "content": lc_message.content}
+        msg = {**base_msg, "role": "assistant", "content": _flatten_content(lc_message.content)}
 
         # Handle tool calls - convert to OpenAI format
         if hasattr(lc_message, "tool_calls") and lc_message.tool_calls:
@@ -107,124 +129,8 @@ def convert_langchain_to_openai(lc_message) -> Dict[str, Any]:
         }
 
     elif isinstance(lc_message, SystemMessage):
-        return {**base_msg, "role": "system", "content": lc_message.content}
+        return {**base_msg, "role": "system", "content": _flatten_content(lc_message.content)}
 
     else:
         # Fallback for unknown message types
         return {**base_msg, "role": "unknown", "content": str(lc_message)}
-
-
-def convert_openai_to_langchain(msg: Dict[str, Any]):
-    """
-    Convert OpenAI-compatible format to LangChain message.
-
-    Args:
-        msg: Dictionary in OpenAI-compatible format
-
-    Returns:
-        LangChain message
-    """
-    role = msg.get("role", "user")
-    content = msg.get("content", "")
-
-    if role == "user":
-        return HumanMessage(content=content, id=msg.get("id"))
-
-    elif role == "assistant":
-        ai_msg = AIMessage(content=content, id=msg.get("id"))
-
-        # Restore tool calls if present
-        if "tool_calls" in msg and msg["tool_calls"]:
-            tool_calls: list[ToolCall] = []
-            for tc in msg["tool_calls"]:
-                tool_calls.append(
-                    {
-                        "id": tc.get("id", str(uuid.uuid4())),
-                        "name": tc.get("function", {}).get("name", ""),
-                        "args": tc.get("function", {}).get("arguments", {}),
-                    }
-                )
-            ai_msg.tool_calls = tool_calls
-
-        return ai_msg
-
-    elif role == "tool":
-        return ToolMessage(
-            content=content,
-            name=msg.get("name", ""),
-            tool_call_id=msg.get("tool_call_id", ""),
-        )
-
-    elif role == "system":
-        return SystemMessage(content=content)
-
-    else:
-        # Fallback to HumanMessage for unknown roles
-        return HumanMessage(content=content)
-
-
-def convert_stream_event_to_openai(event: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Convert LangGraph streaming event to OpenAI-compatible format.
-
-    Args:
-        event: LangGraph streaming event
-
-    Returns:
-        Dictionary in OpenAI-compatible streaming response format
-    """
-    event_type = event.get("event", "")
-
-    if event_type == "on_chat_model_stream":
-        chunk = event.get("data", {}).get("chunk", {})
-        content = getattr(chunk, "content", "")
-
-        if content:
-            return {
-                "type": "content",
-                "content": content,
-                "message_id": event.get("metadata", {}).get("msg_id"),
-            }
-
-        # Check for tool call chunks
-        if hasattr(chunk, "tool_call_chunks") and chunk.tool_call_chunks:
-            for tc_chunk in chunk.tool_call_chunks:
-                tc_id = getattr(tc_chunk, "id", None)
-                tc_name = getattr(tc_chunk, "name", None)
-                tc_args = getattr(tc_chunk, "args", None)
-
-                if tc_id:
-                    return {
-                        "type": "tool_call",
-                        "tool_call": {
-                            "id": tc_id,
-                            "type": "function",
-                            "function": {
-                                "name": tc_name or "",
-                                "arguments": tc_args or "",
-                            },
-                        },
-                    }
-
-    elif event_type == "on_tool_start":
-        return {
-            "type": "tool_start",
-            "tool_name": event.get("name", ""),
-            "metadata": event.get("metadata", {}),
-        }
-
-    elif event_type == "on_tool_end":
-        tool_output = event.get("data", {}).get("output", "")
-        # Convert dict or list output to JSON string for serialization
-        if isinstance(tool_output, (dict, list)):
-            tool_output = json.dumps(tool_output, ensure_ascii=False, indent=2)
-
-        return {
-            "type": "tool_end",
-            "tool_output": tool_output,
-            "tool_name": event.get("name", ""),
-            "metadata": event.get("metadata", {}),
-        }
-
-    # Default empty response
-    return {"type": "unknown"}

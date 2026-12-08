@@ -24,7 +24,6 @@ import re
 import shutil
 import stat
 import struct
-import sys
 import tempfile
 
 import asyncssh
@@ -34,7 +33,6 @@ from fastapi import WebSocketDisconnect
 from gns3server.compute.compute_error import ComputeError
 from gns3server.compute.ubridge.hypervisor import Hypervisor
 from gns3server.compute.ubridge.ubridge_error import UbridgeError
-from gns3server.utils.interfaces import interfaces
 
 from ..compute.port_manager import PortManager
 from ..utils.asyncio import locking, wait_run_in_executor
@@ -97,8 +95,8 @@ class BaseNode:
         self._wrap_console = wrap_console
         self._wrap_aux = wrap_aux
         self._wrapper_telnet_servers = []
-        self._wrap_console_reader = None
-        self._wrap_console_writer = None
+        self._configuration_console_proxy = None
+        self._wrap_console_writers = []
         self._internal_console_port = None
         self._internal_aux_port = None
         self._custom_adapters = []
@@ -161,10 +159,10 @@ class BaseNode:
                 self._aux = self._manager.port_manager.get_free_tcp_port(self._project)
 
         if self._wrap_console:
-            self._internal_console_port = self._manager.port_manager.get_free_tcp_port(self._project)
+            self._internal_console_port = self._free_internal_port()
 
         if self._wrap_aux:
-            self._internal_aux_port = self._manager.port_manager.get_free_tcp_port(self._project)
+            self._internal_aux_port = self._free_internal_port()
 
         log.debug(f"{self.manager.module_name}: {self.name} [{self.id}] initialized. Console port {self._console}")
 
@@ -440,6 +438,22 @@ class BaseNode:
 
         return vnc_console_start_port_range, vnc_console_end_port_range
 
+    def _free_internal_port(self):
+        """A port for the appliance's own console behind the proxy.
+
+        Taken above the console range, so that it never takes a console saved for a node still to be loaded.
+        """
+        start = self._manager.port_manager.console_port_range[1] + 1
+        if start > 65535:
+            return self._manager.port_manager.get_free_tcp_port(self._project)
+        return self._manager.port_manager.get_free_tcp_port(
+            self._project, port_range_start=start, port_range_end=min(start + 4999, 65535)
+        )
+
+    def _internal_console_host(self):
+        """Where the appliance's own console listens."""
+        return "127.0.0.1"
+
     async def _wrap_console_proxy(self, internal_port, external_port, console_type):
         """
         Start a console proxy allowing multiple external clients to be
@@ -449,28 +463,27 @@ class BaseNode:
         remaining_trial = 60
         while True:
             try:
-                (self._wrap_console_reader, self._wrap_console_writer) = await asyncio.open_connection(
-                    host="127.0.0.1", port=internal_port
-                )
+                (reader, writer) = await asyncio.open_connection(host=self._internal_console_host(), port=internal_port)
                 break
             except (OSError, ConnectionRefusedError) as e:
                 if remaining_trial <= 0:
                     raise e
             await asyncio.sleep(0.1)
             remaining_trial -= 1
+        self._wrap_console_writers.append(writer)
         if console_type == "telnet":
-            await AsyncioTelnetServer.write_client_intro(self._wrap_console_writer, echo=True)
-            server = AsyncioTelnetServer(
-                reader=self._wrap_console_reader, writer=self._wrap_console_writer, binary=True, echo=True
-            )
+            await AsyncioTelnetServer.write_client_intro(writer, echo=True)
+            server = AsyncioTelnetServer(reader=reader, writer=writer, binary=True, echo=True)
         elif console_type == "ssh":
-            server = AsyncioSSHServer(reader=self._wrap_console_reader, writer=self._wrap_console_writer)
+            server = AsyncioSSHServer(reader=reader, writer=writer)
         else:
             raise NodeError(f"Console wrapper does not support type {console_type}")
 
         # warning: this will raise OSError exception if there is a problem...
         proxy_server = await server.start(self._manager.port_manager.console_host, external_port)
         self._wrapper_telnet_servers.append(proxy_server)
+        if external_port == self.console:
+            self._configuration_console_proxy = server
 
     async def start_wrap_console(self):
         """
@@ -478,29 +491,36 @@ class BaseNode:
         to be connected at the same time
         """
 
-        if self._wrap_console and self._console_type in ("telnet", "ssh"):
-            await self._wrap_console_proxy(self._internal_console_port, self.console, self._console_type)
-            log.info(
-                f"New {self._console_type.upper()} proxy server for console started "
-                f"(internal port = {self._internal_console_port}, external port = {self.console})"
-            )
+        try:
+            if self._wrap_console and self._console_type in ("telnet", "ssh"):
+                await self._wrap_console_proxy(self._internal_console_port, self.console, self._console_type)
+                log.info(
+                    f"New {self._console_type.upper()} proxy server for console started "
+                    f"(internal port = {self._internal_console_port}, external port = {self.console})"
+                )
 
-        if self._wrap_aux and self._aux_type in ("telnet", "ssh"):
-            await self._wrap_console_proxy(self._internal_aux_port, self.aux, self._aux_type)
-            log.info(
-                f"New {self._aux_type.upper()} proxy server for auxiliary console started "
-                f"(internal port = {self._internal_aux_port}, external port = {self.aux})"
-            )
+            if self._wrap_aux and self._aux_type in ("telnet", "ssh"):
+                await self._wrap_console_proxy(self._internal_aux_port, self.aux, self._aux_type)
+                log.info(
+                    f"New {self._aux_type.upper()} proxy server for auxiliary console started "
+                    f"(internal port = {self._internal_aux_port}, external port = {self.aux})"
+                )
+        except BaseException:
+            await self.stop_wrap_console()
+            raise
 
     async def stop_wrap_console(self):
         """
         Stops the console proxy servers.
         """
 
-        if self._wrap_console_writer:
-            self._wrap_console_writer.close()
+        self._configuration_console_proxy = None
+        writers, self._wrap_console_writers = self._wrap_console_writers, []
+        for writer in writers:
+            writer.close()
+        for writer in writers:
             try:
-                await self._wrap_console_writer.wait_closed()
+                await writer.wait_closed()
             except (ConnectionResetError, BrokenPipeError, OSError):
                 # Connection already closed, ignore error
                 pass
@@ -549,6 +569,18 @@ class BaseNode:
         ssh_connection = None
         ssh_process = None
 
+        async def close_console_transport():
+            if ssh_process:
+                ssh_process.close()
+            if ssh_connection:
+                ssh_connection.close()
+                with contextlib.suppress(ConnectionError, OSError, asyncssh.Error):
+                    await ssh_connection.wait_closed()
+            elif telnet_writer:
+                telnet_writer.close()
+                with contextlib.suppress(ConnectionError, OSError):
+                    await telnet_writer.wait_closed()
+
         try:
             host = self._manager.port_manager.console_host
             if self._console_type == "ssh":
@@ -576,6 +608,10 @@ class BaseNode:
             await websocket.close(code=1000)
             log.warning(f"Cannot connect to node {self.name} console server: {e}")
             return
+        finally:
+            if telnet_writer is None:
+                # SSH can connect before opening its terminal fails or is cancelled.
+                await close_console_transport()
 
         def _parse_terminal_size_message(data: bytes):
             """
@@ -673,26 +709,22 @@ class BaseNode:
         # keep forwarding websocket data in both direction
         aws = [asyncio.create_task(ws_forward(telnet_writer)), asyncio.create_task(telnet_forward(telnet_reader))]
 
-        done, pending = await asyncio.wait(aws, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            if task.exception():
-                log.warning(
-                    f"Exception while forwarding WebSocket data to "
-                    f"{self._console_type.upper()} server: {task.exception()!r}"
-                )
-        for task in pending:
-            task.cancel()
-
-        if ssh_connection:
-            if ssh_process:
-                ssh_process.close()
-            ssh_connection.close()
-            await ssh_connection.wait_closed()
-
-        if telnet_writer and hasattr(telnet_writer, "close"):
-            telnet_writer.close()
-            if hasattr(telnet_writer, "wait_closed"):
-                await telnet_writer.wait_closed()
+        try:
+            done, _ = await asyncio.wait(aws, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if not task.cancelled() and task.exception():
+                    log.warning(
+                        f"Exception while forwarding WebSocket data to "
+                        f"{self._console_type.upper()} server: {task.exception()!r}"
+                    )
+        finally:
+            for task in aws:
+                if not task.done():
+                    task.cancel()
+            try:
+                await asyncio.gather(*aws, return_exceptions=True)
+            finally:
+                await close_console_transport()
 
     async def start_vnc_websocket_console(self, websocket):
         """
@@ -1491,28 +1523,15 @@ class BaseNode:
             except UbridgeError as e:
                 log.warning(f"Could not resume markers on node {self._id}: {e}")
 
-    async def _add_ubridge_ethernet_connection(self, bridge_name, ethernet_interface, block_host_traffic=False):
+    async def _add_ubridge_ethernet_connection(self, bridge_name, ethernet_interface):
         """
         Creates a connection with an Ethernet interface in uBridge.
 
         :param bridge_name: bridge name in uBridge
         :param ethernet_interface: Ethernet interface name
-        :param block_host_traffic: block network traffic originating from the host OS (Windows only)
         """
 
-        if sys.platform.startswith("linux") and block_host_traffic is False:
-            # on Linux we use RAW sockets by default excepting if host traffic must be blocked
-            await self._ubridge_send(f'bridge add_nio_linux_raw {bridge_name} "{ethernet_interface}"')
-        else:
-            # on other platforms we just rely on the pcap library
-            await self._ubridge_send(f'bridge add_nio_ethernet {bridge_name} "{ethernet_interface}"')
-            source_mac = None
-            for interface in interfaces():
-                if interface["name"] == ethernet_interface:
-                    source_mac = interface["mac_address"]
-            if source_mac:
-                await self._ubridge_send(f'bridge set_pcap_filter {bridge_name} "not ether src {source_mac}"')
-                log.info(f"PCAP filter applied on '{ethernet_interface}' for source MAC {source_mac}")
+        await self._ubridge_send(f'bridge add_nio_linux_raw {bridge_name} "{ethernet_interface}"')
 
     def _create_local_udp_tunnel(self):
         """
@@ -1561,5 +1580,7 @@ class BaseNode:
         if self.custom_adapters:
             for custom_adapter in self.custom_adapters:
                 if custom_adapter["adapter_number"] == adapter_number:
-                    return custom_adapter
+                    # settings left unset are null (e.g. "adapter_type" when only the
+                    # port is renamed): drop them so callers fall back to the node's own
+                    return {key: value for key, value in custom_adapter.items() if value is not None}
         return {}

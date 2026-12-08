@@ -47,14 +47,13 @@ Copilot-side callers build the context with :func:`build_gns3_ctx`, which
 pulls the request-scoped user JWT from the context variables.
 """
 
-import hashlib
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from gns3server.agent.gns3_copilot.gns3_client.connector import Gns3Connector
 from gns3server.services import access_ticket_service
-from gns3server.services.access_tickets import DEFAULT_TICKET_TTL
 from gns3server.utils.drawings import build_ellipse_svg, build_rectangle_svg, build_text_svg
 
 log = logging.getLogger(__name__)
@@ -179,6 +178,28 @@ def _filter_link_response(link: dict, fields: list[str] | None = None) -> dict:
     return {k: link[k] for k in fields if k in link}
 
 
+def coerce_json_list(value: Any) -> Any:
+    """
+    Coerce a JSON-encoded list string into a real list.
+
+    Models sometimes emit a list argument as a JSON string — node_ids
+    '["a", "b"]' instead of a real array — even though the tool schema
+    declares an array and the copilot path never schema-validates it.
+    Parsing it here keeps an unambiguous request runnable. Lists pass
+    through untouched; anything unparseable is returned as-is so the
+    caller's isinstance check rejects it with its usual self-correcting
+    message.
+    """
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value
+        if isinstance(parsed, list):
+            return parsed
+    return value
+
+
 def _normalize_link_nodes(nodes) -> list[dict[str, Any]]:
     """
     Normalize link node entries, accepting both standard object format and
@@ -190,6 +211,7 @@ def _normalize_link_nodes(nodes) -> list[dict[str, Any]]:
     Returns the normalized list, or raises ValueError with a clear message
     on format errors so the AI can self-correct.
     """
+    nodes = coerce_json_list(nodes)
     if not nodes:
         return nodes
     if not isinstance(nodes, list):
@@ -230,7 +252,7 @@ def get_nodes_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[
         return {"error": "project_id is required"}
     conn = _get_connector(gns3_ctx)
     nodes = conn.http_call("get", f"{conn.base_url}/projects/{project_id}/nodes").json()
-    fields = params.get("fields")
+    fields = coerce_json_list(params.get("fields"))
     if fields:
         if not isinstance(fields, list):
             return {"error": 'fields must be a list of field names, e.g. ["name", "status"]'}
@@ -252,7 +274,7 @@ def get_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[s
     conn = _get_connector(gns3_ctx)
     node = conn.http_call("get", f"{conn.base_url}/projects/{project_id}/nodes/{node_id}").json()
 
-    fields = params.get("fields")
+    fields = coerce_json_list(params.get("fields"))
     if fields:
         if not isinstance(fields, list):
             return {"error": 'fields must be a list of field names, e.g. ["name", "status"]'}
@@ -285,7 +307,7 @@ def start_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
-    node_ids = params.get("node_ids")
+    node_ids = coerce_json_list(params.get("node_ids"))
     if node_ids:
         if not isinstance(node_ids, list):
             return {"error": "node_ids must be a list"}
@@ -303,7 +325,7 @@ def stop_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
-    node_ids = params.get("node_ids")
+    node_ids = coerce_json_list(params.get("node_ids"))
     if node_ids:
         if not isinstance(node_ids, list):
             return {"error": "node_ids must be a list"}
@@ -321,7 +343,7 @@ def suspend_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> di
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
-    node_ids = params.get("node_ids")
+    node_ids = coerce_json_list(params.get("node_ids"))
     if node_ids:
         if not isinstance(node_ids, list):
             return {"error": "node_ids must be a list"}
@@ -341,11 +363,11 @@ def create_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dic
     if not project_id:
         return {"error": "project_id is required"}
 
-    fields = params.get("fields")
+    fields = coerce_json_list(params.get("fields"))
     if fields is not None and not isinstance(fields, list):
         return {"error": 'fields must be a list, e.g. ["node_id", "name"]'}
 
-    nodes = params.get("nodes")
+    nodes = coerce_json_list(params.get("nodes"))
     # Batch mode: nodes=[{template_id?, x, y, name?, compute_id?}]
     # When top-level template_id is set, it applies to all nodes as a default
     if nodes is not None:
@@ -408,7 +430,7 @@ def delete_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dic
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
-    node_ids = params.get("node_ids")
+    node_ids = coerce_json_list(params.get("node_ids"))
     if node_ids:
         if not isinstance(node_ids, list):
             return {"error": "node_ids must be a list"}
@@ -446,56 +468,6 @@ def update_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dic
 
     url = f"{conn.base_url}/projects/{project_id}/nodes/{node_id}"
     return conn.http_call("put", url, json_data=update_data).json()
-
-
-def get_node_console_info_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
-    project_id = params.get("project_id")
-    node_id = params.get("node_id")
-    if not project_id or not node_id:
-        return {"error": "project_id and node_id are required"}
-    conn = _get_connector(gns3_ctx)
-    node = conn.http_call("get", f"{conn.base_url}/projects/{project_id}/nodes/{node_id}").json()
-
-    console_type = node.get("console_type", "unknown")
-    # Short-lived console ticket (10 min, multi-use, bound to this node's
-    # console endpoints). Deliberately a short random string instead of a JWT:
-    # LLM clients retype this URL into shell commands and reliably corrupted
-    # the ~200-char JWT previously embedded here (dropped header segment →
-    # "Missing 'alg' value in header" on the server).
-    username = gns3_ctx.get("jwt_username")
-    ticket = (
-        access_ticket_service.mint(
-            username,
-            token_version=gns3_ctx.get("jwt_token_version", 0),
-            project_id=project_id,
-            node_id=node_id,
-        )
-        if username
-        else None
-    )
-    raw_url = f"{gns3_ctx['server_url']}/v3/projects/{project_id}/nodes/{node_id}/console/ws"
-    if ticket:
-        raw_url += f"?token={ticket}"
-    # Convert http scheme to ws for direct websocat usage
-    ws_url = raw_url.replace("https://", "wss://").replace("http://", "ws://")
-
-    result = {
-        "node_id": node_id,
-        "node_name": node.get("name"),
-        "console_type": console_type,
-        "ws_url": ws_url,
-        "command": f"websocat -t --no-close {ws_url}",
-    }
-    if ticket:
-        # Fingerprint of the minted token: compare it against what actually reached the
-        # server (logged on WebSocket auth rejection) to detect copy corruption, and
-        # re-request the URL once token_ttl_seconds has elapsed.
-        result["token_sha256_prefix"] = hashlib.sha256(ticket.encode()).hexdigest()[:8]
-        result["token_ttl_seconds"] = DEFAULT_TICKET_TTL
-    if console_type in ("vnc",) and ticket:
-        # Same node binding covers the vnc endpoint (identical path params)
-        result["vnc_url"] = f"/v3/projects/{project_id}/nodes/{node_id}/console/vnc?token={ticket}"
-    return result
 
 
 # ── Node file handlers ────────────────────────────────────────────────────
@@ -670,7 +642,7 @@ def get_links_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[
         return {"error": "project_id is required"}
     conn = _get_connector(gns3_ctx)
     links = conn.http_call("get", f"{conn.base_url}/projects/{project_id}/links").json()
-    fields = params.get("fields")
+    fields = coerce_json_list(params.get("fields"))
     if fields:
         if not isinstance(fields, list):
             return {"error": 'fields must be a list, e.g. ["link_id", "nodes"]'}
@@ -714,11 +686,11 @@ def create_link_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dic
     if not project_id:
         return {"error": "project_id is required"}
 
-    fields = params.get("fields")
+    fields = coerce_json_list(params.get("fields"))
     if fields is not None and not isinstance(fields, list):
         return {"error": 'fields must be a list, e.g. ["link_id", "nodes"]'}
 
-    links = params.get("links")
+    links = coerce_json_list(params.get("links"))
     # Batch mode: links=[{nodes, link_type?, filters?, suspend?}]
     if links is not None:
         if not isinstance(links, list) or not links:
@@ -769,7 +741,7 @@ def delete_link_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dic
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
-    link_ids = params.get("link_ids")
+    link_ids = coerce_json_list(params.get("link_ids"))
     if link_ids:
         if not isinstance(link_ids, list):
             return {"error": "link_ids must be a list"}
@@ -816,7 +788,7 @@ def reset_link_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
-    link_ids = params.get("link_ids")
+    link_ids = coerce_json_list(params.get("link_ids"))
     if link_ids:
         if not isinstance(link_ids, list):
             return {"error": "link_ids must be a list"}
@@ -861,7 +833,7 @@ def start_capture_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> d
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
-    link_ids = params.get("link_ids")
+    link_ids = coerce_json_list(params.get("link_ids"))
     if link_ids:
         if not isinstance(link_ids, list):
             return {"error": "link_ids must be a list"}
@@ -896,7 +868,7 @@ def stop_capture_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> di
     project_id = params.get("project_id")
     if not project_id:
         return {"error": "project_id is required"}
-    link_ids = params.get("link_ids")
+    link_ids = coerce_json_list(params.get("link_ids"))
     if link_ids:
         if not isinstance(link_ids, list):
             return {"error": "link_ids must be a list"}
@@ -931,7 +903,7 @@ def download_capture_file_handler(params: dict[str, Any], gns3_ctx: dict[str, An
             entry["curl_command"] = f"curl -L -o capture_{link_id}.pcap '{url}'"
         return entry
 
-    link_ids = params.get("link_ids")
+    link_ids = coerce_json_list(params.get("link_ids"))
     if link_ids:
         if not isinstance(link_ids, list):
             return {"error": "link_ids must be a list"}

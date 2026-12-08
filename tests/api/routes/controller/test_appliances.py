@@ -49,6 +49,17 @@ class TestApplianceRoutes:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["appliance_id"] == appliance_id
 
+    async def test_appliance_keeps_startup_media_profile(
+        self, app: FastAPI, client: AsyncClient, controller: Controller
+    ) -> None:
+
+        await controller.appliance_manager.install_builtin_appliances()
+        controller.appliance_manager.load_appliances()
+        appliance_id = "3bf492b6-5717-4257-9bfd-b34617c6f133"  # Cisco IOSv appliance
+        response = await client.get(app.url_path_for("get_appliance", appliance_id=appliance_id))
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["settings"][0]["template_properties"]["startup_media_profile"] == "cisco-iosv"
+
     async def test_docker_appliance_install(self, app: FastAPI, client: AsyncClient) -> None:
 
         appliance_id = "fc520ae2-a4e5-48c3-9a13-516bb2e94668"  # Alpine Linux appliance
@@ -130,4 +141,4 @@ class TestApplianceRoutes:
             app.url_path_for("add_appliance_version", appliance_id=appliance_id),
             json={"name": "bad", "registry_version": 7, "images": {"hda_disk_image": "empty99G.qcow2"}},
         )
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

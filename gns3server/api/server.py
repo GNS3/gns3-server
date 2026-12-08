@@ -123,7 +123,7 @@ def get_application() -> FastAPI:
 
 app = get_application()
 
-# Register MCP SSE transport routes (Starlette-level, for raw ASGI access)
+# Register MCP Streamable HTTP transport route (Starlette-level, for raw ASGI access)
 if MCP_AVAILABLE:
     mcp.register_starlette_routes(app)
 
@@ -134,6 +134,8 @@ unicorn_exit_handler = UvicornServer.handle_exit
 
 def handle_exit(*args, **kwargs):
     app.state.exiting = True
+    # The compute API is a mounted sub-app with its own State object.
+    compute_api.state.exiting = True
     unicorn_exit_handler(*args, **kwargs)
 
 

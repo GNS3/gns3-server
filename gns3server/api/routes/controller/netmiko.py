@@ -25,6 +25,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from gns3server import schemas
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import NETMIKO_DEVICE_TYPE_ALLOWLIST
 
 from .dependencies.authentication import get_current_active_user
 
@@ -40,12 +41,17 @@ _device_types_cache: Optional[schemas.NetmikoDeviceTypeList] = None
 
 def _load_netmiko_device_types() -> schemas.NetmikoDeviceTypeList:
     """
-    Build the list of device types supported by the installed Netmiko library.
+    Build the list of device types usable over GNS3 console paths, from the
+    curated allowlist (see gns3server.agent.gns3_copilot.utils.netmiko_device_types).
+
+    The raw Netmiko CLASS_MAPPER is not exposed: most of its platform types
+    connect over SSH and can never work against the Telnet serial console
+    that GNS3 device command runners target.
 
     Imports Netmiko and the GNS3-copilot custom drivers (which register
     additional 'gns3_*' device types into Netmiko's CLASS_MAPPER on import),
-    then filters out the '<type>_ssh' aliases and the 'autodetect'
-    pseudo device type.
+    then intersects the allowlist with the installed CLASS_MAPPER: entries
+    dropped by a Netmiko upgrade disappear until the allowlist is updated.
 
     Raises:
         ImportError: If Netmiko is not installed (ai-features extra).
@@ -63,18 +69,24 @@ def _load_netmiko_device_types() -> schemas.NetmikoDeviceTypeList:
     # imported them yet); failures are logged by the package itself, do not
     # fail the whole endpoint.
     try:
-        pass
+        importlib.import_module("gns3server.agent.gns3_copilot.utils.custom_netmiko")
     except Exception as e:
         log.warning(f"Could not register GNS3-copilot custom Netmiko drivers: {e}")
 
-    # Custom drivers all use the 'gns3_' prefix by convention, which is more
-    # reliable than diffing CLASS_MAPPER around the import: the drivers may
-    # already be registered when the copilot package got imported at startup.
-    device_types = [
-        schemas.NetmikoDeviceType(name=name, telnet="_telnet" in name, custom=name.startswith("gns3_"))
-        for name in sorted(sd.CLASS_MAPPER.keys())
-        if not name.endswith("_ssh") and name != "autodetect"
-    ]
+    device_types = []
+    for entry in NETMIKO_DEVICE_TYPE_ALLOWLIST:
+        if entry.name not in sd.CLASS_MAPPER:
+            log.warning(
+                f"Allowlisted Netmiko device type '{entry.name}' is not provided by the installed "
+                f"Netmiko version; skipping it"
+            )
+            continue
+        device_types.append(
+            schemas.NetmikoDeviceType(
+                name=entry.name, telnet="_telnet" in entry.name, custom=entry.custom, note=entry.note
+            )
+        )
+    device_types.sort(key=lambda device_type: device_type.name)
     return schemas.NetmikoDeviceTypeList(netmiko_version=netmiko.__version__, device_types=device_types)
 
 
@@ -83,7 +95,7 @@ def _load_netmiko_device_types() -> schemas.NetmikoDeviceTypeList:
 )
 def get_netmiko_device_types() -> schemas.NetmikoDeviceTypeList:
     """
-    Return the device types supported by the Netmiko library installed on this server.
+    Return the Netmiko device types that are usable over GNS3 console paths.
 
     Required privilege: None (authenticated users only)
     """

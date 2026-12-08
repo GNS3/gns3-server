@@ -23,6 +23,7 @@ import logging
 import socket
 import sys
 from asyncio import timeout as asynctimeout
+from typing import Optional
 
 import aiohttp
 from fastapi import HTTPException
@@ -134,12 +135,14 @@ class Compute:
             if password:
                 self._password = password
                 try:
-                    self._auth = aiohttp.BasicAuth(self._user, self._password.get_secret_value(), "utf-8")
+                    self._auth = aiohttp.encode_basic_auth(
+                        self._user, self._password.get_secret_value(), encoding="utf-8"
+                    )
                 except ValueError as e:
                     log.error(str(e))
             else:
                 self._password = None
-                self._auth = aiohttp.BasicAuth(self._user, "")
+                self._auth = aiohttp.encode_basic_auth(self._user, "", encoding="utf-8")
 
     def set_last_error(self, msg):
         """
@@ -219,6 +222,13 @@ class Compute:
         return self._connected
 
     @property
+    def last_error(self):
+        """
+        :returns: Last connection error, or None
+        """
+        return self._last_error
+
+    @property
     def id(self):
         """
         :returns: Compute identifier (string)
@@ -294,6 +304,15 @@ class Compute:
         self._set_auth(self._user, value)
 
     @property
+    def auth_header(self) -> Optional[str]:
+        """
+        Value for the Authorization header when sending requests to this compute,
+        or None when the compute has no user configured.
+        """
+
+        return self._auth
+
+    @property
     def cpu_usage_percent(self):
         return self._cpu_usage_percent
 
@@ -353,7 +372,10 @@ class Compute:
         """
 
         url = self._getUrl(f"/projects/{project.id}/files/{path}")
-        response = await self._session().request("GET", url, auth=self._auth)
+        request_options = {"auth": None}
+        if self._auth:
+            request_options["headers"] = {"Authorization": self._auth}
+        response = await self._session().request("GET", url, **request_options)
         if response.status == 404:
             raise ControllerNotFoundError(f"{path} not found on compute")
         return response
@@ -368,7 +390,10 @@ class Compute:
         """
 
         url = self._getUrl(f"/{image_type}/images/{image}")
-        response = await self._session().request("GET", url, auth=self._auth)
+        request_options = {"auth": None}
+        if self._auth:
+            request_options["headers"] = {"Authorization": self._auth}
+        response = await self._session().request("GET", url, **request_options)
         if response.status == 404:
             raise ControllerNotFoundError(f"{image} not found on compute")
         return response
@@ -383,8 +408,6 @@ class Compute:
         # a manually disconnected compute is not lazily reconnected either: the
         # request fails like for any unreachable compute
         if not self._connected and not self._manual_disconnect and not dont_connect:
-            if self._id == "vm" and not self._controller.gns3vm.running:
-                await self._controller.gns3vm.start()
             await self.connect()
         if not self._connected and not dont_connect:
             raise ComputeError(f"Cannot connect to compute '{self._name}' with request {method} {path}")
@@ -525,7 +548,10 @@ class Compute:
 
         ws_url = self._getUrl("/notifications/ws")
         try:
-            async with self._session().ws_connect(ws_url, auth=self._auth, heartbeat=10) as ws:
+            connection_options = {"heartbeat": 10}
+            if self._auth:
+                connection_options["headers"] = {"Authorization": self._auth}
+            async with self._session().ws_connect(ws_url, **connection_options) as ws:
                 log.info(f"Connected to compute '{self._id}' WebSocket '{ws_url}'")
                 async for response in ws:
                     if response.type == aiohttp.WSMsgType.TEXT:
@@ -600,6 +626,8 @@ class Compute:
         async with asynctimeout(delay=timeout):
             url = self._getUrl(path)
             headers = {"content-type": "application/json"}
+            if self._auth:
+                headers["Authorization"] = self._auth
             chunked = None
             if data == {}:
                 data = None
@@ -624,13 +652,12 @@ class Compute:
                 else:
                     data = json.dumps(data).encode("utf-8")
         try:
-            log.debug(f"Attempting request to compute: {method} {url} {headers}")
+            log.debug(f"Attempting request to compute: {method} {url}")
             response = await self._session().request(
                 method,
                 url,
                 headers=headers,
                 data=data,
-                auth=self._auth,
                 params=params,
                 chunked=chunked,
                 timeout=timeout,
@@ -723,13 +750,13 @@ class Compute:
     async def delete(self, path, **kwargs):
         return await self.http_query("DELETE", path, **kwargs)
 
-    async def forward(self, method, type, path, data=None):
+    async def forward(self, method, type, path, data=None, params=None):
         """
         Forward a call to the emulator on compute
         """
         try:
             action = f"/{type}/{path}"
-            res = await self.http_query(method, action, data=data, timeout=None)
+            res = await self.http_query(method, action, data=data, timeout=None, params=params)
         except aiohttp.ServerDisconnectedError:
             raise ControllerError(f"Connection lost to {self._id} during {method} {action}")
         return res.json

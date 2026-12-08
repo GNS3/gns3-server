@@ -30,8 +30,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gns3server import schemas
 from gns3server.api.routes.controller.dependencies.authentication import get_current_active_user
 from gns3server.controller import Config, Controller
+from gns3server.db.models import User
 from gns3server.db.repositories.images import ImagesRepository
+from gns3server.db.repositories.rbac import RbacRepository
 from gns3server.db.repositories.templates import TemplatesRepository
+from gns3server.db.repositories.users import UsersRepository
+from gns3server.services import auth_service
+from gns3server.services.authentication import DEFAULT_JWT_SECRET_KEY
 from gns3server.services.templates import BUILTIN_TEMPLATES
 from tests.utils import asyncio_patch
 
@@ -148,7 +153,7 @@ class TestTemplateRoutes:
         }
 
         response = await client.post(app.url_path_for("create_template"), json=params)
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT)
 
     async def test_template_update(self, app: FastAPI, client: AsyncClient) -> None:
 
@@ -160,7 +165,7 @@ class TestTemplateRoutes:
             "compute_id": "local",
             "template_type": "vpcs",
             "tags": ["tag1", "tag2"],
-            "netmiko_device_type": "generic_termserver_telnet",
+            "netmiko_device_type": "cisco_ios_telnet",
         }
 
         response = await client.post(app.url_path_for("create_template"), json=params)
@@ -170,14 +175,14 @@ class TestTemplateRoutes:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["template_id"] == template_id
         assert response.json()["tags"] == ["tag1", "tag2"]
-        assert response.json()["netmiko_device_type"] == "generic_termserver_telnet"
+        assert response.json()["netmiko_device_type"] == "cisco_ios_telnet"
 
-        params = {"name": "VPCS_TEST_RENAMED", "console_auto_start": True, "netmiko_device_type": "cisco_ios"}
+        params = {"name": "VPCS_TEST_RENAMED", "console_auto_start": True, "netmiko_device_type": "cisco_ios_telnet"}
         response = await client.put(app.url_path_for("update_template", template_id=template_id), json=params)
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["name"] == "VPCS_TEST_RENAMED"
-        assert response.json()["netmiko_device_type"] == "cisco_ios"
+        assert response.json()["netmiko_device_type"] == "cisco_ios_telnet"
 
         # the field can also be cleared with an empty string
         params = {"netmiko_device_type": ""}
@@ -185,6 +190,61 @@ class TestTemplateRoutes:
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["netmiko_device_type"] == ""
+
+    async def test_template_netmiko_device_type_rejected(self, app: FastAPI, client: AsyncClient) -> None:
+        """
+        Device types that cannot work over GNS3 console paths (e.g. SSH-only
+        Netmiko types) are rejected on template creation and update, with an
+        error listing the supported values.
+        """
+
+        template_id = str(uuid.uuid4())
+        params = {
+            "template_id": template_id,
+            "name": "VPCS_TEST_NETMIKO_REJECTED",
+            "compute_id": "local",
+            "template_type": "vpcs",
+            "netmiko_device_type": "fortinet",
+        }
+
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "fortinet" in response.json()["message"]
+        assert "cisco_ios_telnet" in response.json()["message"]
+
+        # create a template to update, then try the unsupported value on update
+        params = {
+            "template_id": template_id,
+            "name": "VPCS_TEST_NETMIKO_REJECTED",
+            "compute_id": "local",
+            "template_type": "vpcs",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+
+        params = {"netmiko_device_type": "fortinet"}
+        response = await client.put(app.url_path_for("update_template", template_id=template_id), json=params)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "fortinet" in response.json()["message"]
+
+    @pytest.mark.parametrize(
+        "device_type, stored", [("arista_eos_telnet", "arista_eos_telnet"), ("nokia_sros_telnet", None)]
+    )
+    async def test_appliance_template_netmiko_device_type(
+        self, app: FastAPI, client: AsyncClient, device_type: str, stored: str
+    ) -> None:
+        """An appliance install never fails over its device type: known types are kept, others dropped."""
+
+        params = {
+            "name": f"Appliance template {device_type}",
+            "compute_id": "local",
+            "template_type": "qemu",
+            "netmiko_device_type": device_type,
+            "appliance_metadata": {"vendor_name": "Test vendor"},
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["netmiko_device_type"] == stored
 
     async def test_template_appliance_metadata_roundtrip(self, app: FastAPI, client: AsyncClient) -> None:
         """
@@ -1110,8 +1170,85 @@ class TestDockerTemplate:
         for item, value in expected_response.items():
             assert response.json().get(item) == value
 
+    async def test_docker_template_create_rejects_invalid_extra_hosts(self, app: FastAPI, client: AsyncClient) -> None:
+        """
+        extra_hosts entries must be 'hostname:IP' pairs with a real IPv4/IPv6
+        address: GNS3 containers have no default Docker network, so special
+        values such as 'host-gateway' cannot resolve to anything.
+        """
+
+        params = {
+            "name": "Docker template bad hosts",
+            "compute_id": "local",
+            "image": "gns3/endhost:latest",
+            "template_type": "docker",
+            "extra_hosts": "host.docker.internal:host-gateway",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "host-gateway" in response.text
+
+    async def test_docker_template_create_with_ipv6_extra_hosts(self, app: FastAPI, client: AsyncClient) -> None:
+        """IPv6 addresses (which contain colons themselves) are valid extra_hosts addresses."""
+
+        params = {
+            "name": "Docker template ipv6 hosts",
+            "compute_id": "local",
+            "image": "gns3/endhost:latest",
+            "template_type": "docker",
+            "extra_hosts": "test:2001:db8::1",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["extra_hosts"] == "test:2001:db8::1"
+
+    async def test_docker_template_update_rejects_invalid_extra_hosts(self, app: FastAPI, client: AsyncClient) -> None:
+
+        params = {
+            "name": "Docker template hosts update",
+            "compute_id": "local",
+            "image": "gns3/endhost:latest",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        template_id = response.json()["template_id"]
+
+        response = await client.put(
+            app.url_path_for("update_template", template_id=template_id), json={"extra_hosts": "test:not-an-ip"}
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
 
 class TestQemuTemplate:
+    async def test_startup_media_profile_persists_and_unknown_profiles_are_rejected(self, app, client):
+        params = {
+            "name": "Day-0 router",
+            "compute_id": "local",
+            "template_type": "qemu",
+            "startup_media_profile": "cisco-c8000v-autonomous",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["startup_media_profile"] == "cisco-c8000v-autonomous"
+        template_id = response.json()["template_id"]
+        url = app.url_path_for("get_template", template_id=template_id)
+        assert (await client.get(url)).json()["startup_media_profile"] == "cisco-c8000v-autonomous"
+        update = app.url_path_for("update_template", template_id=template_id)
+        response = await client.put(update, json={"startup_media_profile": "no-such-profile"})
+        assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT)
+        assert "startup_media_profile_unknown" in response.text
+        assert (await client.get(url)).json()["startup_media_profile"] == "cisco-c8000v-autonomous"
+        # An empty value switches back to console restore.
+        response = await client.put(update, json={"startup_media_profile": ""})
+        assert response.status_code == status.HTTP_200_OK
+        assert (await client.get(url)).json()["startup_media_profile"] is None
+        response = await client.post(
+            app.url_path_for("create_template"),
+            json={**params, "name": "Day-0 other", "startup_media_profile": "no-such-profile"},
+        )
+        assert response.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT)
+
     async def test_cdrom_interfaces_persist_on_template_update(self, app, client):
         params = {
             "name": "SATA installer",
@@ -1690,3 +1827,66 @@ class TestImageAssociationWithTemplate:
         assert response.status_code == 200, response.text
         await db_session.refresh(template, ["images"])
         assert template.images == []
+
+
+class TestTemplatePrivilegeEnforcement:
+    """
+    The Template.Audit checks on the template read routes were commented out in 2023
+    as a workaround for a web-ui bug and are now restored. Users inserted directly
+    (not via create_user) stay out of the "Users" group and only hold the
+    privileges the test grants them.
+    """
+
+    @staticmethod
+    async def _create_user_out_of_band(db_session: AsyncSession, username: str) -> User:
+
+        db_user = User(username=username, hashed_password=auth_service.hash_password("password"))
+        db_session.add(db_user)
+        await db_session.commit()
+        await db_session.refresh(db_user)  # the id must be a UUID, not the str default
+        return db_user
+
+    async def test_template_routes_deny_without_privilege(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+
+        user = await self._create_user_out_of_band(db_session, "template-no-privilege")
+        token = auth_service.create_access_token(user.username, secret_key=DEFAULT_JWT_SECRET_KEY)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        response = await client.get(app.url_path_for("get_templates"), headers=headers)
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        response = await client.get(app.url_path_for("get_template", template_id=str(uuid.uuid4())), headers=headers)
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    async def test_template_list_allowed_with_ace(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+
+        user = await self._create_user_out_of_band(db_session, "template-ace-user")
+        rbac_repo = RbacRepository(db_session)
+        role = await rbac_repo.get_role_by_name("Administrator")
+        await rbac_repo.create_ace(
+            schemas.ACECreate(path="/templates", ace_type="user", user_id=user.user_id, role_id=role.role_id)
+        )
+
+        token = auth_service.create_access_token(user.username, secret_key=DEFAULT_JWT_SECRET_KEY)
+        response = await client.get(app.url_path_for("get_templates"), headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == status.HTTP_200_OK
+
+    async def test_new_user_can_list_templates_out_of_the_box(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+
+        # a user created in the "Users" group gets the "User" role (which
+        # contains Template.Audit) on "/templates" from the seeded default ACEs
+        users_repo = UsersRepository(db_session)
+        group = await users_repo.get_user_group_by_name("Users")
+        user = await users_repo.create_user(
+            schemas.UserCreate(
+                username="template-standard-user", password="password", user_group_id=group.user_group_id
+            )
+        )
+        token = auth_service.create_access_token(user.username, secret_key=DEFAULT_JWT_SECRET_KEY)
+        response = await client.get(app.url_path_for("get_templates"), headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == status.HTTP_200_OK

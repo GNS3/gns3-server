@@ -44,8 +44,6 @@ from .appliance import Appliance as Appliance
 from .appliance_manager import ApplianceManager
 from .compute import Compute, ComputeError
 from .controller_error import ControllerError, ControllerNotFoundError
-from .gns3vm import GNS3VM
-from .gns3vm.gns3_vm_error import GNS3VMError
 from .node import Node
 from .notification import Notification
 from .project import Project
@@ -131,7 +129,6 @@ class Controller:
         self._projects = {}
         self._ssl_context = None
         self._notification = Notification(self)
-        self.gns3vm = GNS3VM(self)
         self.symbols = Symbols()
         self._appliance_manager = ApplianceManager()
         self._iou_license_settings = {"iourc_content": "", "license_check": False}
@@ -143,6 +140,7 @@ class Controller:
         self._projects_scan_lock = asyncio.Lock()
         self._projects_monitor_loop = None
         self._projects_monitor_thread_id = None
+        self._project_aces_hook = None
         log.info(f'Loading controller vars file "{self._vars_file}"')
 
     async def start(self, computes=None):
@@ -213,11 +211,6 @@ class Controller:
                 except (ControllerError, KeyError):
                     pass  # Skip not available servers at loading
 
-        try:
-            await self.gns3vm.auto_start_vm()
-        except GNS3VMError as e:
-            log.warning(str(e))
-
         await self.load_projects()
         self._start_projects_monitor()
 
@@ -273,7 +266,6 @@ class Controller:
             # We don't care if a compute is down at this step
             except (ComputeError, ControllerError, OSError):
                 pass
-        await self.gns3vm.exit_vm()
         self.save()
         self._computes = {}
         self._projects = {}
@@ -403,6 +395,24 @@ class Controller:
                                     log.warning(f"Could not load project from '{project_file}': {e}", exc_info=True)
             except OSError as e:
                 log.error(str(e))
+
+            # Projects loaded from disk may predate the per-project owner ACEs
+            # (or have been copied into the projects directory): make sure the
+            # owner ACE exists before any client can access them.
+            if self._project_aces_hook is not None:
+                try:
+                    await self._project_aces_hook()
+                except Exception as e:
+                    log.warning(f"Could not ensure the project owner ACEs: {e}", exc_info=True)
+
+    def set_project_aces_hook(self, hook):
+        """
+        Set the async callback making sure every loaded project has its owner ACE.
+
+        The callback is invoked after the projects are (re)loaded from disk.
+        """
+
+        self._project_aces_hook = hook
 
     def _start_projects_monitor(self):
         """
@@ -605,11 +615,6 @@ class Controller:
         if compute_id not in self._computes:
             # We disallow to create from the outside the local and VM server
             if (compute_id == "local" or compute_id == "vm") and not force:
-                return None
-
-            # It seem we have error with a gns3vm imported as a remote server and conflict
-            # with GNS3 VM settings. That's why we ignore server name gns3vm
-            if name == "gns3vm":
                 return None
 
             for compute in self._computes.values():
@@ -823,12 +828,15 @@ class Controller:
         Auto open the project with auto open enable
         """
 
-        try:
-            for project in self._projects.values():
-                if project.auto_open:
-                    await project.open()
-        except ControllerError as e:
-            log.error(f"Could not auto open projects: {e}")
+        for project in self._projects.values():
+            if not project.auto_open:
+                continue
+            # one project that fails to open must not stop the loop: the
+            # projects after it still need to open
+            try:
+                await project.open()
+            except ControllerError as e:
+                log.error(f"Could not auto open project '{project.name}': {e}")
 
     def get_free_project_name(self, base_name):
         """

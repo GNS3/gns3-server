@@ -24,7 +24,7 @@ HANDLER_FILES = {
     "list_projects_handler": "projects.py",
     "get_project_handler": "projects.py",
     "create_project_handler": "projects.py",
-    "delete_project_handler": "projects.py",
+    "discard_project_handler": "projects.py",
     "open_project_handler": "projects.py",
     "close_project_handler": "projects.py",
     "get_project_stats_handler": "projects.py",
@@ -35,6 +35,17 @@ HANDLER_FILES = {
     "lock_project_handler": "projects.py",
     "unlock_project_handler": "projects.py",
     "get_locked_project_handler": "projects.py",
+    "get_project_privileges_handler": "projects.py",
+    "distribute_project_handler": "projects.py",
+    "get_project_distributions_handler": "projects.py",
+    "cancel_project_distribution_handler": "projects.py",
+    "list_distributions_handler": "projects.py",
+    "delete_distribution_handler": "projects.py",
+    "share_project_handler": "projects.py",
+    "get_project_shares_handler": "projects.py",
+    "delete_project_share_handler": "projects.py",
+    "get_user_privileges_handler": "account.py",
+    "get_user_quotas_handler": "account.py",
     "get_nodes_handler": API_HANDLERS_FILE,
     "get_node_handler": API_HANDLERS_FILE,
     "start_node_handler": API_HANDLERS_FILE,
@@ -43,7 +54,6 @@ HANDLER_FILES = {
     "create_node_handler": API_HANDLERS_FILE,
     "delete_node_handler": API_HANDLERS_FILE,
     "update_node_handler": API_HANDLERS_FILE,
-    "get_node_console_info_handler": API_HANDLERS_FILE,
     "list_node_files_handler": API_HANDLERS_FILE,
     "get_node_file_handler": API_HANDLERS_FILE,
     "write_node_file_handler": API_HANDLERS_FILE,
@@ -105,6 +115,8 @@ HANDLER_FILES = {
     "device_config_send_handler": "device_config.py",
     "device_show_run_handler": "device_config.py",
     "vpcs_config_set_handler": "device_config.py",
+    "device_skills_handler": "skills.py",
+    "injection_skills_handler": "skills.py",
 }
 
 
@@ -135,6 +147,17 @@ def _get_handler_params(handler_name):
                 and sub.func.attr == "items"
                 and isinstance(sub.func.value, ast.Name)
                 and sub.func.value.id in ("params", "params_data")
+            ):
+                return {"*"}
+        # Same for a handler that delegates the WHOLE params dict to a callee
+        # (e.g. device_config_send_handler → DeviceConfigCommandRunner().run()):
+        # the callee decides what to read, so the per-key check cannot see
+        # through it. isinstance(params, dict) is a type check, not a forward.
+        for sub in ast.walk(node):
+            if (
+                isinstance(sub, ast.Call)
+                and not (isinstance(sub.func, ast.Name) and sub.func.id == "isinstance")
+                and any(isinstance(a, ast.Name) and a.id == "params" for a in sub.args)
             ):
                 return {"*"}
         # Found the handler function, search for params.get("xxx")

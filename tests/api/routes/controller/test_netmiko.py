@@ -19,13 +19,16 @@ import pytest
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import SUPPORTED_NETMIKO_DEVICE_TYPES
+
 pytestmark = pytest.mark.asyncio
 
 
 class TestNetmikoRoutes:
     async def test_device_types(self, app: FastAPI, client: AsyncClient) -> None:
         """
-        Test listing the device types supported by the installed Netmiko library.
+        Test listing the device types usable over GNS3 console paths: the
+        curated allowlist intersected with the installed Netmiko library.
         """
 
         pytest.importorskip("netmiko", reason="netmiko is not installed")
@@ -43,10 +46,18 @@ class TestNetmikoRoutes:
         names = [entry["name"] for entry in device_types]
         assert names == sorted(names)
 
+        # only allowlisted types are exposed, each with a validation note
+        assert set(names) <= SUPPORTED_NETMIKO_DEVICE_TYPES
+        assert all(entry["note"] for entry in device_types)
+
         by_name = {entry["name"]: entry for entry in device_types}
-        assert by_name["cisco_ios"]["telnet"] is False
-        assert by_name["cisco_ios"]["custom"] is False
         assert by_name["cisco_ios_telnet"]["telnet"] is True
+        assert by_name["cisco_ios_telnet"]["custom"] is False
+
+        # SSH-only platform types are not exposed: they can never work
+        # against the Telnet console endpoint targeted by the runners
+        assert "cisco_ios" not in names
+        assert "fortinet" not in names
 
         # '_ssh' aliases and the 'autodetect' pseudo device type are filtered out
         assert not [name for name in names if name.endswith("_ssh")]

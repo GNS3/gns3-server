@@ -24,13 +24,13 @@ import json
 import logging
 import math
 import os
+import platform
 import re
 import shlex
 import shutil
 import socket
 import struct
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -38,6 +38,14 @@ import psutil
 
 import gns3server
 from gns3server.schemas.compute.qemu_nodes import Qemu, QemuPlatform
+from gns3server.services.configurations.boot_media.qemu_attachment import media_options, required_machine
+from gns3server.services.configurations.boot_media.staging import reconcile_staged
+from gns3server.services.configurations.shared.node_lease import lifecycle_action, while_current_process
+from gns3server.services.configurations.shared.startup_journal import (
+    forget_new_runtime,
+    mark_started,
+    require_launchable,
+)
 from gns3server.utils import parse_version
 from gns3server.utils.asyncio import cancellable_wait_run_in_executor, subprocess_check_output
 from gns3server.utils.kernel_anchor import kernel_anchor_name
@@ -62,6 +70,35 @@ log = logging.getLogger(__name__)
 # forbidden additional options
 FORBIDDEN_OPTIONS = {"-blockdev", "-drive", "-hda", "-hdb", "-hdc", "-hdd", "-fsdev", "-virtfs", "-nic", "-netdev"}
 FORBIDDEN_OPTIONS |= {"-" + opt for opt in FORBIDDEN_OPTIONS if opt.startswith("-") and not opt.startswith("--")}
+
+CLOCKSOURCE_PATH = "/sys/devices/system/clocksource/clocksource0/current_clocksource"
+
+# Clocksources of a Linux host running on Hyper-V without a usable TSC. The guest
+# timekeeping KVM derives from the TSC there is broken with recent kernels: kvmclock
+# runs thousands of times too fast (Linux guests panic with soft lockups and reboot
+# in a loop) and TSC deadline timers fire far too late (guests hang while booting).
+HYPERV_CLOCKSOURCES = ("hyperv_clocksource_tsc_page", "hyperv_clocksource_msr")
+
+# guest CPU features turned off on such hosts
+KVMCLOCK_OFF_FEATURES = ("kvmclock", "tsc-deadline")
+
+PCIE_PLATFORMS = ("aarch64", "i386", "x86_64")
+PCIE_ADAPTER_TYPES = ("e1000e", "igb", "virtio-net-pci", "vmxnet3")
+MAX_PCIE_ADAPTERS = 232
+
+
+def host_clocksource():
+    """
+    Returns the clocksource used by the host kernel (Linux only).
+
+    :returns: clocksource name or None
+    """
+
+    try:
+        with open(CLOCKSOURCE_PATH, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
 
 
 class QemuVM(KernelDatapathMixin, BaseNode):
@@ -177,6 +214,8 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         self._tpm = False
         self._uefi = False
         self._create_config_disk = False
+        # Native boot media profile (services/configurations/boot_media); None = console restore.
+        self.startup_media_profile = None
         self._on_close = "power_off"
         self._cpu_throttling = 0  # means no CPU throttling
         self._process_priority = "low"
@@ -989,25 +1028,13 @@ class QemuVM(KernelDatapathMixin, BaseNode):
 
         log.debug(f'QEMU VM "{self._name}" [{self._id}] has set the QEMU options to {options}')
 
-        # "-no-kvm" and "-no-hax' are deprecated since Qemu v5.2
+        # "-no-kvm" is deprecated since Qemu v5.2
+        # https://www.qemu.org/docs/master/about/removed-features.html#no-kvm-removed-in-5-2
         if "-no-kvm" in options:
             options = options.replace("-no-kvm", "-machine accel=tcg")
-        if "-no-hax" in options:
-            options = options.replace("-no-hax", "-machine accel=tcg")
 
         if "-enable-kvm" in options:
-            if not sys.platform.startswith("linux"):
-                # KVM can only be enabled on Linux
-                options = options.replace("-enable-kvm", "")
-            else:
-                options = options.replace("-enable-kvm", "-machine accel=kvm")
-
-        if "-enable-hax" in options:
-            if not sys.platform.startswith("darwin"):
-                # HAXM is only available on macOS
-                options = options.replace("-enable-hax", "")
-            else:
-                options = options.replace("-enable-hax", "-machine accel=hax")
+            options = options.replace("-enable-kvm", "-machine accel=kvm")
 
         self._options = options.strip()
 
@@ -1155,6 +1182,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         await cancellable_wait_run_in_executor(md5sum, self._hdd_disk_image, self.working_dir)
         super().create()
 
+    @lifecycle_action
     async def start(self):
         """
         Starts this QEMU VM.
@@ -1165,6 +1193,9 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                 # resume the VM if it is paused
                 await self.resume()
                 return
+
+            require_launchable(self)
+            reconcile_staged(self)
 
             if self._manager.config.settings.Qemu.enable_monitor:
                 try:
@@ -1202,6 +1233,11 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             # a uBridge process and root-namespace TAPs alive, since nothing
             # else ever reclaims them.
             self._ubridge_tc_caps = None
+            # Boot media is consumed only once the guest runs, so a launch that fails (QEMU
+            # refuses an option, uBridge or NIO wiring fails and the controller retries)
+            # keeps the media for the next attempt. Other nodes consume their preparation
+            # at launch.
+            consume_after_launch = bool(self.startup_media_profile)
             try:
                 await self._start_ubridge()
                 await self._prepare_tap_datapath()
@@ -1214,13 +1250,18 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                 with open(self._stdout_file, "w", encoding="utf-8") as fd:
                     fd.write(f"Start QEMU with {command_string}\n\nExecution log:\n")
                     self.command_line = " ".join(command)
+                    forget_new_runtime(self)
+                    if not consume_after_launch:
+                        mark_started(self)
                     self._process = await asyncio.create_subprocess_exec(
                         *command, stdout=fd, stderr=subprocess.STDOUT, cwd=self.working_dir
                     )
                 log.debug(f'QEMU VM "{self._name}" started PID={self._process.pid}')
                 self._command_line_changed = False
                 self.status = "started"
-                monitor_process(self._process, self._termination_callback)
+                monitor_process(
+                    self._process, while_current_process(self, "_process", self._process, self._termination_callback)
+                )
             except (OSError, subprocess.SubprocessError, UnicodeEncodeError) as e:
                 stdout = self.read_stdout()
                 log.error(f"Could not start QEMU {self.qemu_path}: {e}\n{stdout}")
@@ -1235,26 +1276,32 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                 await self._stop_ubridge()
                 raise
 
-            await self._set_process_priority()
-            if self._cpu_throttling:
-                self._set_cpu_throttling()
-            if "-enable-kvm" in command_string or "-enable-hax" in command_string:
-                self._hw_virtualization = True
+            try:
+                await self._set_process_priority()
+                if self._cpu_throttling:
+                    self._set_cpu_throttling()
+                if "-machine accel=kvm" in command_string:
+                    self._hw_virtualization = True
 
-            set_link_commands = []
-            for adapter_number, adapter in enumerate(self._ethernet_adapters):
-                nio = adapter.get_nio(0)
-                if nio:
-                    await self._connect_nio(adapter_number, nio)
-                    await self._set_adapter_carrier(adapter_number, not nio.suspend)
-                    if nio.suspend and self._replicate_network_connection_state:
+                set_link_commands = []
+                for adapter_number, adapter in enumerate(self._ethernet_adapters):
+                    nio = adapter.get_nio(0)
+                    if nio:
+                        await self._connect_nio(adapter_number, nio)
+                        await self._set_adapter_carrier(adapter_number, not nio.suspend)
+                        if nio.suspend and self._replicate_network_connection_state:
+                            set_link_commands.append(f"set_link gns3-{adapter_number} off")
+                    elif self._replicate_network_connection_state:
                         set_link_commands.append(f"set_link gns3-{adapter_number} off")
-                elif self._replicate_network_connection_state:
-                    set_link_commands.append(f"set_link gns3-{adapter_number} off")
 
-            if "-loadvm" not in command_string and self._replicate_network_connection_state:
-                # only set the link statuses if not restoring a previous VM state
-                await self._control_vm_commands(set_link_commands)
+                if "-loadvm" not in command_string and self._replicate_network_connection_state:
+                    # only set the link statuses if not restoring a previous VM state
+                    await self._control_vm_commands(set_link_commands)
+            finally:
+                # QEMU runs: a failure in the steps above must not leave the media or prepared disk to be
+                # written again over a guest that has used it.
+                if consume_after_launch and self.is_running():
+                    mark_started(self)
 
         try:
             if self.is_running():
@@ -1305,6 +1352,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                     {"message": f"QEMU process has stopped, return code: {returncode}\n{qemu_stdout}"},
                 )
 
+    @lifecycle_action
     async def stop(self):
         """
         Stops this QEMU VM.
@@ -1313,6 +1361,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         async with self._execute_lock:
             # stop the QEMU process
             self._hw_virtualization = False
+            survived = False
             try:
                 if self.is_running():
                     log.debug(f'Stopping QEMU VM "{self._name}" PID={self._process.pid}')
@@ -1342,8 +1391,16 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                                 self._process.kill()
                             except ProcessLookupError:
                                 pass
-                            if self._process.returncode is None:
-                                log.warning(f'QEMU VM "{self._name}" PID={self._process.pid} is still running')
+                            try:
+                                await gns3server.utils.asyncio.wait_for_process_termination(self._process, timeout=10)
+                            except ProcessLookupError:
+                                pass
+                            except TimeoutError:
+                                # Keep the handle: the guest may still be writing to its disks.
+                                survived = True
+                                raise QemuError(
+                                    f'QEMU VM "{self._name}" PID={self._process.pid} did not exit after being killed'
+                                )
                 self._process = None
                 self._stop_cpulimit()
                 self._stop_swtpm()
@@ -1369,7 +1426,8 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                 # stop was free to clear underneath it ("dictionary changed
                 # size during iteration"). Serialized, it finds uBridge
                 # already gone and sweeps nothing.
-                await self._stop_ubridge()
+                if not survived:
+                    await self._stop_ubridge()
 
     async def _open_qemu_monitor_connection_vm(self, timeout=10):  # noqa: ASYNC109 - operation-specific timeout is intentional
         """
@@ -1477,6 +1535,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                     log.warning(f"Could not write to QEMU monitor: {e}")
             writer.close()
 
+    @lifecycle_action
     async def close(self):
         """
         Closes this QEMU VM.
@@ -1488,7 +1547,13 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         # FIXME: Don't wait for ACPI shutdown when closing the project, should we?
         if self.on_close == "shutdown_signal":
             self.on_close = "power_off"
-        await self.stop()
+        try:
+            await self.stop()
+        except QemuError as e:
+            if not self.is_running():
+                raise
+            # A process that cannot be killed must not abort closing the node.
+            log.error(e)
 
         for adapter in self._ethernet_adapters:
             if adapter is not None:
@@ -1542,6 +1607,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             self.status = "stopped"
         return status
 
+    @lifecycle_action
     async def suspend(self):
         """
         Suspends this QEMU VM.
@@ -1558,6 +1624,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             else:
                 log.debug(f"QEMU VM is not running to be suspended, current status is {vm_status}")
 
+    @lifecycle_action
     async def reload(self):
         """
         Reloads this QEMU VM.
@@ -1570,6 +1637,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             await self._control_vm("system_reset")
         log.debug("QEMU VM has been reset")
 
+    @lifecycle_action
     async def resume(self):
         """
         Resumes this QEMU VM.
@@ -2036,20 +2104,69 @@ class QemuVM(KernelDatapathMixin, BaseNode):
 
         super(QemuVM, QemuVM).console_type.__set__(self, new_console_type)
 
+    def _arm64_options(self, additional_options, include_machine=True):
+
+        arm64_host = platform.machine() in ("aarch64", "arm64")
+        arm64_options = []
+        if include_machine:
+            if arm64_host:
+                arm64_options.extend(["-machine", "virt,gic-version=host"])
+            else:
+                arm64_options.extend(["-machine", "virt,gic-version=3"])
+        if "-cpu" not in additional_options:
+            if arm64_host:
+                arm64_options.extend(["-cpu", "max"])
+            else:
+                arm64_options.extend(["-cpu", "neoverse-n1"])
+        return arm64_options
+
+    @staticmethod
+    def _machine_type(additional_options):
+
+        machine_type = None
+        for index, option in enumerate(additional_options):
+            if option not in ("-machine", "-M") or index + 1 >= len(additional_options):
+                continue
+            for part in additional_options[index + 1].split(","):
+                if part.startswith("type="):
+                    machine_type = part.removeprefix("type=") or machine_type
+                    break
+                if "=" not in part:
+                    machine_type = part
+                    break
+        return machine_type
+
+    def _uses_pcie_network_layout(self, additional_options=()):
+
+        machine_type = self._machine_type(additional_options) or required_machine(self)
+        if self.platform in ("i386", "x86_64"):
+            machine_type = machine_type or "q35"
+            return machine_type == "q35" or machine_type.startswith("pc-q35-")
+        if self.platform == "aarch64":
+            machine_type = machine_type or "virt"
+            return machine_type == "virt" or machine_type.startswith("virt-")
+        return False
+
+    def _machine_options(self, additional_options):
+
+        if self.platform not in PCIE_PLATFORMS or self._machine_type(additional_options):
+            if self.platform == "aarch64":
+                return self._arm64_options(shlex.join(additional_options), include_machine=False)
+            return []
+        if self.platform == "aarch64":
+            return self._arm64_options(shlex.join(additional_options))
+        return ["-machine", required_machine(self) or "q35"]
+
     def _serial_options(self, internal_console_port, external_console_port):
 
         if external_console_port:
             return ["-serial", f"telnet:127.0.0.1:{internal_console_port},server,nowait"]
-        else:
-            return []
 
     def _vnc_options(self, port):
 
         if port:
             vnc_port = port - 5900  # subtract by 5900 to get the display number
-            return ["-vnc", f"{self._manager.port_manager.console_host}:{vnc_port}"]
-        else:
-            return []
+            return ["-vnc", f"{self._manager.port_manager.console_host}:{vnc_port}", "-device", "virtio-gpu-pci"]
 
     def _spice_options(self, port):
 
@@ -2064,9 +2181,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                         console_host = "::"
                 except OSError as e:
                     raise QemuError(f"Could not check if IPv6 is enabled: {e}")
-            return ["-spice", f"addr={console_host},port={port},disable-ticketing=on", "-vga", "qxl"]
-        else:
-            return []
+            return ["-spice", f"addr={console_host},port={port},disable-ticketing=on", "-device", "virtio-gpu-pci"]
 
     def _spice_with_agent_options(self, port):
 
@@ -2094,17 +2209,29 @@ class QemuVM(KernelDatapathMixin, BaseNode):
 
     def _console_options(self):
 
+        console_options = []
         if self._console_type in ("telnet", "ssh") and self._wrap_console:
-            return self._serial_options(self._internal_console_port, self.console)
+            console_options = self._serial_options(self._internal_console_port, self.console)
         elif self._console_type == "vnc":
-            return self._vnc_options(self.console)
+            console_options = self._vnc_options(self.console)
         elif self._console_type == "spice":
-            return self._spice_options(self.console)
+            console_options = self._spice_options(self.console)
         elif self._console_type == "spice+agent":
-            return self._spice_with_agent_options(self.console)
+            console_options = self._spice_with_agent_options(self.console)
         elif self._console_type != "none":
             raise QemuError(f"Console type {self._console_type} is unknown")
-        return []
+
+        if self._console_type in ("vnc", "spice"):
+            if self.platform == "aarch64":
+                # add a USB controller with a keyboard and mouse
+                console_options.extend(
+                    ["-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0", "-device", "usb-tablet,bus=usb.0"]
+                )
+            else:
+                # avoiding mouse offset (see https://github.com/GNS3/gns3-server/issues/2335)
+                console_options.extend(["-machine", "usb=on", "-device", "usb-tablet"])
+
+        return console_options
 
     def _aux_options(self):
 
@@ -2499,54 +2626,48 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             options.extend(["-bios", self._bios_image.replace(",", ",,")])
 
         elif self._uefi:
-            system_ovmf_firmware_dir = Path(self.manager.config.settings.Qemu.ovmf_firmware_dir)
-            log.debug(f"Using OVMF firmware directory: {system_ovmf_firmware_dir}")
-            old_ovmf_vars_path = os.path.join(self.working_dir, "OVMF_VARS.fd")
-            if os.path.exists(old_ovmf_vars_path):
-                # the node has its own UEFI variables store already, we must also use the old UEFI firmware
-                ovmf_firmware_path = self.manager.get_abs_image_path("OVMF_CODE.fd")
+            if self.platform == "aarch64":
+                firmware_dir = Path(self.manager.config.settings.Qemu.aavmf_firmware_dir)
+                firmware_name = "AAVMF_CODE.fd"
+                vars_name = "AAVMF_VARS.fd"
             else:
-                # Use a manual case-insensitive search instead
-                try:
-                    system_ovmf_firmware_path = next(
-                        (f for f in system_ovmf_firmware_dir.glob("*.fd") if f.name.lower() == "ovmf_code_4m.fd"), None
-                    )
-                except (FileNotFoundError, StopIteration):
-                    system_ovmf_firmware_path = None
-
-                if system_ovmf_firmware_path:
-                    ovmf_firmware_path = str(system_ovmf_firmware_path)
+                firmware_dir = Path(self.manager.config.settings.Qemu.ovmf_firmware_dir)
+                firmware_name = "OVMF_CODE_4M.fd"
+                vars_name = "OVMF_VARS_4M.fd"
+            log.debug(f"Using UEFI firmware directory: {firmware_dir}")
+            old_ovmf_vars_path = os.path.join(self.working_dir, "OVMF_VARS.fd")
+            if self.platform != "aarch64" and os.path.exists(old_ovmf_vars_path):
+                # the node has its own UEFI variables store already, we must also use the old UEFI firmware
+                firmware_path = self.manager.get_abs_image_path("OVMF_CODE.fd")
+                vars_node_path = old_ovmf_vars_path
+            else:
+                system_firmware_path = next(
+                    (f for f in firmware_dir.glob("*.fd") if f.name.lower() == firmware_name.lower()), None
+                )
+                if system_firmware_path:
+                    firmware_path = str(system_firmware_path)
                 else:
                     # otherwise, get the UEFI firmware from the images directory
-                    ovmf_firmware_path = self.manager.get_abs_image_path("OVMF_CODE_4M.fd")
+                    firmware_path = self.manager.get_abs_image_path(firmware_name)
 
-            log.debug(f"Configuring UEFI boot mode using OVMF file: '{ovmf_firmware_path}'")
-            options.extend(["-drive", f"if=pflash,format=raw,readonly,file={ovmf_firmware_path}"])
-
-            # try to use the UEFI variables store from the system first
-            try:
-                system_ovmf_vars_path = next(
-                    (f for f in system_ovmf_firmware_dir.glob("*.fd") if f.name.lower() == "ovmf_vars_4m.fd"), None
-                )
-            except (FileNotFoundError, StopIteration):
-                system_ovmf_vars_path = None
-            if system_ovmf_vars_path:
-                ovmf_vars_path = str(system_ovmf_vars_path)
-            else:
-                # otherwise, get the UEFI variables store from the images directory
-                ovmf_vars_path = self.manager.get_abs_image_path("OVMF_VARS_4M.fd")
-
-            # the node should have its own copy of OVMF_VARS.fd (the UEFI variables store)
-            if os.path.exists(old_ovmf_vars_path):
-                ovmf_vars_node_path = old_ovmf_vars_path
-            else:
-                ovmf_vars_node_path = os.path.join(self.working_dir, "OVMF_VARS_4M.fd")
-                if not os.path.exists(ovmf_vars_node_path):
+                # Each node must have its own writable UEFI variables store.
+                vars_node_path = os.path.join(self.working_dir, vars_name)
+                if not os.path.exists(vars_node_path):
+                    system_vars_path = next(
+                        (f for f in firmware_dir.glob("*.fd") if f.name.lower() == vars_name.lower()), None
+                    )
+                    if system_vars_path:
+                        vars_path = str(system_vars_path)
+                    else:
+                        vars_path = self.manager.get_abs_image_path(vars_name)
                     try:
-                        shutil.copyfile(ovmf_vars_path, ovmf_vars_node_path)
+                        shutil.copyfile(vars_path, vars_node_path)
                     except OSError as e:
-                        raise QemuError(f"Cannot copy OVMF_VARS_4M.fd file to the node working directory: {e}")
-            options.extend(["-drive", f"if=pflash,format=raw,file={ovmf_vars_node_path}"])
+                        raise QemuError(f"Cannot copy {vars_name} file to the node working directory: {e}")
+
+            log.debug(f"Configuring UEFI boot mode using firmware file: '{firmware_path}'")
+            options.extend(["-drive", f"file={firmware_path},if=pflash,unit=0,format=raw,readonly=on"])
+            options.extend(["-drive", f"file={vars_node_path},if=pflash,unit=1,format=raw"])
 
             # edk2 firmware requires a Random Number Generator (RNG) device in order to turn network adapters on
             options.extend(["-object", "rng-random,filename=/dev/urandom,id=rng0"])
@@ -2637,13 +2758,62 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         ]
         return options
 
-    async def _network_options(self):
+    async def _network_options(self, pcie_enabled=None):
 
         network_options = []
         network_options.extend(
             ["-net", "none"]
         )  # we do not want any user networking back-end if no adapter is connected.
+        if pcie_enabled is None:
+            pcie_enabled = self._uses_pcie_network_layout()
 
+        # PCIe network layout support:
+        # x86 guests (i386 and x86_64) default to q35; ARM64 guests default to virt.
+        # Explicit selections outside those machine families use the legacy PCI layout.
+        #
+        # PCIe-capable NICs (e1000e, igb, virtio-net-pci, and vmxnet3) each attach
+        # to a dedicated PCIe root port at downstream slot 0. Root ports are grouped into
+        # eight functions per root-bus slot. This gives path-based Linux interface names
+        # a consistent bus/slot pattern, such as enp1s0, enp2s0, and enp3s0.
+        # Exact names and bus numbers still depend on guest firmware, naming policy, and
+        # other devices. Legacy NICs such as e1000 and rtl8139 continue to share PCI
+        # bridges, with up to 32 NICs per bridge group.
+        #
+        # The PCIe layout supports at most 232 NIC root ports; disks, graphics, USB, and
+        # user-supplied devices can impose lower resource limits. NICs with I/O BARs
+        # (e1000e and igb) each consume an I/O bridge window. At most nine such
+        # root ports and legacy PCI bridge groups are allowed in total to avoid
+        # exhausting PCI I/O space. Use virtio-net-pci or vmxnet3 for large PCIe
+        # NIC configurations. The existing 275-NIC limit remains available with legacy
+        # NICs on shared bridges.
+
+        custom_adapters = [self._get_custom_adapter_settings(n) for n in range(self.adapters)]
+        adapter_types = [settings.get("adapter_type", self._adapter_type) for settings in custom_adapters]
+        pcie_adapters = {
+            n for n, adapter_type in enumerate(adapter_types) if pcie_enabled and adapter_type in PCIE_ADAPTER_TYPES
+        }
+        if len(pcie_adapters) > MAX_PCIE_ADAPTERS:
+            raise QemuError(f"At most {MAX_PCIE_ADAPTERS} PCIe network adapters are supported")
+        if pcie_enabled:
+            io_ports = sum(adapter_types[n] in ("e1000e", "igb") for n in pcie_adapters)
+            legacy_bridges = (self.adapters - len(pcie_adapters) + 31) // 32
+            if io_ports + legacy_bridges > 9:
+                raise QemuError(
+                    "The network layout exceeds PCI I/O space: at most 9 I/O-bearing root ports "
+                    "and legacy PCI bridge groups are supported in total; use virtio-net-pci or vmxnet3"
+                )
+        # Eight root-port functions per slot, leaving slots 0, 1 and 31 for platform devices.
+        for port_number, adapter_number in enumerate(sorted(pcie_adapters)):
+            slot, function = 2 + port_number // 8, port_number % 8
+            network_options.extend(
+                [
+                    "-device",
+                    f"pcie-root-port,id=gns3-pcie-{adapter_number},bus=pcie.0,"
+                    f"addr=0x{slot:x}.{function},multifunction=on,chassis={port_number + 1},hotplug=off",
+                ]
+            )
+
+        # Legacy PCI NICs share bridges to avoid exhausting the 64 KiB I/O space.
         # Each 32 PCI device we need to add a PCI bridge with max 9 bridges
         # Reserve 32 devices on root pci_bridge,
         # since the number of devices used by templates may differ significantly
@@ -2657,8 +2827,8 @@ class QemuVM(KernelDatapathMixin, BaseNode):
 
             nio = adapter.get_nio(0)
 
-            custom_adapter = self._get_custom_adapter_settings(adapter_number)
-            adapter_type = custom_adapter.get("adapter_type", self._adapter_type)
+            custom_adapter = custom_adapters[adapter_number]
+            adapter_type = adapter_types[adapter_number]
             custom_mac_address = custom_adapter.get("mac_address")
             if custom_mac_address:
                 mac = int_to_macaddress(macaddress_to_int(custom_mac_address))
@@ -2666,8 +2836,10 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             device_string = f"{adapter_type},mac={mac}"
             if adapter_type == "virtio-net-pci":
                 device_string = f"{device_string},speed=10000,duplex=full"
-            bridge_id = math.floor(pci_device_id / 32)
-            if bridge_id > 0:
+            if adapter_number in pcie_adapters:
+                device_string = f"{device_string},bus=gns3-pcie-{adapter_number},addr=0x00"
+            else:
+                bridge_id = math.floor(pci_device_id / 32)
                 if pci_bridges_created < bridge_id:
                     network_options.extend(["-device", f"i82801b11-bridge,id=dmi_pci_bridge{bridge_id}"])
                     network_options.extend(
@@ -2679,7 +2851,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                     pci_bridges_created += 1
                 addr = pci_device_id % 32
                 device_string = f"{device_string},bus=pci-bridge{bridge_id},addr=0x{addr:02x}"
-            pci_device_id += 1
+                pci_device_id += 1
             # Every adapter is backed by its own TAP (created before launch,
             # see _create_taps): the netdev is a kernel-side interface the
             # link attaches to, not a UDP socket into uBridge. A legacy
@@ -2690,8 +2862,14 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                 tap = self._kernel_host_ifc(adapter_number) or self._tap_name(adapter_number)
             network_options.extend(["-device", f"{device_string},netdev=gns3-{adapter_number}"])
             if self._tap_datapath or isinstance(nio, NIOTAP):
+                # vnet_hdr=off: with QEMU's default virtio-net header the
+                # guest NIC offloads TCP/UDP checksums and TSO to the TAP.
+                # A kernel bridge finishes such frames, but the uBridge relay
+                # (cloud, NAT, ...) copies them off the TAP as they are, so
+                # receivers drop them. Without the header QEMU and the guest
+                # send finished frames, as with the 2.x socket netdev.
                 network_options.extend(
-                    ["-netdev", f"tap,id=gns3-{adapter_number},ifname={tap},script=no,downscript=no"]
+                    ["-netdev", f"tap,id=gns3-{adapter_number},ifname={tap},script=no,downscript=no,vnet_hdr=off"]
                 )
             else:
                 # Legacy datapath (uBridge without the tap module): QEMU talks
@@ -2715,7 +2893,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         Disable graphics for Qemu if no graphics options are specified.
         """
 
-        if any(opt in self._options for opt in ["-display", "-nographic", "-curses", "-sdl-spice", "-vnc"]):
+        if any(opt in self._options for opt in ["-display", "-nographic", "-curses", "-sdl-spice", "-vnc", "-spice"]):
             return []
         return ["-display", "none"]
 
@@ -2731,8 +2909,9 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         enable_hardware_accel = self.manager.config.settings.Qemu.enable_hardware_acceleration
         require_hardware_accel = self.manager.config.settings.Qemu.require_hardware_acceleration
         if enable_hardware_accel and "-machine accel=tcg" not in options:
-            # Turn OFF hardware acceleration for non x86 architectures
             supported_binaries = ["qemu-system-x86_64", "qemu-system-i386", "qemu-kvm"]
+            if platform.machine() in ("aarch64", "arm64"):
+                supported_binaries = ["qemu-system-aarch64"]
             if os.path.basename(qemu_path) not in supported_binaries:
                 if require_hardware_accel:
                     raise QemuError(
@@ -2743,25 +2922,53 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                 else:
                     return False
 
-            if sys.platform.startswith("linux") and not os.path.exists("/dev/kvm"):
+            if not os.path.exists("/dev/kvm"):
                 if require_hardware_accel:
                     raise QemuError(
                         "KVM acceleration cannot be used (/dev/kvm doesn't exist). It is possible to turn off KVM support in the gns3_server.conf by adding enable_hardware_acceleration = false to the [Qemu] section."
                     )
                 else:
                     return False
-            elif sys.platform.startswith("darwin"):
-                process = await asyncio.create_subprocess_shell("kextstat | grep com.intel.kext.intelhaxm")
-                await process.wait()
-                if process.returncode != 0:
-                    if require_hardware_accel:
-                        raise QemuError(
-                            "HAXM acceleration support is not installed on this host (com.intel.kext.intelhaxm extension not loaded)"
-                        )
-                    else:
-                        return False
             return True
         return False
+
+    def _kvmclock_off_reason(self):
+        """
+        Returns why kvmclock and the TSC deadline timer must be turned off for this KVM guest.
+
+        :returns: reason (string) or None to keep them
+        """
+
+        kvmclock = self.manager.config.settings.Qemu.kvmclock
+        if kvmclock == "disabled":
+            return "kvmclock = disabled in the [Qemu] server settings"
+        if kvmclock == "auto":
+            clocksource = host_clocksource()
+            if clocksource in HYPERV_CLOCKSOURCES:
+                return (
+                    f"the host runs on Hyper-V without a usable TSC (clocksource {clocksource}), "
+                    "set kvmclock = enabled in the [Qemu] server settings to keep them"
+                )
+        return None
+
+    def _kvmclock_off_options(self, additional_options):
+        """
+        Turns kvmclock and the TSC deadline timer off on the -cpu of the additional
+        options (except the features it sets itself) or, without one, on QEMU's
+        default CPU model.
+
+        :param additional_options: additional options (list), updated in place
+        :returns: options to add to the command line
+        """
+
+        for index in range(len(additional_options) - 2, -1, -1):
+            if additional_options[index] in ("-cpu", "--cpu"):
+                for feature in KVMCLOCK_OFF_FEATURES:
+                    if feature not in additional_options[index + 1]:
+                        additional_options[index + 1] += f",{feature}=off"
+                return []
+        cpu_model = "qemu32" if self._platform == "i386" else "qemu64"
+        return ["-cpu", ",".join([cpu_model] + [f"{feature}=off" for feature in KVMCLOCK_OFF_FEATURES])]
 
     async def _clear_save_vm_stated(self, snapshot_name="GNS3_SAVED_STATE"):
 
@@ -2854,6 +3061,16 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         additional_options = additional_options.replace("%guest-cid%", str(self._guest_cid))
         if self._console_type != "none" and self._console:
             additional_options = additional_options.replace("%console-port%", str(self._console))
+        try:
+            additional_opt_list = shlex.split(additional_options)
+        except ValueError as e:
+            raise QemuError(f"Invalid additional options: {additional_options} error {e}")
+        allow_unsafe_options = self.manager.config.settings.Qemu.allow_unsafe_options
+        if allow_unsafe_options is False:
+            for opt in additional_opt_list:
+                if opt in FORBIDDEN_OPTIONS:
+                    raise QemuError(f"Forbidden additional option: {opt}")
+        machine_options = self._machine_options(additional_opt_list)
         command = [self.qemu_path]
         command.extend(["-name", vm_name])
         command.extend(["-m", f"{self._ram}M"])
@@ -2862,21 +3079,32 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         if self._cpus > maxcpus:
             maxcpus = self._cpus
         command.extend(["-smp", f"cpus={self._cpus},maxcpus={maxcpus},sockets=1"])
+        command.extend(machine_options)
+        kvm_enabled = False
         if await self._run_with_hardware_acceleration(self.qemu_path, self._options):
-            if sys.platform.startswith("linux"):
-                command.extend(["-enable-kvm"])
-            elif sys.platform.startswith("darwin"):
-                command.extend(["-enable-hax"])
+            command.extend(["-machine", "accel=kvm"])
+            kvm_enabled = True
+        else:
+            self.project.emit(
+                "log.warning",
+                {
+                    "message": f'QEMU VM "{self._name}": KVM hardware acceleration is not available, performance will be reduced'
+                },
+            )
         command.extend(["-boot", f"order={self._boot_priority}"])
+        # Reserve root-port addresses before other devices receive automatic PCI addresses.
+        command.extend(await self._network_options(self._uses_pcie_network_layout(additional_opt_list)))
         command.extend(self._cdrom_option())
         command.extend(await self._disk_options())
+        # After the node's own disks: virtio disks get their PCI slots in command-line order, and the
+        # first one is what the firmware boots from.
+        command.extend(media_options(self))
         command.extend(self._linux_boot_options())
         if "-uuid" not in additional_options:
             command.extend(["-uuid", self._id])
         command.extend(self._console_options())
         command.extend(self._aux_options())
         command.extend(self._monitor_options())
-        command.extend(await self._network_options())
         # bios options must be last to have predictable NIC numbering, see https://github.com/GNS3/gns3-server/issues/2838
         command.extend(self._bios_option())
         if self.on_close != "save_vm_state":
@@ -2887,21 +3115,15 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             command.extend(await self._disable_graphics())
         if self._tpm:
             command.extend(self._tpm_options())
-        if additional_options:
-            try:
-                additional_opt_list = shlex.split(additional_options)
-            except ValueError as e:
-                raise QemuError(f"Invalid additional options: {additional_options} error {e}")
-            allow_unsafe_options = self.manager.config.settings.Qemu.allow_unsafe_options
-            if allow_unsafe_options is False:
-                for opt in additional_opt_list:
-                    if opt in FORBIDDEN_OPTIONS:
-                        raise QemuError(f"Forbidden additional option: {opt}")
-            command.extend(additional_opt_list)
-
-        # avoiding mouse offset (see https://github.com/GNS3/gns3-server/issues/2335)
-        if self._console_type == "vnc":
-            command.extend(["-machine", "usb=on", "-device", "usb-tablet"])
+        if kvm_enabled:
+            kvmclock_off_reason = self._kvmclock_off_reason()
+            if kvmclock_off_reason:
+                log.info(
+                    f'QEMU VM "{self._name}" [{self._id}]: kvmclock and TSC deadline timer turned off, '
+                    f"{kvmclock_off_reason}"
+                )
+                command.extend(self._kvmclock_off_options(additional_opt_list))
+        command.extend(additional_opt_list)
         return command
 
     def asdict(self):

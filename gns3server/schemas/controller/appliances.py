@@ -603,6 +603,7 @@ class QemuPropertiesV8(BaseModel):
     uefi: Optional[bool] = Field(None, title="Enable the UEFI boot mode")
     on_close: Optional[QemuOnClose] = Field(None, title="Action to execute on the VM is closed")
     process_priority: Optional[QemuProcessPriority] = Field(None, title="Process priority for QEMU")
+    startup_media_profile: Optional[str] = Field(None, title="Boot media profile for startup configurations")
 
 
 class TemplateSettingBase(BaseModel):

@@ -55,6 +55,8 @@ class NotificationAction(StrEnum):
     project_opened = "project.opened"
     project_closed = "project.closed"
     project_deleted = "project.deleted"
+    project_discarded = "project.discarded"
+    project_restored = "project.restored"
     compute_created = "compute.created"
     compute_updated = "compute.updated"
     compute_deleted = "compute.deleted"

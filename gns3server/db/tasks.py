@@ -32,8 +32,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from gns3server import schemas
 from gns3server.config import Config
+from gns3server.db.rbac_state import RbacState
 from gns3server.db.repositories.computes import ComputesRepository
 from gns3server.db.repositories.images import ImagesRepository
+from gns3server.db.user_quota_state import UserQuotaState
 from gns3server.utils.images import read_image_info
 
 from .models import Base
@@ -44,10 +46,22 @@ log = logging.getLogger(__name__)
 def run_upgrade(connection, cfg):
 
     cfg.attributes["connection"] = connection
+    current_rev = MigrationContext.configure(connection).get_current_revision()
+    if current_rev is not None:
+        try:
+            ScriptDirectory.from_config(cfg).get_revision(current_rev)
+        except CommandError:
+            log.error(
+                f"The database is at revision '{current_rev}', which this version does not know "
+                f"(it was probably created by a newer or a modified version). Not upgrading it."
+            )
+            return False
     try:
         command.upgrade(cfg, "head")
     except CommandError as e:
         log.error(f"Could not upgrade database: {e}")
+        return False
+    return True
 
 
 def run_stamp(connection, cfg):
@@ -140,8 +154,17 @@ async def connect_to_db(app: FastAPI) -> None:
                     def upgrade_inventory(connection):
                         from alembic.operations import Operations
 
+                        from gns3server.db_migrations.versions.a4d1f6b83c52_add_startup_media_profile_to_qemu_templates import (
+                            upgrade as upgrade_startup_media,
+                        )
                         from gns3server.db_migrations.versions.a6c8e1b2d490_add_second_qemu_cdrom import (
                             upgrade as upgrade_cdrom,
+                        )
+                        from gns3server.db_migrations.versions.ab9aec245c08_add_auth_source_to_users_table import (
+                            upgrade as upgrade_auth_source,
+                        )
+                        from gns3server.db_migrations.versions.b7d4c3f2a1e9_multiuser_rbac_distribution_quotas_mcp import (
+                            upgrade as upgrade_multiuser,
                         )
                         from gns3server.db_migrations.versions.d9e8a2b7c401_image_inventory_reconciliation import (
                             upgrade,
@@ -154,6 +177,13 @@ async def connect_to_db(app: FastAPI) -> None:
                             upgrade()
                             upgrade_cdrom()
                             upgrade_cdrom_interfaces()
+                            # this database is stamped to head without running the
+                            # migrations: apply the consolidated multi-user
+                            # migration (seed the default ACEs, the built-in
+                            # privileges and roles, and create the new tables)
+                            upgrade_multiuser()
+                            upgrade_startup_media()
+                            upgrade_auth_source()
 
                     await conn.run_sync(upgrade_inventory)
                     await conn.run_sync(run_stamp, alembic_cfg)
@@ -162,15 +192,15 @@ async def connect_to_db(app: FastAPI) -> None:
                 else:
                     # Old database without llm_model_configs table: run migrations
                     log.info("Old database detected, running migrations to add llm_model_configs table...")
-                    await conn.run_sync(run_upgrade, alembic_cfg)
-                    await conn.commit()
-                    log.info("Database migrations completed successfully")
+                    if await conn.run_sync(run_upgrade, alembic_cfg):
+                        await conn.commit()
+                        log.info("Database migrations completed successfully")
             elif current_rev != head_rev:
                 # upgrade the database if needed
                 log.info(f"Upgrading database from revision {current_rev} to {head_rev}...")
-                await conn.run_sync(run_upgrade, alembic_cfg)
-                await conn.commit()
-                log.info("Database upgrade completed successfully")
+                if await conn.run_sync(run_upgrade, alembic_cfg):
+                    await conn.commit()
+                    log.info("Database upgrade completed successfully")
         app.state._db_engine = engine
     except SQLAlchemyError as e:
         log.fatal(f"Error while connecting to database '{db_url}: {e}")
@@ -197,6 +227,28 @@ async def get_computes(app: FastAPI) -> List[schemas.Compute]:
                 continue
             computes.append(compute)
     return computes
+
+
+async def load_rbac_state(app: FastAPI) -> None:
+    """
+    Load the in-memory RBAC snapshot at startup, so permission checks do
+    not hit the database on the request path.
+    """
+
+    async with AsyncSession(app.state._db_engine) as db_session:
+        await RbacState.instance().reload(db_session)
+
+
+async def load_user_quota_state(app: FastAPI) -> None:
+    """
+    Load the in-memory node quota snapshot at startup and bind the
+    engine used by its background reloads, so the quota checks on the
+    controller paths never open a database session themselves.
+    """
+
+    UserQuotaState.instance().bind_engine(app.state._db_engine)
+    async with AsyncSession(app.state._db_engine) as db_session:
+        await UserQuotaState.instance().reload(db_session)
 
 
 async def update_disk_checksums(updated_disks: List[str]) -> None:
@@ -292,7 +344,7 @@ async def get_user_llm_config_full(user_id: str, app: FastAPI) -> Optional[dict]
                 "group_name": default_config.get("group_name"),
                 "user_id": str(full_config.user_id) if full_config.user_id else None,
                 "group_id": str(full_config.group_id) if full_config.group_id else None,
-                **config_data,  # provider, api_key, model, temperature, etc.
+                **config_data,  # provider, api_key, model, etc.
             }
 
             # Validate required fields

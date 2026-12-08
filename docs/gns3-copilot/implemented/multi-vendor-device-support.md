@@ -104,9 +104,9 @@ VPCS output often contains ANSI terminal codes. The `_strip_ansi_codes()` method
 
 ### VPCS Tool Usage
 
-The VPCS driver is used by the `execute_vpcs_commands` tool:
+The VPCS driver is used by the `vpcs_config_set` tool:
 
-> File: `gns3server/agent/gns3_copilot/tools_v2/vpcs_tools_netmiko.py`
+> File: `gns3server/agent/gns3_copilot/gns3_client/vpcs_commands.py`
 
 **VPCS Connection Parameters:**
 
@@ -130,29 +130,29 @@ VPCS devices use additional Netmiko parameters for reliable connections:
 
 ### VPCS Built-in Template Configuration
 
-**✨ Automatic Tags - No Manual Configuration Required**
+**✨ Automatic Device Type - No Manual Configuration Required**
 
-VPCS nodes created from the built-in template automatically include the necessary tags:
+VPCS nodes created from the built-in template automatically carry the Netmiko device type:
 
-| Tag | Value | Purpose |
-|-----|-------|---------|
-| `device_type` | `gns3_vpcs_telnet` | Netmiko driver selection |
+| Field | Value | Purpose |
+|-------|-------|---------|
+| `netmiko_device_type` | `gns3_vpcs_telnet` | Netmiko driver selection |
 
 **Built-in Template Definition:**
 > File: `gns3server/services/templates.py`
 
-The VPCS built-in template includes `"tags": ["device_type:gns3_vpcs_telnet"]`, which is automatically applied to all VPCS nodes created from the template.
+The VPCS built-in template includes `"netmiko_device_type": "gns3_vpcs_telnet"`, which is automatically applied to all VPCS nodes created from the template.
 
 **User Benefits:**
-- ✅ **No manual tagging required** — Tags are applied automatically when creating VPCS nodes
+- ✅ **No manual configuration required** — The field is set automatically on the built-in template
 - ✅ **Automatic driver selection** — Copilot tools automatically use the correct Netmiko driver
 - ✅ **Consistent behavior** — All VPCS nodes from the built-in template work identically
-- ✅ **Zero configuration** — Users don't need to understand device_type tags
+- ✅ **Validated values** — The field only accepts types from the supported device type list
 
 **How It Works:**
 1. User creates a VPCS node from the built-in "VPCS" template
-2. Node automatically inherits the tag: `device_type:gns3_vpcs_telnet`
-3. Copilot tools read the tag and select the appropriate VPCS Netmiko driver
+2. Node automatically inherits `netmiko_device_type: gns3_vpcs_telnet`
+3. Copilot tools read the field and select the appropriate VPCS Netmiko driver
 4. Commands execute using the VPCS-optimized driver (no authentication, simple prompts)
 
 ### Supported VPCS Commands
@@ -172,7 +172,7 @@ The VPCS built-in template includes `"tags": ["device_type:gns3_vpcs_telnet"]`, 
 **Unified Tool Architecture:**
 - ✅ Uses Nornir for connection management (same as network device tools)
 - ✅ Uses Netmiko for command execution (consistent with other tools)
-- ✅ Follows same patterns as `config_tools_nornir.py` and `display_tools_nornir.py`
+- ✅ Follows same patterns as `gns3_client/device_config_commands.py` and `gns3_client/device_show_commands.py`
 - ✅ Simplified codebase - no need for separate telnetlib3 implementation
 
 **Migration from telnetlib3:**
@@ -477,11 +477,11 @@ if re.search(r"\[yes/no\]", new_output, re.IGNORECASE):
     output += self.read_channel_timing(read_timeout=30, last_read=0.5)
 ```
 
-#### GNS3 Node Tag Configuration
+#### GNS3 Node Configuration
 
-**For Ruijie devices in GNS3:**
+**For Ruijie devices in GNS3**, set the template/node `netmiko_device_type` field to:
 ```
-device_type:gns3_ruijie_telnet
+gns3_ruijie_telnet
 ```
 
 **Example Usage:**
@@ -522,28 +522,30 @@ with ConnectHandler(**device) as conn:
 
 ## Dynamic Device Type Detection
 
-### GNS3 Node Tags
+### Netmiko Device Type Field
 
-Device type is extracted from GNS3 node tags:
+Device type is read from the `netmiko_device_type` field of the template or node:
 
 ```
-device_type:gns3_huawei_telnet_ce    → Netmiko driver selection
+netmiko_device_type: gns3_huawei_telnet_ce    → Netmiko driver selection
 ```
 
-**Tag Examples:**
+**Field Examples:**
 
-| Vendor | Device Type Tag | Template Source |
-|--------|----------------|-----------------|
-| Cisco IOS | `device_type:cisco_ios_telnet` | User appliance |
-| Huawei CE | `device_type:gns3_huawei_telnet_ce` | User appliance |
-| Ruijie | `device_type:gns3_ruijie_telnet` | User appliance |
-| **VPCS** | `device_type:gns3_vpcs_telnet` | **Built-in ✅** |
+| Vendor | Netmiko Device Type | Template Source |
+|--------|---------------------|-----------------|
+| Cisco IOS | `cisco_ios_telnet` | User appliance |
+| Huawei CE | `gns3_huawei_telnet_ce` | User appliance |
+| Ruijie | `gns3_ruijie_telnet` | User appliance |
+| **VPCS** | `gns3_vpcs_telnet` | **Built-in ✅** |
 
 **VPCS Built-in Template:**
-- VPCS has a **built-in template** with pre-configured `device_type` tag
-- The tag is **automatically applied** when creating VPCS nodes
+- VPCS has a **built-in template** with a pre-configured `netmiko_device_type`
+- The field is **automatically applied** when creating VPCS nodes
 - No manual configuration required — works out of the box
-- Other devices require users to import appliances and configure tags manually
+- Other devices require users to import appliances and configure the field manually
+
+**Legacy appliance files:** appliance files predating the field (e.g. older registry appliances carrying a `device_type:<type>` tag) are migrated automatically at template installation: the tag is consumed into `netmiko_device_type` and stripped from the template tags.
 
 ### Nornir Best Practice: Host-Level Connection Configuration
 
@@ -634,7 +636,7 @@ graph TD
 
 ### GNS3 Copilot Tool Usage
 
-> Tools: `tools_v2/display_tools_nornir.py`, `tools_v2/config_tools_nornir.py`, `tools_v2/vpcs_tools_netmiko.py`
+> Tools: `gns3_client/device_show_commands.py`, `gns3_client/device_config_commands.py`, `gns3_client/vpcs_commands.py`
 
 Each tool reads node tags to determine `device_type`, builds host-level Nornir inventory, and dispatches commands to the appropriate Netmiko driver. Multi-vendor topologies are handled transparently — each device uses its own driver.
 
@@ -657,17 +659,17 @@ gns3server/agent/gns3_copilot/
 │   └── get_gns3_device_port.py     # Device port extraction
 │       └── get_device_ports_from_topology()  # Extract ports + device_type from tags
 ├── tools_v2/
-│   ├── display_tools_nornir.py     # Multi-vendor display commands
-│   ├── config_tools_nornir.py      # Multi-vendor config commands
+│   ├── device_show_commands.py     # Multi-vendor display commands (shared w/ MCP)
+│   ├── device_config_commands.py   # Multi-vendor config commands (shared w/ MCP)
 │   │   └── _expand_multiline_commands()   # Expand banner commands
-│   └── vpcs_tools_netmiko.py      # VPCS commands using Nornir + Netmiko
-│       └── VPCSCommands           # VPCS tool class
+│   └── vpcs_commands.py            # VPCS commands using Nornir + Netmiko (shared w/ MCP)
+│       └── vpcs_config_set class   # VPCS tool (MCP-shared)
 ```
 
 **Key Architectural Changes (2026-03-14):**
 - ❌ Removed: `vpcs_tools_telnetlib3.py` - Replaced with Netmiko implementation
 - ✅ Added: `vpcs_telnet.py` - Custom VPCS driver for Netmiko
-- ✅ Added: `vpcs_tools_netmiko.py` - VPCS tool using Nornir + Netmiko
+- ✅ Added: `gns3_client/vpcs_commands.py` - VPCS tool using Nornir + Netmiko
 - ✅ Simplified: Unified tool architecture - all tools use Nornir + Netmiko
 - ✅ Updated: Module structure - all tools follow same pattern
 
@@ -752,7 +754,7 @@ _Unit Tests: ✅ 52/52 passing (9 Huawei + 15 Ruijie + 28 VPCS)_
 _Changelog:_
 - **2026-03-14**: Added VPCS support and unified tool architecture
   - Implemented `VPCSTelnet` custom Netmiko driver for VPCS simulator
-  - Replaced `vpcs_tools_telnetlib3.py` with `vpcs_tools_netmiko.py`
+  - Replaced `vpcs_tools_telnetlib3.py` with `gns3_client/vpcs_commands.py`
   - Unified all tools to use Nornir + Netmiko architecture
   - Removed dependency on telnetlib3 for VPCS devices
   - Improved code consistency and maintainability

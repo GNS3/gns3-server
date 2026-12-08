@@ -1,0 +1,42 @@
+name: web-ui-asset-guard
+
+on:
+  pull_request:
+    branches:
+      - master
+      - 3.1
+
+permissions:
+  contents: read
+
+jobs:
+  guard-bundled-web-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Reject bundled web-ui changes outside the release process
+        # The label is the maintainer-only escape hatch: only users with
+        # triage permissions can add labels to a pull request, so a
+        # contributor cannot whitelist their own bundle. Adding the label
+        # does not retrigger this workflow, and re-running the job alone
+        # replays the original event payload, which does not contain the
+        # label. After labeling a release bundling PR, close and reopen it
+        # (or push a new commit) so this job sees the label.
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'web-ui-bundle') }}
+        run: |
+          CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- gns3server/static/web-ui/ || true)
+          if [ -n "$CHANGED" ]; then
+            echo "::error::This pull request modifies files under gns3server/static/web-ui/."
+            echo "::error::Bundled Web UI assets are refreshed only when a new version of gns3-server is released,"
+            echo "::error::via scripts/update-bundled-web-ui.sh from the official GNS3/gns3-web-ui repository."
+            echo "::error::Contributed builds cannot be verified against the gns3-web-ui source and are not accepted."
+            echo "::error::Maintainers: label this pull request with 'web-ui-bundle' and re-run this check for release bundling PRs."
+            echo ""
+            echo "Changed files:"
+            echo "$CHANGED"
+            exit 1
+          fi
+          echo "No bundled web-ui assets changed; check passed."

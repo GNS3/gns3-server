@@ -16,7 +16,7 @@
 
 # General schemas
 from .common import ErrorMessage
-from .config import ServerConfig
+from .config import LDAPSettings, ServerConfig
 from .controller.appliances import Appliance, ApplianceVersion, ApplianceVersionCreate, ApplianceVersionV8
 from .controller.computes import (
     AutoIdlePC,
@@ -29,7 +29,6 @@ from .controller.computes import (
     IdlePC,
 )
 from .controller.drawings import Drawing
-from .controller.gns3vm import GNS3VM, GNS3VMEngineInfo, GNS3VMInfo
 from .controller.images import (
     Image,
     ImageInstallCreated,
@@ -70,20 +69,34 @@ from .controller.projects import (
     Project,
     ProjectCompression,
     ProjectCreate,
+    ProjectDiscard,
+    ProjectDistribute,
+    ProjectDistribution,
+    ProjectDistributionResult,
     ProjectDuplicate,
     ProjectFile,
+    ProjectPrivileges,
+    ProjectShare,
+    ProjectShareResult,
     ProjectStats,
     ProjectUpdate,
 )
 from .controller.templates import Template, TemplateCreate, TemplateUpdate, TemplateUsage
 from .controller.users import (
     Credentials,
+    GroupMCPTools,
+    GroupMCPToolsUpdate,
     LoggedInUserUpdate,
     User,
     UserCreate,
     UserGroup,
     UserGroupCreate,
+    UserGroupMembers,
+    UserGroupMembersResponse,
     UserGroupUpdate,
+    UserPreferences,
+    UserPrivileges,
+    UserQuotaUsage,
     UserUpdate,
 )
 from .version import Version
@@ -107,6 +120,13 @@ try:
         LLMModelConfigResponse,
         LLMModelConfigUpdate,
         LLMModelConfigWithSource,
+        ProviderCapabilities,
+        ProviderField,
+        ProviderModelInfo,
+        ProviderModelsRequest,
+        ProviderModelsResponse,
+        ProviderSchemaInfo,
+        ProviderSchemaListResponse,
     )
 except ImportError:
     # AI schemas are not available (should not happen as they don't depend on external libs)
@@ -153,8 +173,15 @@ from .controller.netmiko import NetmikoDeviceType, NetmikoDeviceTypeList
 from .controller.notifications import Notification, NotificationAction
 from .controller.pools import Resource, ResourceCreate, ResourcePool, ResourcePoolCreate, ResourcePoolUpdate
 from .controller.rbac import ACE, ACECreate, ACEEndpoint, ACEUpdate, Privilege, Role, RoleCreate, RoleUpdate
-from .controller.settings import SettingsResponse, SettingsUpdate, SettingsUpdateResponse
-from .controller.snapshots import Snapshot, SnapshotCreate
+from .controller.settings import (
+    LDAPSettingsResponse,
+    LDAPSettingsUpdate,
+    LDAPTestConnectionResponse,
+    SettingsResponse,
+    SettingsUpdate,
+    SettingsUpdateResponse,
+)
+from .controller.snapshots import Snapshot, SnapshotCreate, SnapshotUpdate
 from .controller.statistics import (
     ComputeStatistics,
     ComputeStatisticsEntry,
@@ -201,7 +228,6 @@ from .qemu_disk_image import QemuDiskImageCreate, QemuDiskImageFormat, QemuDiskI
 
 __all__ = [
     "ACE",
-    "GNS3VM",
     "IOU",
     "NAT",
     "TAPNIO",
@@ -285,8 +311,8 @@ __all__ = [
     "FrameRelaySwitch",
     "FrameRelaySwitchCreate",
     "FrameRelaySwitchUpdate",
-    "GNS3VMEngineInfo",
-    "GNS3VMInfo",
+    "GroupMCPTools",
+    "GroupMCPToolsUpdate",
     "IOUCreate",
     "IOULicense",
     "IOUStart",
@@ -302,6 +328,10 @@ __all__ = [
     "ImageSyncRequest",
     "ImageType",
     "ImageUpload",
+    "LDAPSettings",
+    "LDAPSettingsResponse",
+    "LDAPSettingsUpdate",
+    "LDAPTestConnectionResponse",
     "LLMModelConfigCreate",
     "LLMModelConfigData",
     "LLMModelConfigInheritedResponse",
@@ -351,11 +381,25 @@ __all__ = [
     "ProjectCompression",
     "ProjectCountStatistics",
     "ProjectCreate",
+    "ProjectDiscard",
+    "ProjectDistribute",
+    "ProjectDistribution",
+    "ProjectDistributionResult",
     "ProjectDuplicate",
     "ProjectFile",
     "ProjectMarker",
+    "ProjectPrivileges",
+    "ProjectShare",
+    "ProjectShareResult",
     "ProjectStats",
     "ProjectUpdate",
+    "ProviderCapabilities",
+    "ProviderField",
+    "ProviderModelInfo",
+    "ProviderModelsRequest",
+    "ProviderModelsResponse",
+    "ProviderSchemaInfo",
+    "ProviderSchemaListResponse",
     "Qemu",
     "QemuCreate",
     "QemuDiskImageCreate",
@@ -388,6 +432,7 @@ __all__ = [
     "SettingsUpdateResponse",
     "Snapshot",
     "SnapshotCreate",
+    "SnapshotUpdate",
     "SymbolDimensions",
     "SymbolInfo",
     "Template",
@@ -400,7 +445,12 @@ __all__ = [
     "UserCreate",
     "UserGroup",
     "UserGroupCreate",
+    "UserGroupMembers",
+    "UserGroupMembersResponse",
     "UserGroupUpdate",
+    "UserPreferences",
+    "UserPrivileges",
+    "UserQuotaUsage",
     "UserUpdate",
     "VMware",
     "VMwareCreate",

@@ -22,6 +22,8 @@ MCP tool handlers for GNS3 appliance management.
 import logging
 from typing import Any
 
+from gns3server.agent.gns3_copilot.gns3_client.api_handlers import coerce_json_list
+
 log = logging.getLogger(__name__)
 
 
@@ -74,7 +76,7 @@ VALID_APPLIANCE_FIELDS = {
 def get_appliances_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
     conn = _get_connector(gns3_ctx)
     appliances = conn.http_call("get", f"{conn.base_url}/appliances").json()
-    fields = params.get("fields")
+    fields = coerce_json_list(params.get("fields"))
     if fields:
         if not isinstance(fields, list):
             return {"error": 'fields must be a list, e.g. ["name", "category"]'}

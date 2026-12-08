@@ -18,19 +18,22 @@
 """
 MCP (Model Context Protocol) service for GNS3 server.
 
-Implements the standard MCP protocol over SSE transport using FastMCP:
+Implements the standard MCP protocol over the Streamable HTTP transport
+using the official MCP SDK (mcp.server.mcpserver.MCPServer):
 
-  /v3/mcp/sse     — SSE stream
-  /v3/mcp/messages/ — JSON-RPC messages
+  /v3/mcp/transport  — POST (JSON-RPC), GET (optional server stream),
+                       DELETE (session termination)
 
 Tools are registered via @mcp.tool() decorators.
 """
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import logging
 import socket
+import time
 from typing import Annotated, Any
 from urllib.parse import parse_qs
 from uuid import UUID
@@ -38,7 +41,7 @@ from uuid import UUID
 import bcrypt
 from fastapi import APIRouter
 from fastapi.responses import Response
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,7 +60,6 @@ from gns3server.agent.gns3_copilot.gns3_client.api_handlers import (
     duplicate_node_handler,
     get_link_handler,
     get_links_handler,
-    get_node_console_info_handler,
     get_node_file_handler,
     get_node_handler,
     get_node_links_handler,
@@ -91,6 +93,8 @@ from gns3server.utils.request_utils import extract_client_info
 # Symbol tools are disabled for now: they require a vision-capable model to
 # be genuinely useful (the tools shuttle SVG content, which a text-only LLM
 # cannot inspect or produce). Revisit later.
+from .account import get_user_privileges_handler, get_user_quotas_handler
+
 # from .symbols import (
 #     get_symbols_handler, get_symbol_handler,
 #     get_symbol_dimensions_handler, get_default_symbols_handler,
@@ -106,6 +110,7 @@ from .computes import (
     get_compute_images_handler,
     list_computes_handler,
 )
+from .console_exec import DEFAULT_TIMEOUT_S, DIRECT_LINES, FULL_LINES, MAX_TIMEOUT_S, console_exec
 from .device_config import (
     device_config_send_handler,
     device_show_run_handler,
@@ -126,17 +131,26 @@ from .images import (
 )
 from .locators import add_did_you_mean, resolve_locators
 from .projects import (
+    cancel_project_distribution_handler,
     close_project_handler,
     create_project_handler,
-    delete_project_handler,
+    delete_distribution_handler,
+    delete_project_share_handler,
+    discard_project_handler,
+    distribute_project_handler,
     duplicate_project_handler,
     get_locked_project_handler,
+    get_project_distributions_handler,
     get_project_handler,
+    get_project_privileges_handler,
     get_project_readme_handler,
+    get_project_shares_handler,
     get_project_stats_handler,
+    list_distributions_handler,
     list_projects_handler,
     lock_project_handler,
     open_project_handler,
+    share_project_handler,
     unlock_project_handler,
     update_project_handler,
     update_project_readme_handler,
@@ -145,6 +159,7 @@ from .server import (
     get_statistics_handler,
     get_version_handler,
 )
+from .skills import device_skills_handler, injection_skills_handler
 from .snapshots import (
     create_snapshot_handler,
     delete_snapshot_handler,
@@ -221,8 +236,11 @@ async def wait_for_mcp_ready() -> bool:
 
 
 # ── Per‑connection JWT token  ─────────────────────────────────────────
-# Set during SSE authentication, read by tool handlers running in the
-# same asyncio task (contextvars propagate through asyncio.to_thread).
+# Set during request authentication, read by tool handlers running in the
+# session task that inherited it (contextvars propagate through
+# asyncio.to_thread). In stateful Streamable HTTP the session task is
+# created by the opening (initialize) request, so handlers see the token
+# presented when the session was established.
 
 _jwt_token_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("mcp_jwt_token", default=None)
 # Username extracted during token validation — used by handlers to generate
@@ -232,9 +250,35 @@ _jwt_username_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("
 # download/console URLs must carry the same version, or the revocation check
 # (token_data.token_version != user.token_version) rejects them as "revoked".
 _jwt_token_version_var: contextvars.ContextVar[int] = contextvars.ContextVar("mcp_jwt_token_version", default=0)
+# The raw API key the session authenticated with (None for JWT logins). The
+# session task cannot see contextvars set by later requests, so the JWT it
+# inherited at initialize ages past its 24h lifetime while the transport
+# keeps authenticating fine — _gns3_ctx() uses this key to renew that JWT.
+_jwt_api_key_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("mcp_jwt_api_key", default=None)
 
 
 # ── Token validation ──────────────────────────────────────────────────
+
+# Short-lived cache of API-key resolutions. Streamable HTTP authenticates
+# every request (not once per connection like SSE), and each API-key check
+# costs a bcrypt round (~hundreds of ms of CPU). Cache the minted JWT (and
+# the username/token_version contextvars) for a few minutes per key.
+# Revocation lag is bounded by the TTL — the minted 24h JWT outlives the
+# cache anyway, so this matches the previous per-connection behavior.
+_API_KEY_CACHE_TTL = 300.0  # seconds
+_API_KEY_CACHE_MAX = 128
+_api_key_cache: dict[str, tuple[float, str, str, int]] = {}  # token -> (expires_at, jwt, username, token_version)
+
+
+def _cache_api_key(token: str, jwt: str, username: str, token_version: int) -> None:
+    """Store an API-key resolution, pruning the cache when it exceeds the size cap."""
+    now = time.monotonic()
+    if len(_api_key_cache) >= _API_KEY_CACHE_MAX:
+        for stale in [k for k, v in _api_key_cache.items() if v[0] <= now]:
+            del _api_key_cache[stale]
+        if len(_api_key_cache) >= _API_KEY_CACHE_MAX:
+            _api_key_cache.pop(next(iter(_api_key_cache)))
+    _api_key_cache[token] = (now + _API_KEY_CACHE_TTL, jwt, username, token_version)
 
 
 async def _resolve_token(token: str) -> str | None:
@@ -246,7 +290,7 @@ async def _resolve_token(token: str) -> str | None:
     Returns None if the token is invalid.
     """
     # API keys (gns3_...) are never valid JWTs — skip the JWT attempt for them
-    # so it doesn't log a spurious "JWT rejected" line on every API-key connection.
+    # so it doesn't log a spurious "JWT rejected" line on every API-key request.
     if not token.startswith("gns3_"):
         try:
             token_data = auth_service.get_token_data(token)
@@ -255,6 +299,15 @@ async def _resolve_token(token: str) -> str | None:
             return token
         except Exception:
             pass
+
+    cached = _api_key_cache.get(token)
+    if cached is not None:
+        expires_at, jwt, username, token_version = cached
+        if expires_at > time.monotonic():
+            _jwt_username_var.set(username)
+            _jwt_token_version_var.set(token_version)
+            return jwt
+        del _api_key_cache[token]
 
     # Try API key — format: gns3_<api_key_id>_<random_secret> → O(1) lookup
     if token.startswith("gns3_") and _app is not None:
@@ -279,6 +332,7 @@ async def _resolve_token(token: str) -> str | None:
                                     fresh_token = auth_service.create_access_token(
                                         user.username, token_version=user.token_version
                                     )
+                                    _cache_api_key(token, fresh_token, user.username, user.token_version)
                                     return fresh_token
             except Exception:
                 pass
@@ -304,28 +358,33 @@ def _server_url() -> str:
     return f"{scheme}://{host}:{cfg.Server.port}"
 
 
-# ── FastMCP Server ────────────────────────────────────────────────────
+# ── MCP Server ────────────────────────────────────────────────────────
 
 
-def _create_mcp_server() -> FastMCP:
-    """Create MCP server with security settings from configuration."""
+def _create_mcp_server() -> MCPServer:
+    """Create the MCP server (transport security is applied when the HTTP app is built).
+
+    The server is privilege gated: tools are hidden from users who lack the
+    privileges their endpoints require (see gns3server.agent.mcp.tool_access).
+    """
+    from .tool_access import PrivilegeGatedMCPServer
+
+    return PrivilegeGatedMCPServer("GNS3 MCP Server")
+
+
+def _transport_security() -> TransportSecuritySettings:
+    """Build transport security settings from configuration."""
     cfg = Config.instance().settings.Server
 
-    # Always pass an explicit TransportSecuritySettings to prevent FastMCP
+    # Always pass an explicit TransportSecuritySettings to prevent the SDK
     # from auto-enabling protection when host is localhost (its default).
     if cfg.mcp_enable_dns_rebinding_protection:
-        transport_security = TransportSecuritySettings(
+        return TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=cfg.mcp_allowed_hosts or ["127.0.0.1:*", "localhost:*"],
             allowed_origins=cfg.mcp_allowed_origins or ["http://127.0.0.1:*", "http://localhost:*"],
         )
-    else:
-        transport_security = TransportSecuritySettings(
-            enable_dns_rebinding_protection=False,
-        )
-
-    mcp = FastMCP("GNS3 MCP Server", transport_security=transport_security)
-    return mcp
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 
 mcp = _create_mcp_server()
@@ -334,14 +393,58 @@ mcp = _create_mcp_server()
 # ── Tool handlers ─────────────────────────────────────────────────────
 
 
-def _run_handler_sync(handler, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """Run a synchronous Gns3Connector handler in a thread."""
-    ctx = {
+def _renew_expired_jwt(token: str | None, api_key: str | None, username: str | None, token_version: int) -> str | None:
+    """Renew the session task's JWT once it has aged past its lifetime.
+
+    Tool handlers run in the session task created at initialize and inherit
+    its context; contextvars set by later requests never reach them. For
+    API-key sessions (the documented long-lived setup — keys never expire)
+    that means the minted 24h JWT eventually expires under a healthy
+    transport: every request still re-validates the key, but tool calls
+    would send the stale JWT and fail with 401.
+
+    The renewal is cheap by construction: every tools/call POST passes the
+    auth wrapper first, which re-validates the API key and refreshes the
+    module-level _api_key_cache with a freshly minted JWT — so by the time a
+    tool handler runs, a current JWT for this key is already cached. Only
+    when that cache entry has gone stale (idle gap) do we re-mint here
+    synchronously; no DB round-trip, the username/token_version validated at
+    initialize are re-used.
+
+    Returns the effective JWT, or None when renewal is not possible (JWT
+    login: the client's own credential expiring is the client's business).
+    """
+    if not token or not api_key:
+        return token
+    try:
+        auth_service.get_token_data(token)
+        return token  # still valid
+    except Exception:
+        pass
+    cached = _api_key_cache.get(api_key)
+    if cached is not None and cached[0] > time.monotonic():
+        return cached[1]
+    fresh = auth_service.create_access_token(username or "", token_version=token_version)
+    _cache_api_key(api_key, fresh, username or "", token_version)
+    log.info("Renewed the MCP session's expired JWT from its API key (user %s)", username)
+    return fresh
+
+
+def _gns3_ctx() -> dict[str, Any]:
+    """Build the Gns3Connector context from the request's contextvars."""
+    return {
         "server_url": _server_url(),
-        "jwt_token": _jwt_token_var.get(),
+        "jwt_token": _renew_expired_jwt(
+            _jwt_token_var.get(), _jwt_api_key_var.get(), _jwt_username_var.get(), _jwt_token_version_var.get()
+        ),
         "jwt_username": _jwt_username_var.get(),
         "jwt_token_version": _jwt_token_version_var.get(),
     }
+
+
+def _run_handler_sync(handler, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Run a synchronous Gns3Connector handler in a thread."""
+    ctx = _gns3_ctx()
 
     def run(h, p):
         return h(p, ctx)
@@ -382,11 +485,18 @@ async def project_create(
 
 
 @mcp.tool()
-async def project_delete(
-    project_id: Annotated[str, Field(description="Project name or UUID to delete")],
+async def project_discard(
+    project_id: Annotated[str, Field(description="Project name or UUID to discard")],
+    reason: Annotated[str, Field(description="Why this project is discarded, recorded in the discarded list")],
 ) -> list[dict[str, Any]]:
-    """Delete a GNS3 project permanently."""
-    return await asyncio.to_thread(_run_handler_sync, delete_project_handler, {"project_id": project_id})
+    """
+    Discard a GNS3 project: it is stopped and moved to the discarded list.
+    Nothing is permanently deleted; the project can be restored later by
+    the owner from the discarded list.
+    """
+    return await asyncio.to_thread(
+        _run_handler_sync, discard_project_handler, {"project_id": project_id, "reason": reason}
+    )
 
 
 @mcp.tool()
@@ -485,6 +595,149 @@ async def project_readme_update(
     return await asyncio.to_thread(
         _run_handler_sync, update_project_readme_handler, {"project_id": project_id, "content": content}
     )
+
+
+@mcp.tool()
+async def project_privileges(
+    project_id: Annotated[str, Field(description="Project name or UUID to check privileges on")],
+) -> list[dict[str, Any]]:
+    """Check YOUR effective privileges on one project (instance level).
+
+    Call this before acting on a project you do not own: the answer is the
+    exact set of privileges YOUR user holds on THIS project (owner ACE,
+    shares and resource pools all included), not the global tool list.
+    Tools visible in your session may still be denied (403) on a project
+    shared with a limited role — this check tells you beforehand.
+    """
+    return await asyncio.to_thread(_run_handler_sync, get_project_privileges_handler, {"project_id": project_id})
+
+
+@mcp.tool()
+async def project_distribute(
+    project_id: Annotated[str, Field(description="Project name or UUID to distribute (the source)")],
+    name: Annotated[str, Field(description="Name for the distributed copies (each recipient's own copy)")],
+    target_user: Annotated[str | None, Field(description="Distribute one copy to this user")] = None,
+    target_users: Annotated[
+        list[str] | None, Field(description='Distribute one copy to each of these users, e.g. ["alice","bob"]')
+    ] = None,
+    target_group: Annotated[
+        str | None, Field(description="Distribute one copy to every member of this user group")
+    ] = None,
+    reset_mac_addresses: Annotated[bool, Field(description="Reset MAC addresses in each copy")] = False,
+    owner_role: Annotated[
+        str | None, Field(description="Role of the owner ACE on each copy (default: built-in Lab member)")
+    ] = None,
+    lock_topology: Annotated[
+        bool, Field(description="Lock nodes and drawings in each copy (advisory, default: true)")
+    ] = True,
+) -> list[dict[str, Any]]:
+    """Distribute a project: every recipient gets their own copy (async job, 202).
+
+    Pass exactly one of target_user / target_users / target_group. The job
+    runs in the background; poll its status with project_distribution_list.
+    """
+    params: dict[str, Any] = {"project_id": project_id, "name": name}
+    for key, value in (
+        ("target_user", target_user),
+        ("target_users", target_users),
+        ("target_group", target_group),
+        ("owner_role", owner_role),
+    ):
+        if value is not None:
+            params[key] = value
+    params["reset_mac_addresses"] = reset_mac_addresses
+    params["lock_topology"] = lock_topology
+    return await asyncio.to_thread(_run_handler_sync, distribute_project_handler, params)
+
+
+@mcp.tool()
+async def project_distribution_list(
+    project_id: Annotated[str, Field(description="Project name or UUID whose distribution history to list")],
+) -> list[dict[str, Any]]:
+    """List the distribution history of one project (who, to whom, when, status)."""
+    return await asyncio.to_thread(_run_handler_sync, get_project_distributions_handler, {"project_id": project_id})
+
+
+@mcp.tool()
+async def project_distribution_cancel(
+    project_id: Annotated[str, Field(description="Project name or UUID the distribution belongs to")],
+    distribution_id: Annotated[str, Field(description="Distribution UUID to cancel or remove")],
+) -> list[dict[str, Any]]:
+    """Cancel a running distribution on a project, or remove its finished record.
+
+    A running job switches to "cancelling": the copy in flight completes,
+    the remaining recipients are skipped. A finished job only has its
+    history record removed — the copies already made stay untouched.
+    """
+    params: dict[str, Any] = {"project_id": project_id, "distribution_id": distribution_id}
+    return await asyncio.to_thread(_run_handler_sync, cancel_project_distribution_handler, params)
+
+
+@mcp.tool()
+async def distribution_list() -> list[dict[str, Any]]:
+    """List your distribution history across ALL projects (superadmin: everyone's).
+
+    Each entry names the distributed project (project_name, None when that
+    project no longer exists) and the per-recipient results.
+    """
+    return await asyncio.to_thread(_run_handler_sync, list_distributions_handler, {})
+
+
+@mcp.tool()
+async def distribution_delete(
+    distribution_id: Annotated[str, Field(description="Distribution record UUID to remove")],
+) -> list[dict[str, Any]]:
+    """Remove one record from the cross-project distribution history.
+
+    Works even when the source project is gone. A running distribution is
+    refused (409) — cancel it on its project instead. Copies are untouched.
+    """
+    return await asyncio.to_thread(_run_handler_sync, delete_distribution_handler, {"distribution_id": distribution_id})
+
+
+@mcp.tool()
+async def project_share(
+    project_id: Annotated[str, Field(description="Project name or UUID to share")],
+    target_user: Annotated[str | None, Field(description="Share with this user")] = None,
+    target_users: Annotated[list[str] | None, Field(description="Share with each of these users")] = None,
+    target_group: Annotated[str | None, Field(description="Share with this user group (one group ACE)")] = None,
+    role: Annotated[str | None, Field(description="Role carried by the share (default: built-in Lab member)")] = None,
+) -> list[dict[str, Any]]:
+    """Share a project: targets get access to THIS project (no copy, via an ACE).
+
+    Unlike distribution there is no copy — everyone works on the same
+    project. Sharing again with the same target replaces its role. Only the
+    project owner (or a superadmin) can share; a role with privileges you
+    do not hold on the project is refused.
+    """
+    params: dict[str, Any] = {"project_id": project_id}
+    for key, value in (
+        ("target_user", target_user),
+        ("target_users", target_users),
+        ("target_group", target_group),
+        ("role", role),
+    ):
+        if value is not None:
+            params[key] = value
+    return await asyncio.to_thread(_run_handler_sync, share_project_handler, params)
+
+
+@mcp.tool()
+async def project_share_list(
+    project_id: Annotated[str, Field(description="Project name or UUID whose shares to list")],
+) -> list[dict[str, Any]]:
+    """List who a project is shared with (user/group, role, ACE id)."""
+    return await asyncio.to_thread(_run_handler_sync, get_project_shares_handler, {"project_id": project_id})
+
+
+@mcp.tool()
+async def project_share_delete(
+    project_id: Annotated[str, Field(description="Project name or UUID the share belongs to")],
+    ace_id: Annotated[str, Field(description="ACE id of the share to remove (from project_share_list)")],
+) -> list[dict[str, Any]]:
+    """Remove one share of a project (revokes the target's access)."""
+    params: dict[str, Any] = {"project_id": project_id, "ace_id": ace_id}
+    return await asyncio.to_thread(_run_handler_sync, delete_project_share_handler, params)
 
 
 # ── Node tools ────────────────────────────────────────────────────────
@@ -668,38 +921,95 @@ async def node_update(
 
 
 @mcp.tool()
-async def node_console(
+async def node_console_exec(
     project_id: Annotated[str, Field(description="Project name or UUID containing the node")],
-    node_id: Annotated[str, Field(description="Node name or UUID to get console info for")],
-) -> list[dict[str, Any]]:
-    """Get WebSocket console connection info for a node.
+    node_id: Annotated[str, Field(description="Node name or UUID to run commands on")],
+    command: Annotated[
+        str,
+        Field(
+            description="Commands, one per line (\\n-separated). Empty = a single Enter (wake the console / read the prompt)."
+        ),
+    ] = "",
+    timeout: Annotated[  # noqa: ASYNC109 - timeout is the session length, not an async deadline
+        float,
+        Field(
+            description=f"Session length in seconds, 1-{int(MAX_TIMEOUT_S)} (default {int(DEFAULT_TIMEOUT_S)}). "
+            "The session stays open the FULL window — set it just above the expected output time."
+        ),
+    ] = DEFAULT_TIMEOUT_S,
+    grep: Annotated[
+        str | None,
+        Field(
+            description="Optional Python regex (superset of grep -E). Only matching lines of the output are returned, "
+            "e.g. 'ospf|bgp', '^R1#'."
+        ),
+    ] = None,
+    regrep: Annotated[
+        bool,
+        Field(
+            description="Re-use this node's last captured output instead of running a new session "
+            "(no re-run, no side effects). Combine with grep= or full=true."
+        ),
+    ] = False,
+    full: Annotated[
+        bool,
+        Field(
+            description=f"Return the last {FULL_LINES} lines / 64 KiB of output instead of the {DIRECT_LINES}-line summary."
+        ),
+    ] = False,
+) -> str:
+    """Run commands on a node's text console and return the output (one call = one complete session).
 
-    Returns the console type (telnet/ssh/vnc) and a ready-to-run websocat
-    command with a short-lived access token (10 min) already embedded.
+    The server connects to the node's console WebSocket, sends your command
+    lines, keeps collecting output until the timeout expires, disconnects,
+    and returns everything that came back as plain text. Works for telnet and
+    ssh console types on all computes (the controller proxies the WebSocket).
+    Node-side state persists between calls (config mode, running pings,
+    pager position) — a new session lands where the previous one ended.
 
-    IMPORTANT — copy the returned values EXACTLY:
-      - Run the returned "command" string verbatim; it already contains the
-        full URL with token. NEVER construct or edit the URL yourself, and
-        NEVER copy the token by hand — a mistyped token is rejected.
-      - The token expires after token_ttl_seconds (10 min): call this tool
-        again to get a fresh one; do not reuse an old URL.
+    Console input:
+    - command: one command per line (\\n-separated). Each line is sent with a
+      console line ending, lines are paced ~0.3 s apart so none is dropped.
+    - A line containing only a control character is a keypress, not a
+      command: interrupt a running command with a real Ctrl-C character — in
+      JSON tool arguments that is "\\u0003" as its own line. The 4-character
+      spelling "\\x03" is NOT translated and would arrive as text.
+    - command="" sends a single Enter — wakes an idle console and shows the
+      prompt.
+    - QEMU serial getty login: send the username and the password in the SAME
+      call. login flushes typed-ahead input before printing "Password: ", so
+      a password sent in a separate call is lost (Login incorrect loop). The
+      logged-in shell then persists across calls.
 
-    Sending device commands after connecting:
-      > timeout 10 websocat -t --no-close "ws://..." <<< $'\\r\\nenable\\r\\nshow version\\r\\nexit\\r\\n'
+    Timeout: the session stays open for the FULL window (like
+    `timeout N websocat`). Output keeps arriving the whole time; there is no
+    early return. ~15 s fits a few show commands; big config blocks or
+    `show tech-support` need 30 s or more.
 
-      - Use \\r\\n (not \\n) to match console protocol line endings
-      - Use $'...' format for escape sequences in bash
-      - --no-close keeps the WebSocket open after stdin (heredoc) hits EOF, so
-        device output is not cut off before it arrives
-      - Set a timeout to prevent hanging connections
+    Output is raw console bytes decoded as UTF-8 with replacement — telnet
+    negotiation and ANSI escape sequences may show up as stray bytes; that
+    is expected. When more than 50 lines would come back, only a 10-line
+    sample returns, with instructions to narrow (grep=), re-filter the cached
+    capture without re-running (regrep=true), dump its tail (full=true), or
+    download the whole capture with curl.
+
+    Failures (node not started, VNC console, websocat missing on the server
+    host, silent console) return plain text describing the problem — there
+    is no status field, read the text itself.
+
+    Example — two checks on one router, 20 s window:
+      node_console_exec(project_id="ospf-lab", node_id="R1",
+          command="show ip ospf neighbor\\nshow ip route summary", timeout=20)
     """
-    return await asyncio.to_thread(
-        _run_handler_sync,
-        get_node_console_info_handler,
-        {
-            "project_id": project_id,
-            "node_id": node_id,
-        },
+    return await console_exec(
+        project_id,
+        node_id,
+        command,
+        timeout,
+        grep=grep,
+        regrep=regrep,
+        full=full,
+        gns3_ctx=_gns3_ctx(),
     )
 
 
@@ -712,7 +1022,7 @@ async def link_list(
     fields: Annotated[
         list[str] | None,
         Field(
-            description='Optional: return only these fields. e.g. ["link_id","nodes"]. Available: link_id, project_id, link_type, kernel_datapath, nodes, suspend, filters, capturing, capture_file_name, link_style'
+            description='Optional: return only these fields. e.g. ["link_id","nodes"]. Available: link_id, project_id, link_type, kernel_datapath, nodes, suspend, filters, show_filters_icon, capturing, capture_file_name, link_style'
         ),
     ] = None,
 ) -> list[dict[str, Any]]:
@@ -802,6 +1112,9 @@ async def link_update(
 
     Supported kwargs:
     - suspend: boolean - Suspend or resume the link
+    - show_filters_icon: boolean - Show the filter icon in the Web UI (server
+      default true). Set false to keep the canvas clean when injecting
+      practice faults
     - filters: dict - Packet filters (values MUST be positional arrays). Types
       marked (K) run on kernel-datapath links only (both endpoints on one
       compute with an anchor of their own) and are rejected with 409 on relay
@@ -829,7 +1142,8 @@ async def link_update(
         steady-state mean loss = p/(p+r)*(1-h) per direction; mutually
         exclusive with packet_loss
       * duplicate (K): [pct, correl?] - Duplication percentage
-      * seed (K): [u32] - Makes netem random draws reproducible
+      * seed (K): [u32] - Makes netem random draws reproducible (needs
+        kernel >= 6.6; older kernels silently ignore the seed)
       * limit (K): [pkts] - Impairment queue depth (default 1000; raise for
         low rate + long delay)
       * quota (K): [bytes, pct] - After the byte quota is consumed, each
@@ -1474,6 +1788,7 @@ async def snapshot_list(
 async def snapshot_create(
     project_id: Annotated[str, Field(description="Project name or UUID")],
     name: Annotated[str, Field(description="Name for the new snapshot")],
+    description: Annotated[str | None, Field(description="Optional description for the snapshot")] = None,
 ) -> list[dict[str, Any]]:
     """Create a new snapshot of a project.
 
@@ -1487,6 +1802,7 @@ async def snapshot_create(
         {
             "project_id": project_id,
             "name": name,
+            "description": description,
         },
     )
 
@@ -1793,6 +2109,31 @@ async def server_statistics() -> list[dict[str, Any]]:
     return await asyncio.to_thread(_run_handler_sync, get_statistics_handler, {})
 
 
+# ── Account tools (self-check) ────────────────────────────────────────
+
+
+@mcp.tool()
+async def user_privileges() -> list[dict[str, Any]]:
+    """List YOUR effective privileges, flattened across all resource paths.
+
+    This is the global view: a privilege granted on ANY project (owner ACE,
+    share, resource pool) appears here. It explains which tools your session
+    shows, but NOT what you may do on one specific project — for that use
+    project_privileges(project_id).
+    """
+    return await asyncio.to_thread(_run_handler_sync, get_user_privileges_handler, {})
+
+
+@mcp.tool()
+async def user_quotas() -> list[dict[str, Any]]:
+    """Get YOUR node quota limits and current usage.
+
+    Check this before creating many nodes: it shows the per-user (and
+    project-level, where applicable) limits and how much is already used.
+    """
+    return await asyncio.to_thread(_run_handler_sync, get_user_quotas_handler, {})
+
+
 # ── Symbol tools ──────────────────────────────────────────────────────
 #
 # Disabled for now: symbol handling requires a vision-capable model (the
@@ -1983,7 +2324,8 @@ async def image_install() -> list[dict[str, Any]]:
 
 # ── Device config tools ───────────────────────────────────────────────
 # These tools connect to network device consoles via telnet/SSH using
-# Nornir + Netmiko. Devices must be started and have a device_type tag.
+# Nornir + Netmiko. Devices must be started and have a Netmiko device
+# type configured on their template or node (netmiko_device_type field).
 #
 # Workflow:
 #   1. node_list(project_id) → identify device names
@@ -1996,9 +2338,13 @@ async def image_install() -> list[dict[str, Any]]:
 async def device_config_send(
     project_id: Annotated[str, Field(description="Project name or UUID")],
     device_configs: Annotated[
-        list,
+        list[dict[str, Any]],
         Field(
-            description='List of device configs. Each entry: {"device_name": "R1", "config_commands": ["int lo0", "ip add 1.1.1.1 255.255.255.255"]}'
+            description=(
+                "List of device config objects. Each entry MUST be an object like "
+                '{"device_name": "R1", "config_commands": ["int lo0", "ip add 1.1.1.1 255.255.255.255"]}; '
+                "never pass plain device-name strings"
+            )
         ),
     ],
     template: Annotated[
@@ -2016,8 +2362,10 @@ async def device_config_send(
          Example: device_configs=[{\"device_name\": \"R1\", \"vars\": {\"n\": 0, \"ip\": \"1.1.1.1\"}}]
 
     Devices must be started first (use node_start or node_start_all).
-    Device type is auto-detected from the 'device_type:<type>' tag on each node.
-    Common device types: cisco_ios_telnet, cisco_xr_telnet, huawei_telnet, gns3_huawei_telnet_ce
+    Device type is read from the 'netmiko_device_type' field of each node's
+    template or node. Supported types: cisco_ios_telnet, cisco_xr_telnet,
+    gns3_huawei_telnet_ce, gns3_ruijie_telnet, gns3_vpcs_telnet
+    (see GET /v3/netmiko/device_types). Nodes also need console_type 'telnet'.
 
     Error contract: every failure is reported in-band as an entry with
     status "failed" and an "error" message (per-device entries also carry
@@ -2033,9 +2381,13 @@ async def device_config_send(
 async def device_show_run(
     project_id: Annotated[str, Field(description="Project name or UUID")],
     device_configs: Annotated[
-        list,
+        list[dict[str, Any]],
         Field(
-            description='List of device commands. Each entry: {"device_name": "R1", "commands": ["show ip int brief", "show running-config"]}'
+            description=(
+                "List of device entry objects. Each entry MUST be an object like "
+                '{"device_name": "R1", "commands": ["show ip int brief", "show running-config"]}; '
+                "never pass plain device-name strings"
+            )
         ),
     ],
     template: Annotated[
@@ -2056,10 +2408,12 @@ async def device_show_run(
 
     Prerequisites:
     - Devices must be started first (use node_start or node_start_all).
-    - Each node must have a device_type:<type> tag set in GNS3
-      (e.g. device_type:cisco_ios_telnet, device_type:gns3_huawei_telnet_ce).
-      Nodes without this tag will fail with "device_type tag not found".
-      Docker/Linux nodes are not supported (use node_console instead).
+    - Each node's template or node must have a supported 'netmiko_device_type'
+      set (e.g. 'cisco_ios_telnet'; see GET /v3/netmiko/device_types).
+      Nodes without it fail with a per-device error listing the supported types.
+    - Console type must be 'telnet' (the GNS3 'ssh' console type is not a real
+      SSH endpoint; vnc/spice/http/none consoles cannot be automated).
+      Docker/Linux nodes are not supported (use node_console_exec instead).
 
     Error contract: every failure is reported in-band as an entry with
     status "failed" and an "error" message (per-device entries also carry
@@ -2075,9 +2429,13 @@ async def device_show_run(
 async def vpcs_config_set(
     project_id: Annotated[str, Field(description="Project name or UUID")],
     device_configs: Annotated[
-        list,
+        list[dict[str, Any]],
         Field(
-            description='List of VPCS configs. Each entry: {"device_name": "PC1", "commands": ["ip 10.0.0.1/24 10.0.0.254", "save"]}'
+            description=(
+                "List of VPCS config objects. Each entry MUST be an object like "
+                '{"device_name": "PC1", "commands": ["ip 10.0.0.1/24 10.0.0.254", "save"]}; '
+                "never pass plain device-name strings"
+            )
         ),
     ],
 ) -> list[dict[str, Any]]:
@@ -2103,17 +2461,131 @@ async def vpcs_config_set(
     )
 
 
-# ── Auth‑wrapped SSE app ──────────────────────────────────────────────
+@mcp.tool()
+async def device_skill_get(
+    device_type: Annotated[
+        str | None,
+        Field(description="Skill key exactly as action='list' returns it, e.g. 'frr_vtysh', 'cisco_ios_telnet'"),
+    ] = None,
+    action: Annotated[str | None, Field(description='"list" to enumerate skills; "get" (default) to fetch one')] = None,
+    category: Annotated[str | None, Field(description='Optional category filter, e.g. "device" or "feature"')] = None,
+    topic: Annotated[
+        str | None,
+        Field(
+            description='Protocol topic key from the topic index, e.g. "ospf", "bgp". '
+            "Topic bodies load ONLY on an explicit topic request — every other call returns the base skill plus the topic index"
+        ),
+    ] = None,
+    detail: Annotated[str | None, Field(description='"index" | "summary" | "full" (default)')] = None,
+    issue: Annotated[str | None, Field(description="Single troubleshooting-issue key from the skill")] = None,
+) -> list[dict[str, Any]]:
+    """Read device knowledge from the GNS3-Skills repository — BEFORE driving an unfamiliar console.
+
+    TOKEN-EFFICIENT USAGE (same protocol as the copilot's device_skills tool):
+      1. List every skill:             device_skill_get(action="list")
+      2. Device skill list (topics):   device_skill_get(device_type="frr_vtysh")
+      3. ONE targeted topic body:      device_skill_get(device_type="frr_vtysh", topic="bgp")
+
+    Step 2 returns the base skill plus the topic index; step 3 loads the
+    targeted body. Pass the key exactly as step 1 returned it.
+    Devices without topics (single-file skills such as gns3_vpcs_telnet
+    or nokia_srlinux_cli) are complete at step 2 with the default full
+    detail — there is no topic step, and detail="index" only lists their
+    sections (config_commands, display_commands, ...).
+    category="device" or "feature" narrows both list and get.
+    Skills carry the operational quirks the generic tools cannot know:
+    FRR's console lands directly in vtysh (no -c on its ping, 'do' prefixes
+    inside scripted config), VPCS command syntax, IOS paging pitfalls.
+
+    Requires the skills repository to be configured (cloned); an
+    uninitialized repository fails with a clear error, while an empty but
+    initialized repository returns an empty list.
+
+    IF YOUR CLIENT OFFERS SUBAGENTS: on long tasks, delegate steps 1-2
+    to a subagent and ask it to return the exact command/quirk snippets
+    you need — not a prose summary. The full skill bodies then never
+    occupy this conversation's context.
+    """
+    params: dict[str, Any] = {"action": action}
+    if device_type is not None:
+        params["device_type"] = device_type
+    if category is not None:
+        params["category"] = category
+    if topic is not None:
+        params["topic"] = topic
+    if detail is not None:
+        params["detail"] = detail
+    if issue is not None:
+        params["issue"] = issue
+    return await asyncio.to_thread(_run_handler_sync, device_skills_handler, params)
+
+
+@mcp.tool()
+async def injection_skill_get(
+    action: Annotated[
+        str | None,
+        Field(description='"list" (requires context) to find fault categories; "get" (default with device_type)'),
+    ] = None,
+    context: Annotated[
+        list[str] | None,
+        Field(
+            description='REQUIRED for action="list": protocols/services found in the topology, '
+            'e.g. ["ospf", "bgp"]. Returns only the matching fault categories'
+        ),
+    ] = None,
+    device_type: Annotated[
+        str | None,
+        Field(description="Fault category key from action='list', e.g. 'injection_ospf_issues'"),
+    ] = None,
+    detail: Annotated[str | None, Field(description='"index" | "summary" | "full" (default)')] = None,
+    issue: Annotated[
+        str | None,
+        Field(description="Single fault key from the category's issue index, e.g. 'ospf_hello_dead_mismatch'"),
+    ] = None,
+) -> list[dict[str, Any]]:
+    """Read fault-injection knowledge from the GNS3-Skills repository.
+
+    Multi-call by design — analyze the topology first, then:
+      1. Find the fault categories that fit it (context REQUIRED):
+         injection_skill_get(action="list", context=["ospf", "bgp"])
+      2. Get one category's fault index (names only):
+         injection_skill_get(device_type="injection_ospf_issues", detail="index")
+      3. Get ONE fault's full detail:
+         injection_skill_get(device_type="injection_ospf_issues", issue="ospf_hello_dead_mismatch")
+
+    Then inject it with device_config_send, and verify with device_show_run.
+
+    context matches the skill's category, key and declared protocols
+    (case-insensitive), so aliases such as "ebgp" and "ospfv3" work.
+    Category keys are derived from the repository filenames — always pass
+    the key exactly as action="list" returned it.
+    """
+    params: dict[str, Any] = {"action": action}
+    if context is not None:
+        params["context"] = context
+    if device_type is not None:
+        params["device_type"] = device_type
+    if detail is not None:
+        params["detail"] = detail
+    if issue is not None:
+        params["issue"] = issue
+    return await asyncio.to_thread(_run_handler_sync, injection_skills_handler, params)
+
+
+# ── Auth‑wrapped Streamable HTTP app ──────────────────────────────────
 
 
 def _make_auth_wrapper(inner_app):
-    """Wrap the SSE app with JWT validation.
+    """Wrap the Streamable HTTP app with JWT validation.
+
+    Every request (POST / GET / DELETE) is authenticated. This is stricter
+    than the SSE transport, where only the opening GET was checked and
+    POSTs were trusted by session.
 
     Supports two ways to pass the token (checked in order):
       1. Authorization: Bearer <jwt> header
-      2. ?token=<jwt> query parameter
-
-    POST messages are passed through (authenticated by their session).
+      2. ?token=<jwt> query parameter (kept for GET streams opened by
+         clients that cannot set headers)
     """
 
     async def auth_wrapper(scope, receive, send):
@@ -2130,7 +2602,7 @@ def _make_auth_wrapper(inner_app):
             await response(scope, receive, send)
             return
 
-        if scope["type"] == "http" and scope["method"] == "GET":
+        if scope["type"] == "http":
             token = None
             headers = dict(scope.get("headers", []))
             auth = headers.get(b"authorization", b"").decode()
@@ -2151,6 +2623,11 @@ def _make_auth_wrapper(inner_app):
                 await response(scope, receive, send)
                 return
             _jwt_token_var.set(resolved)
+            # Remember the raw API key: the session task created by the
+            # initialize request inherits this context and uses it to renew
+            # its JWT once the minted one ages out (see _renew_expired_jwt).
+            if token.startswith("gns3_"):
+                _jwt_api_key_var.set(token)
         await inner_app(scope, receive, send)
 
     return auth_wrapper
@@ -2169,19 +2646,51 @@ async def mcp_root():
         "version": "1.0.0",
         "authentication": ["Authorization: Bearer <jwt>", "?token=<jwt>"],
         "transports": {
-            "sse": "/v3/mcp/transport/sse",
+            "streamable_http": "/v3/mcp/transport",
         },
     }
 
 
+# The auth-wrapped Streamable HTTP app — built once, mounted on the FastAPI
+# app by register_starlette_routes() and reused by mcp_session_manager_lifespan().
+_streamable_app = None
+
+
+def _ensure_streamable_app():
+    """Build the auth-wrapped Streamable HTTP app on first use."""
+    global _streamable_app
+    if _streamable_app is None:
+        _streamable_app = _make_auth_wrapper(
+            mcp.streamable_http_app(
+                streamable_http_path="/transport",
+                transport_security=_transport_security(),
+            )
+        )
+    return _streamable_app
+
+
+@contextlib.asynccontextmanager
+async def mcp_session_manager_lifespan():
+    """Run the Streamable HTTP session manager for the lifetime of the GNS3 app.
+
+    Starlette does not run lifespans of mounted sub-apps, so the manager must
+    be entered in the FastAPI lifespan (gns3server.core.tasks.lifespan).
+    Enter it before startup finishes: the MCP ready gate opens at the end of
+    startup, and no request may pass it before the session manager is running
+    (its task group would otherwise reject the request).
+    """
+    _ensure_streamable_app()
+    async with mcp.session_manager.run():
+        yield
+
+
 def register_starlette_routes(app):
-    """Mount MCP transports on the FastAPI app."""
+    """Mount the MCP Streamable HTTP transport on the FastAPI app."""
     global _app
     _app = app
-    sse_app = _make_auth_wrapper(mcp.sse_app(mount_path=""))
-    app.mount("/v3/mcp/transport", sse_app, name="mcp-sse")
-    log.info("MCP SSE server mounted at /v3/mcp/transport")
+    app.mount("/v3/mcp", _ensure_streamable_app(), name="mcp-streamable-http")
+    log.info("MCP Streamable HTTP server mounted at /v3/mcp/transport")
 
     # Log registered MCP tools for verification
-    tool_names = list(mcp._tool_manager._tools.keys())
-    log.info("MCP tools registered (%d): %s", len(tool_names), ", ".join(sorted(tool_names)))
+    tool_names = sorted(tool.name for tool in mcp._tool_manager.list_tools())
+    log.info("MCP tools registered (%d): %s", len(tool_names), ", ".join(tool_names))

@@ -14,6 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import logging
 import os
 import uuid
 from typing import List, Optional
@@ -32,6 +33,9 @@ from gns3server.controller.controller_error import (
     ControllerNotFoundError,
 )
 from gns3server.db.repositories.templates import TemplatesRepository
+from gns3server.utils.template_device_types import unsupported_template_device_type_error
+
+log = logging.getLogger(__name__)
 
 TEMPLATE_TYPE_TO_SCHEMA: dict[str, type[pydantic.BaseModel]] = {
     "cloud": schemas.CloudTemplate,
@@ -110,7 +114,7 @@ BUILTIN_TEMPLATES = [
         "base_script_file": "vpcs_base_config.txt",
         "compute_id": None,
         "builtin": True,
-        "tags": ["device_type:gns3_vpcs_telnet"],
+        "netmiko_device_type": "gns3_vpcs_telnet",
     },
     {
         "template_id": uuid.uuid5(uuid.NAMESPACE_X500, "ethernet_switch"),
@@ -231,6 +235,13 @@ class TemplatesService:
 
     async def create_template(self, template_create: schemas.TemplateCreate) -> dict:
 
+        netmiko_error = unsupported_template_device_type_error(template_create.netmiko_device_type)
+        if netmiko_error:
+            if not template_create.appliance_metadata:
+                raise ControllerBadRequestError(netmiko_error)
+            log.warning("Ignoring appliance template '%s' device type: %s", template_create.name, netmiko_error)
+            template_create.netmiko_device_type = None
+
         if await self._templates_repo.get_template_by_name_and_version(template_create.name, template_create.version):
             if template_create.version:
                 raise ControllerError(
@@ -287,6 +298,10 @@ class TemplatesService:
         await self._templates_repo.remove_image_from_template(template_id, image)
 
     async def update_template(self, template_id: UUID, template_update: schemas.TemplateUpdate) -> dict:
+
+        netmiko_error = unsupported_template_device_type_error(template_update.netmiko_device_type)
+        if netmiko_error:
+            raise ControllerBadRequestError(netmiko_error)
 
         if self.get_builtin_template(template_id):
             raise ControllerForbiddenError(f"Template '{template_id}' cannot be updated because it is built-in")

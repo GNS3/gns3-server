@@ -21,6 +21,37 @@ from gns3server.agent import AI_COPILOT_AVAILABLE
 from gns3server.api.operation_ids import add_stub_routes
 from gns3server.config import Config
 
+# The LLM model configuration routes share the /access prefix with users, groups and API keys,
+# so their stub must cover only their own paths: a catch-all under /access would answer 501 for
+# every /access route included after it (e.g. creating an API key).
+LLM_STUB_PATHS = (
+    "/users/{user_id}/llm-model-configs{rest:path}",
+    "/groups/{group_id}/llm-model-configs{rest:path}",
+)
+
+
+async def ai_not_available():
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail="AI Copilot is not available. Install AI dependencies with: pip install gns3-server[ai-features]",
+    )
+
+
+def build_ai_stub_routers() -> tuple[APIRouter, APIRouter, APIRouter]:
+    """
+    Stub routers (chat, copilot, LLM model configurations) that answer 501
+    when the AI dependencies are not installed.
+    """
+
+    chat_router = APIRouter()
+    copilot_router = APIRouter()
+    llm_router = APIRouter()
+    add_stub_routes(chat_router, ai_not_available, "chat_not_available")
+    add_stub_routes(copilot_router, ai_not_available, "copilot_not_available")
+    add_stub_routes(llm_router, ai_not_available, "llm_not_available", paths=LLM_STUB_PATHS)
+    return chat_router, copilot_router, llm_router
+
+
 # Conditionally import AI-dependent routes
 if AI_COPILOT_AVAILABLE:
     from . import chat, copilot, llm_model_configs
@@ -29,25 +60,7 @@ if AI_COPILOT_AVAILABLE:
     _copilot_router = copilot.router
     _llm_router = llm_model_configs.router
 else:
-    # Create stub routers that return 501 for all AI endpoints
-    _chat_router = APIRouter()
-    _copilot_router = APIRouter()
-    _llm_router = APIRouter()
-
-    @_chat_router.api_route("/{path:path}", methods=["GET", "POST", "DELETE", "PATCH", "PUT"], include_in_schema=False)
-    @_copilot_router.api_route(
-        "/{path:path}", methods=["GET", "POST", "DELETE", "PATCH", "PUT"], include_in_schema=False
-    )
-    @_llm_router.api_route("/{path:path}", methods=["GET", "POST", "DELETE", "PATCH", "PUT"], include_in_schema=False)
-    async def ai_not_available(path: str = ""):
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="AI Copilot is not available. Install AI dependencies with: pip install gns3-server[ai-features]",
-        )
-
-    add_stub_routes(_chat_router, ai_not_available, "chat_not_available")
-    add_stub_routes(_copilot_router, ai_not_available, "copilot_not_available")
-    add_stub_routes(_llm_router, ai_not_available, "llm_not_available")
+    _chat_router, _copilot_router, _llm_router = build_ai_stub_routers()
 
 
 from . import (
@@ -55,9 +68,9 @@ from . import (
     api_keys,
     appliances,
     computes,
+    configurations,
     controller,
     drawings,
-    gns3vm,
     groups,
     images,
     links,
@@ -69,6 +82,7 @@ from . import (
     roles,
     settings,
     snapshots,
+    startup_media_profiles,
     symbols,
     templates,
     users,
@@ -100,8 +114,13 @@ router.include_router(images.router, prefix="/images", tags=["Images"])
 router.include_router(templates.router, prefix="/templates", tags=["Templates"])
 
 router.include_router(projects.router, prefix="/projects", tags=["Projects"])
+router.include_router(projects.distributions_router, prefix="/distributions", tags=["Projects"])
 
 router.include_router(nodes.router, prefix="/projects/{project_id}/nodes", tags=["Nodes"])
+
+router.include_router(configurations.router, prefix="/projects/{project_id}", tags=["Configurations"])
+router.include_router(configurations.bulk_router, prefix="/projects/{project_id}", tags=["Configurations"])
+router.include_router(configurations.startup_router, prefix="/projects/{project_id}", tags=["Startup configurations"])
 
 router.include_router(links.router, prefix="/projects/{project_id}/links", tags=["Links"])
 
@@ -119,11 +138,9 @@ router.include_router(appliances.router, prefix="/appliances", tags=["Appliances
 
 router.include_router(netmiko.router, prefix="/netmiko", tags=["Netmiko"])
 
-router.include_router(pools.router, prefix="/pools", tags=["Resource pools"])
+router.include_router(startup_media_profiles.router, prefix="/startup-media-profiles", tags=["Startup configurations"])
 
-router.include_router(
-    gns3vm.router, dependencies=[Depends(get_current_active_user)], deprecated=True, prefix="/gns3vm", tags=["GNS3 VM"]
-)
+router.include_router(pools.router, prefix="/pools", tags=["Resource pools"])
 
 router.include_router(
     _llm_router,

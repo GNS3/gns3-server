@@ -9,6 +9,7 @@
     "product_name": "MikroTik RouterBOARD 2011UiAS",
     "product_url": "http://www.mikrotik.com/download",
     "registry_version": 6,
+    "netmiko_device_type": "mikrotik_routeros",
     "status": "stable",
     "maintainer": "Azorian Solutions",
     "maintainer_email": "help@azorian.solutions",

@@ -19,15 +19,14 @@ flowchart TB
     end
 
     subgraph "AgentService (Project-level)"
-        D --> E["LangGraph Agent\nStateGraph"]
+        D --> E["LangChain Agent\ncreate_agent + middleware"]
         E --> F["SQLite Checkpointer\ncopilot_checkpoints.db"]
     end
 
-    subgraph "LangGraph Workflow"
-        E --> G["llm_call node\nmodel invocation"]
-        E --> H["tool_node\ntool execution"]
-        E --> I["title_generator_node\nauto title"]
-        E --> J["abort_handler_node\ninterrupt handling"]
+    subgraph "Agent Loop"
+        E --> G["model node\nmodel invocation"]
+        E --> H["tools node\ntool execution (ToolNode)"]
+        E --> I["Copilot middleware\nrequest prep / budget / abort"]
     end
 
     subgraph "Three Copilot Modes"
@@ -59,28 +58,28 @@ sequenceDiagram
     participant U as User
     participant API as FastAPI
     participant AS as AgentService
-    participant LLM as LLM Node
-    participant Tool as Tool Node
-    participant TGen as Title Node
+    participant MW as Copilot Middleware
+    participant LLM as Model Node
+    participant Tool as Tools Node
 
     U->>API: send message
     API->>AS: stream_chat()
     AS->>AS: set ContextVars<br/>(jwt_token, llm_config)
 
-    Note over AS,LLM: llm_call node
-    AS->>LLM: invoke pre-compiled model
-    LLM->>LLM: pre_model_hook<br/>inject topology + trim context
+    Note over MW,LLM: every model call
+    AS->>MW: wrap_model_call
+    MW->>MW: fresh model + mode tools<br/>topology + system prompt + trim
+    MW->>LLM: invoke prepared request
     LLM-->>AS: AI reply (may include tool_calls)
 
     opt has tool calls
-        AS->>Tool: execute tools
+        AS->>Tool: execute tools (ToolNode)
         Tool-->>AS: tool results
-        AS->>LLM: continue LLM call
+        AS->>LLM: continue model call
     end
 
-    opt first turn and no title
-        AS->>TGen: auto-generate title
-        TGen-->>AS: session title
+    opt first turn
+        AS->>AS: generate title after the turn<br/>(title_generator.py)
     end
 
     AS-->>API: SSE streaming response
@@ -101,30 +100,38 @@ sequenceDiagram
 
 | Tool | teaching_assistant | lab_automation_assistant | troubleshooting_injection |
 |---|---|---|---|
-| `GNS3TemplateTool` get templates | ✓ | ✓ | |
-| `GNS3CreateNodeTool` create nodes | ✓ | ✓ | |
-| `GNS3LinkTool` create links | ✓ | ✓ | |
-| `GNS3StartNodeTool` start nodes | ✓ | ✓ | |
-| `GNS3UpdateNodeNameTool` rename | ✓ | ✓ | |
-| `GNS3StopNodeTool` stop nodes | | ✓ | |
-| `GNS3SuspendNodeTool` suspend nodes | | ✓ | |
-| `ExecuteMultipleDeviceCommands` read-only commands | ✓ | ✓ | ✓ |
-| `ExecuteMultipleDeviceConfigCommands` config commands | | ✓ | ✓ |
-| `VPCSCommands` VPCS commands | | ✓ | |
-| `PacketAnalysisTool` live packet analysis | ✓ | ✓ | |
-| `PacketAnalysisSkillsTool` protocol knowledge | ✓ | ✓ | |
-| `DeviceSkillsTool` device skills | ✓ | ✓ | |
-| `GNS3PacketFilterTool` link filters | | | ✓ |
-| `InjectionSkillsTool` fault injection skills | | | ✓ |
-| `GNS3TopologyTool` topology info | | | ✓ |
+| `template_list` / `template_get` templates | ✓ | ✓ | |
+| `node_create` create nodes | ✓ | ✓ | |
+| `node_list` / `node_get` inspect nodes | ✓ | ✓ | |
+| `node_update` rename | ✓ | ✓ | |
+| `node_start` start nodes | ✓ | ✓ | |
+| `node_stop` / `node_suspend` stop/suspend | | ✓ | |
+| `node_console_exec` raw console access | | ✓ | |
+| `link_create` create links (native, port names) | ✓ | ✓ | |
+| `link_list` inspect links | ✓ | | |
+| `link_marker` traffic-insight markers | ✓ | | |
+| `drawing_create_*` canvas annotations | ✓ | ✓ | |
+| `device_show_run` read-only commands | ✓ | ✓ | ✓ |
+| `device_config_send` config commands | | ✓ | ✓ |
+| `vpcs_config_set` VPCS commands | | ✓ | |
+| `device_skill_get` device skills | ✓ | ✓ | |
+| `snapshot_list` / `snapshot_create` / `snapshot_delete` / `snapshot_restore` snapshots | | ✓ | |
+| `link_update` / `link_available_filters` fault filters | | | ✓ |
+| `link_capture_start` / `link_capture_stop` / `link_capture_download` capture | | | ✓ |
+| `marker_definition` project-wide markers | | | ✓ |
+| `injection_skill_get` fault injection skills | | | ✓ |
+| `wait_seconds` boot wait (native) | ✓ | ✓ | |
+| `packet_analysis` live packet analysis (native) | ✓ | ✓ | |
+| `packet_analysis_skills` protocol knowledge (native) | ✓ | ✓ | |
+| `gns3_topology_reader` topology info (native) | | | ✓ |
 
-The mode is selected in the `llm_call` node via `copilot_mode`, which picks the corresponding tool list and binds it to the LLM model instance through `create_base_model_with_tools(mode_tools, llm_config)`.
+The mode is selected per request via `copilot_mode` in `CopilotRequestMiddleware` (see `middleware.py`), which picks the corresponding tool list, narrows it to the user's visible MCP tools, and sets `request.tools` — the executor binds them to the fresh model instance built by `create_base_model(llm_config)`.
 
 ## Context Window Management
 
 ```mermaid
 flowchart LR
-    A["LLM call triggered"] --> B["pre_model_hook"]
+    A["Model call triggered"] --> B["CopilotRequestMiddleware"]
     B --> C["Inject topology\ninto System Prompt"]
     B --> D["Estimate tool definition\ntoken cost"]
     B --> E["trim_messages\nby strategy"]
@@ -155,7 +162,7 @@ flowchart LR
 
 1. **Project-level Isolation** — Each GNS3 project has its own Agent instance and SQLite storage
 2. **ContextVars Safe Passing** — JWT token, API key exist only in memory, auto-cleared when request ends
-3. **LangGraph StateGraph** — Custom nodes + conditional edges, supports ReAct loop and recursion limits
+3. **LangChain create_agent Runtime** — Stock model + tool loop with copilot middleware (per-request model/tools/prompt/trimming, step budget wrap-up, abort, tool output formatting)
 4. **SSE Streaming** — Real-time push of content / tool_call / tool_start / tool_end / error / done events
 5. **Hot Reload** — System Prompt, Skills, Protocols all support runtime reload
 6. **Mode-based Tool Sets** — Three copilot modes bind different tools, safely isolated by scenario

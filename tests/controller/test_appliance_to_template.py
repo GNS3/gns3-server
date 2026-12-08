@@ -15,11 +15,15 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import json
+from pathlib import Path
+
 import pydantic
 import pytest
 
 from gns3server.controller.appliance_to_template import ApplianceToTemplate
 from gns3server.controller.controller_error import ControllerError
+from gns3server.schemas.configurations import CONSOLE_DEVICE_TYPES, normalize_device_type
 from gns3server.schemas.controller.appliances import ApplianceModel
 
 # reduced mirror of the upstream vyos.gns3a (registry version 8, qemu, 2 settings sets)
@@ -95,10 +99,38 @@ VYOS_V8 = {
 
 
 def test_v8_netmiko_device_type_copied_to_template():
-    appliance = dict(VYOS_V8, netmiko_device_type="vyos_ssh")
+    appliance = dict(VYOS_V8, netmiko_device_type="gns3_ruijie_telnet")
 
     template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
-    assert template["netmiko_device_type"] == "vyos_ssh"
+    assert template["netmiko_device_type"] == "gns3_ruijie_telnet"
+
+
+@pytest.mark.parametrize(
+    "filename, device_type",
+    [
+        ("arista-veos", "arista_eos_telnet"),
+    ],
+)
+def test_bundled_appliance_preserves_configuration_export_device_type(filename, device_type):
+    appliance_path = Path(__file__).resolve().parents[2] / "gns3server" / "appliances" / f"{filename}.gns3a"
+    appliance = json.loads(appliance_path.read_text(encoding="utf-8"))
+    assert ApplianceModel.model_validate(appliance).netmiko_device_type == device_type
+
+    template = ApplianceToTemplate().new_template(appliance, appliance["versions"][0], "local")
+
+    assert template["netmiko_device_type"] == device_type
+    assert normalize_device_type(template["netmiko_device_type"]) in CONSOLE_DEVICE_TYPES
+
+
+def test_unsupported_netmiko_device_type_dropped():
+    """
+    Appliance files are curated registry content: an unsupported device type
+    is dropped with a warning instead of failing template installation.
+    """
+
+    appliance = dict(VYOS_V8, netmiko_device_type="vyos_ssh")
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert not template.get("netmiko_device_type")
 
 
 def test_v8_netmiko_device_type_validates():
@@ -107,6 +139,33 @@ def test_v8_netmiko_device_type_validates():
 
     with pytest.raises(pydantic.ValidationError):
         ApplianceModel.model_validate(dict(VYOS_V8, netmiko_device_type="Not Valid!"))
+
+
+def test_legacy_device_type_tag_migrated_to_field():
+    """
+    Legacy 'device_type:<type>' tags (old registry appliance files) are
+    consumed into the netmiko_device_type field at the appliance-to-template
+    boundary, and stripped from the template tags.
+    """
+
+    appliance = dict(VYOS_V8, tags=["device_type:cisco_ios_telnet", "vendor:cisco"])
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert template["netmiko_device_type"] == "cisco_ios_telnet"
+    assert template["tags"] == ["vendor:cisco"]
+
+
+def test_netmiko_device_type_field_wins_over_legacy_tag():
+    appliance = dict(VYOS_V8, netmiko_device_type="cisco_xr_telnet", tags=["device_type:cisco_ios_telnet"])
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert template["netmiko_device_type"] == "cisco_xr_telnet"
+    assert template["tags"] == []
+
+
+def test_no_legacy_device_type_tag_leaves_tags_untouched():
+    appliance = dict(VYOS_V8, tags=["vendor:cisco"])
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert "netmiko_device_type" not in template
+    assert template["tags"] == ["vendor:cisco"]
 
 
 def test_v8_version_referenced_settings_with_inheritance():
@@ -205,11 +264,12 @@ def test_v8_multilayer_switch_category_mapping():
     assert template["category"] == "switch"
 
 
-def test_v8_default_symbol_fallback():
+def test_v8_default_symbol_fallback(controller):
     """
     Without any symbol, a docker guest gets the docker symbol, other guests the qemu one.
     """
 
+    controller.symbols.theme = "Classic"
     appliance = {
         "registry_version": 8,
         "name": "Test",
@@ -217,14 +277,38 @@ def test_v8_default_symbol_fallback():
         "settings": [{"name": "only", "template_type": "docker", "template_properties": {"image": "test:latest"}}],
     }
     template = ApplianceToTemplate().new_template(appliance, None, "local")
-    assert template["symbol"] == ":/symbols/docker_guest.svg"
+    assert template["symbol"] == ":/symbols/classic/docker_guest.svg"
     assert template["template_type"] == "docker"
     assert template["image"] == "test:latest"
 
     appliance["settings"][0]["template_type"] = "qemu"
     appliance["settings"][0]["template_properties"] = {"ram": 512}
     template = ApplianceToTemplate().new_template(appliance, None, "local")
-    assert template["symbol"] == ":/symbols/qemu_guest.svg"
+    assert template["symbol"] == ":/symbols/classic/qemu_guest.svg"
+
+
+@pytest.mark.parametrize(
+    ("category", "template_type", "expected_symbol"),
+    [
+        ("router", "qemu", ":/symbols/affinity/square/blue/router.svg"),
+        ("switch", "qemu", ":/symbols/affinity/square/blue/switch.svg"),
+        ("guest", "docker", ":/symbols/affinity/square/blue/docker.svg"),
+        ("guest", "qemu", ":/symbols/affinity/square/blue/client_vm.svg"),
+    ],
+)
+def test_v8_default_symbol_uses_active_theme(controller, category, template_type, expected_symbol):
+    controller.symbols.theme = "Affinity-square-blue"
+    properties = {"ram": 512} if template_type == "qemu" else {"image": "test:latest"}
+    appliance = {
+        "registry_version": 8,
+        "name": "Test",
+        "category": category,
+        "settings": [{"name": "only", "template_type": template_type, "template_properties": properties}],
+    }
+
+    template = ApplianceToTemplate().new_template(appliance, None, "local")
+
+    assert template["symbol"] == expected_symbol
 
 
 def test_v8_no_inheritance_when_disabled():
@@ -262,7 +346,8 @@ def test_v8_multiple_settings_without_default_raises():
         ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
 
 
-def test_v8_single_settings_selected_without_default_flag():
+def test_v8_single_settings_selected_without_default_flag(controller):
+    controller.symbols.theme = "Classic"
     appliance = {
         "registry_version": 8,
         "name": "Test",
@@ -271,7 +356,7 @@ def test_v8_single_settings_selected_without_default_flag():
     }
     template = ApplianceToTemplate().new_template(appliance, None, "local")
     assert template["ram"] == 1024
-    assert template["symbol"] == ":/symbols/router.svg"
+    assert template["symbol"] == ":/symbols/classic/router.svg"
 
 
 def test_v6_path_unchanged():
@@ -307,12 +392,34 @@ def test_v6_netmiko_device_type_copied_to_template():
         "name": "SRLinux",
         "category": "router",
         "symbol": ":/symbols/router.svg",
-        "netmiko_device_type": "nokia_srl",
+        "netmiko_device_type": "cisco_xr_telnet",
         "docker": {"adapters": 35, "image": "ghcr.io/nokia/srlinux:latest"},
     }
 
     template = ApplianceToTemplate().new_template(appliance, None, "local")
-    assert template["netmiko_device_type"] == "nokia_srl"
+    assert template["netmiko_device_type"] == "cisco_xr_telnet"
+
+
+@pytest.mark.parametrize(
+    ("category", "template_type", "expected_symbol"),
+    [
+        ("router", "qemu", ":/symbols/affinity/square/blue/router.svg"),
+        ("guest", "qemu", ":/symbols/affinity/square/blue/client_vm.svg"),
+        ("guest", "docker", ":/symbols/affinity/square/blue/docker.svg"),
+    ],
+)
+def test_v6_default_symbol_uses_active_theme(controller, category, template_type, expected_symbol):
+    controller.symbols.theme = "Affinity-square-blue"
+    appliance = {
+        "registry_version": 6,
+        "name": "Test",
+        "category": category,
+        template_type: {"ram": 512} if template_type == "qemu" else {"image": "test:latest"},
+    }
+
+    template = ApplianceToTemplate().new_template(appliance, {"images": {}}, "local")
+
+    assert template["symbol"] == expected_symbol
 
 
 def test_v8_iou_version_images_mapped_to_path():
@@ -478,12 +585,13 @@ def test_v8_multiple_defaults_inherit_first_same_type():
     assert template["cpus"] == 2
 
 
-def test_v8_symbol_fallback_uses_effective_category():
+def test_v8_symbol_fallback_uses_effective_category(controller):
     """
     The default symbol must reflect the effective category (template_properties,
     then version, then appliance), not the appliance-level one.
     """
 
+    controller.symbols.theme = "Classic"
     appliance = {
         "registry_version": 8,
         "name": "Test",
@@ -494,7 +602,7 @@ def test_v8_symbol_fallback_uses_effective_category():
     }
     template = ApplianceToTemplate().new_template(appliance, None, "local")
     assert template["category"] == "guest"
-    assert template["symbol"] == ":/symbols/qemu_guest.svg"
+    assert template["symbol"] == ":/symbols/classic/qemu_guest.svg"
 
     appliance = {
         "registry_version": 8,
@@ -507,7 +615,7 @@ def test_v8_symbol_fallback_uses_effective_category():
     version = {"name": "1.0", "category": "router"}
     template = ApplianceToTemplate().new_template(appliance, version, "local")
     assert template["category"] == "router"
-    assert template["symbol"] == ":/symbols/router.svg"
+    assert template["symbol"] == ":/symbols/classic/router.svg"
 
 
 def test_v8_reserved_keys_cannot_be_overridden():

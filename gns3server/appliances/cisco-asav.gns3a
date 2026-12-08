@@ -8,24 +8,39 @@
     "documentation_url": "https://developer.cisco.com/docs/modeling-labs/asav/",
     "product_name": "ASAv",
     "product_url": "https://developer.cisco.com/modeling-labs/",
-    "registry_version": 4,
+    "registry_version": 8,
+    "netmiko_device_type": "cisco_asa",
     "status": "stable",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "There is no default password and enable password. A default configuration is present. ASAv goes through a double-boot before becoming active. This is normal and expected. Switch to the Telnet console type after the first boot.",
     "symbol": ":/symbols/asa.svg",
-    "first_port_name": "Management0/0",
-    "port_name_format": "Gi0/{0}",
-    "qemu": {
-        "adapter_type": "e1000",
-        "adapters": 8,
-        "ram": 2048,
-        "hda_disk_interface": "virtio",
-        "arch": "x86_64",
-        "console_type": "vnc",
-        "kvm": "require"
-    },
+    "settings": [
+        {
+            "name": "default",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "platform": "x86_64",
+                "first_port_name": "Management0/0",
+                "port_name_format": "Gi0/{0}",
+                "adapter_type": "e1000",
+                "adapters": 8,
+                "ram": 2048,
+                "hda_disk_interface": "virtio",
+                "startup_media_profile": "cisco-asav",
+                "console_type": "telnet"
+            }
+        }
+    ],
     "images": [
+        {
+            "filename": "asav9-24-1.qcow2",
+            "version": "9.24.1 CML",
+            "md5sum": "3eb30176c52f2a85770958781ec69c22",
+            "filesize": 815267840,
+            "download_url": "https://u.cisco.com/my-learning/my-account"
+        },
         {
             "filename": "asav9-23-1.qcow2",
             "version": "9.23.1 CML",
@@ -140,6 +155,12 @@
         }
     ],
     "versions": [
+        {
+            "name": "9.24.1 CML",
+            "images": {
+                "hda_disk_image": "asav9-24-1.qcow2"
+            }
+        },
         {
             "name": "9.23.1 CML",
             "images": {

@@ -31,7 +31,6 @@ from gns3server.compute.compute_error import (
 )
 from gns3server.compute.error import ImageMissingError, NodeError
 from gns3server.compute.ubridge.ubridge_error import UbridgeError
-from gns3server.controller.gns3vm.gns3_vm_error import GNS3VMError
 from gns3server.version import __api_version__
 
 from . import (
@@ -39,6 +38,7 @@ from . import (
     capabilities,
     cloud_nodes,
     compute,
+    configurations,
     docker_nodes,
     dynamips_nodes,
     ethernet_hub_nodes,
@@ -68,6 +68,7 @@ compute_api = FastAPI(
 )
 
 compute_api.state.controller_host = None
+compute_api.state.exiting = False
 
 
 @compute_api.exception_handler(ComputeError)
@@ -111,15 +112,6 @@ async def compute_not_found_error_handler(request: Request, exc: ComputeNotFound
     log.error(f"Compute not found error: {exc}")
     return JSONResponse(
         status_code=404,
-        content={"message": str(exc)},
-    )
-
-
-@compute_api.exception_handler(GNS3VMError)
-async def compute_gns3vm_error_handler(request: Request, exc: GNS3VMError):
-    log.error(f"Compute GNS3 VM error: {exc}")
-    return JSONResponse(
-        status_code=409,
         content={"message": str(exc)},
     )
 
@@ -169,6 +161,9 @@ compute_api.include_router(notifications.router, tags=["Notifications"])
 compute_api.include_router(projects.router, dependencies=[Depends(compute_authentication)], tags=["Projects"])
 
 compute_api.include_router(images.router, dependencies=[Depends(compute_authentication)], tags=["Images"])
+
+compute_api.include_router(configurations.router, tags=["Configurations"])
+compute_api.include_router(configurations.startup_router, tags=["Startup configurations"])
 
 compute_api.include_router(
     atm_switch_nodes.router,

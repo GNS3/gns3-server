@@ -18,10 +18,9 @@ import asyncio
 import json
 import os
 import stat
-import sys
 from pathlib import Path
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -29,7 +28,13 @@ import pytest_asyncio
 from gns3server.compute.notification_manager import NotificationManager
 from gns3server.compute.qemu import Qemu
 from gns3server.compute.qemu.qemu_error import QemuError
-from gns3server.compute.qemu.qemu_vm import QemuVM
+from gns3server.compute.qemu.qemu_vm import QemuVM, host_clocksource
+from gns3server.services.configurations.boot_media.profiles import PROFILES
+from gns3server.services.configurations.boot_media.qemu_attachment import (
+    DISK_MEDIA_FILENAME,
+    ISO_MEDIA_FILENAME,
+    media_filename,
+)
 from gns3server.utils import force_unix_path, int_to_macaddress, macaddress_to_int
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
@@ -46,10 +51,7 @@ async def manager(port_manager):
 def fake_qemu_img_binary(monkeypatch, tmpdir):
 
     monkeypatch.setenv("PATH", str(tmpdir))
-    if sys.platform.startswith("win"):
-        bin_path = os.path.join(os.environ["PATH"], "qemu-img.EXE")
-    else:
-        bin_path = os.path.join(os.environ["PATH"], "qemu-img")
+    bin_path = os.path.join(os.environ["PATH"], "qemu-img")
     with open(bin_path, "w+") as f:
         f.write("1")
     os.chmod(bin_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
@@ -72,13 +74,22 @@ async def vm(compute_project, manager, fake_qemu_binary, fake_qemu_img_binary):
 
     manager.port_manager.console_host = "127.0.0.1"
     vm = QemuVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager, qemu_path=fake_qemu_binary)
-    vm._process_priority = "normal"  # Avoid complexity for Windows tests
+    vm._process_priority = "normal"
     vm._replicate_network_connection_state = False  # to avoid delay when starting/stopping the VM
     vm._start_ubridge = AsyncioMagicMock()
     vm._ubridge_hypervisor = MagicMock()
     vm._ubridge_hypervisor.is_running.return_value = True
     vm.manager.config.settings.Qemu.enable_hardware_acceleration = False
     vm.manager.get_qemu_version = AsyncioMagicMock(return_value="6.2.0")
+    return vm
+
+
+@pytest.fixture(scope="function")
+def uefi_vm(vm, tmp_path, monkeypatch):
+
+    working_dir = tmp_path / "node"
+    working_dir.mkdir()
+    monkeypatch.setattr(vm.project, "node_working_directory", lambda node: str(working_dir))
     return vm
 
 
@@ -165,6 +176,68 @@ async def test_start(vm, running_subprocess_mock):
             assert vm.command_line == " ".join(mock.call_args[0])
 
 
+@pytest.fixture
+def media_journal(vm):
+    """Put a boot media node's runtime journal in a state; the node folder is shared, so remove it afterwards."""
+    from gns3server.services.configurations.shared.startup_journal import journal_path, set_runtime_state
+
+    def prepare(state, profile="cisco-c8000v-autonomous"):
+        vm.startup_media_profile = profile
+        media = Path(vm.working_dir) / media_filename(PROFILES[profile])
+        media.write_bytes(b"staged startup media")
+        set_runtime_state(vm, state)
+
+    yield prepare
+    journal_path(vm).unlink(missing_ok=True)
+    for filename in (ISO_MEDIA_FILENAME, DISK_MEDIA_FILENAME):
+        (Path(vm.working_dir) / filename).unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("launch,expected", [("runs", "initialized"), ("fails", "prepared"), ("dies", "prepared")])
+async def test_the_boot_media_is_consumed_only_once_the_guest_runs(
+    vm, running_subprocess_mock, media_journal, launch, expected
+):
+    """A failed launch, or one that dies at once, keeps the media for the retry."""
+    from gns3server.services.configurations.shared.startup_journal import runtime
+
+    media_journal("prepared")
+    process = running_subprocess_mock if launch == "runs" else MagicMock(returncode=1)
+    spawn = {"side_effect": OSError("exec failed")} if launch == "fails" else {"return_value": process}
+    with asyncio_patch("gns3server.compute.qemu.QemuVM.start_wrap_console"):
+        with asyncio_patch("asyncio.create_subprocess_exec", **spawn):
+            if launch == "fails":
+                with pytest.raises(QemuError):
+                    await vm.start()
+            elif launch == "dies":
+                with patch.object(vm, "is_running", return_value=False):
+                    await vm.start()
+            else:
+                await vm.start()
+                assert vm.is_running()
+    assert runtime(vm)["state"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [None, "cisco-c8000v-autonomous"])
+async def test_start_refuses_an_interrupted_preparation_before_starting_helpers(vm, media_journal, profile):
+    from gns3server.services.configurations.shared.errors import ConfigurationError
+
+    media_journal("preparing")
+    vm.startup_media_profile = profile
+    vm.tpm = True
+    with (
+        patch.object(vm, "_start_swtpm", new_callable=AsyncMock) as swtpm,
+        patch.object(vm, "_start_ubridge", new_callable=AsyncMock) as ubridge,
+        asyncio_patch("asyncio.create_subprocess_exec") as spawn,
+    ):
+        with pytest.raises(ConfigurationError, match="configuration_outcome_unknown"):
+            await vm.start()
+    swtpm.assert_not_awaited()
+    ubridge.assert_not_awaited()
+    spawn.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_stop(vm, running_subprocess_mock):
 
@@ -183,6 +256,42 @@ async def test_stop(vm, running_subprocess_mock):
             await vm.stop()
             assert vm.is_running() is False
             process.terminate.assert_called_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_close,graceful", [("power_off", False), ("shutdown_signal", True)])
+async def test_stop_kills_process_when_it_does_not_exit_in_time(vm, running_subprocess_mock, on_close, graceful):
+    vm._process = running_subprocess_mock
+    vm.on_close = on_close
+    # The first wait times out, the wait after kill() sees the exit.
+    wait = AsyncMock(side_effect=[TimeoutError, None])
+    with (
+        patch.object(vm, "_control_vm", new=AsyncMock()),
+        patch("gns3server.utils.asyncio.wait_for_process_termination", new=wait),
+    ):
+        await vm.stop()
+    assert running_subprocess_mock.terminate.called is not graceful
+    running_subprocess_mock.kill.assert_called_once_with()
+    assert wait.await_count == 2
+    assert vm._process is None
+
+
+@pytest.mark.asyncio
+async def test_stop_fails_and_keeps_the_process_when_its_exit_cannot_be_confirmed(vm, running_subprocess_mock):
+    vm._process = running_subprocess_mock
+    vm.status = "started"
+    with (
+        patch("gns3server.utils.asyncio.wait_for_process_termination", new=AsyncMock(side_effect=TimeoutError)),
+        patch.object(vm, "_stop_ubridge", new=AsyncMock()) as stop_ubridge,
+    ):
+        with pytest.raises(QemuError, match="did not exit"):
+            await vm.stop()
+    running_subprocess_mock.kill.assert_called_once_with()
+    # Wipe checks this handle before it erases a disk.
+    assert vm._process is running_subprocess_mock
+    assert vm.status == "started"
+    # The live guest keeps its datapath.
+    stop_ubridge.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -432,7 +541,6 @@ async def test_bios_option(vm, tmpdir, fake_qemu_img_binary):
     assert " ".join(["-bios", str(tmpdir / "test.img")]) in " ".join(options)
 
 
-@pytest.mark.skipif(sys.platform.startswith("win"), reason="Test not working on Windows")
 @pytest.mark.asyncio
 async def test_uefi_boot_mode_option(vm, tmpdir, images_dir, fake_qemu_img_binary):
 
@@ -451,10 +559,105 @@ async def test_uefi_boot_mode_option(vm, tmpdir, images_dir, fake_qemu_img_binar
         f.write("1")
 
     options = await vm._build_command()
-    assert " ".join(["-drive", f"if=pflash,format=raw,readonly,file={ovmf_code_path}"]) in " ".join(options)
+    assert " ".join(["-drive", f"file={ovmf_code_path},if=pflash,unit=0,format=raw,readonly=on"]) in " ".join(options)
     assert " ".join(
-        ["-drive", "if=pflash,format=raw,file={}".format(os.path.join(vm.working_dir, "OVMF_VARS_4M.fd"))]
+        ["-drive", f"file={os.path.join(vm.working_dir, 'OVMF_VARS_4M.fd')},if=pflash,unit=1,format=raw"]
     ) in " ".join(options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "guest_platform,dir_setting,code_name,vars_name",
+    [
+        ("x86_64", "ovmf_firmware_dir", "OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"),
+        ("aarch64", "aavmf_firmware_dir", "AAVMF_CODE.fd", "AAVMF_VARS.fd"),
+    ],
+)
+@pytest.mark.parametrize("system_code,system_vars", [(False, False), (True, True), (True, False), (False, True)])
+async def test_uefi_firmware_selection(
+    uefi_vm, tmp_path, images_dir, guest_platform, dir_setting, code_name, vars_name, system_code, system_vars
+):
+
+    vm = uefi_vm
+    vm._uefi = True
+    vm._platform = guest_platform
+    firmware_dir = tmp_path / "firmware"
+    firmware_dir.mkdir()
+    setattr(vm.manager.config.settings.Qemu, dir_setting, str(firmware_dir))
+    code_path = firmware_dir / code_name.lower() if system_code else Path(images_dir) / code_name
+    vars_path = firmware_dir / vars_name.lower() if system_vars else Path(images_dir) / vars_name
+    code_path.write_bytes(b"firmware")
+    vars_path.write_bytes(b"initial variables")
+    if guest_platform == "aarch64":
+        # An old x86 variables store must not select x86 firmware for an ARM guest.
+        (Path(vm.working_dir) / "OVMF_VARS.fd").write_bytes(b"x86 variables")
+
+    options = vm._bios_option()
+    vars_node_path = Path(vm.working_dir) / vars_name
+    assert options == [
+        "-drive",
+        f"file={code_path},if=pflash,unit=0,format=raw,readonly=on",
+        "-drive",
+        f"file={vars_node_path},if=pflash,unit=1,format=raw",
+        "-object",
+        "rng-random,filename=/dev/urandom,id=rng0",
+        "-device",
+        "virtio-rng-pci,rng=rng0",
+    ]
+    assert vars_node_path.read_bytes() == b"initial variables"
+    command = await vm._build_command()
+    assert " ".join(options) in " ".join(command)
+    vars_node_path.write_bytes(b"updated variables")
+    assert vm._bios_option() == options
+    assert vars_node_path.read_bytes() == b"updated variables"
+    assert vars_path.read_bytes() == b"initial variables"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "guest_platform,dir_setting,code_name,vars_name",
+    [
+        ("x86_64", "ovmf_firmware_dir", "OVMF_CODE.fd", "OVMF_VARS.fd"),
+        ("x86_64", "ovmf_firmware_dir", "OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"),
+        ("aarch64", "aavmf_firmware_dir", "AAVMF_CODE.fd", "AAVMF_VARS.fd"),
+    ],
+)
+async def test_uefi_existing_variables_store(
+    uefi_vm, tmp_path, images_dir, guest_platform, dir_setting, code_name, vars_name
+):
+
+    vm = uefi_vm
+    vm._uefi = True
+    vm._platform = guest_platform
+    setattr(vm.manager.config.settings.Qemu, dir_setting, str(tmp_path / "missing"))
+    code_path = Path(images_dir) / code_name
+    code_path.write_bytes(b"firmware")
+    vars_node_path = Path(vm.working_dir) / vars_name
+    vars_node_path.write_bytes(b"existing variables")
+
+    options = vm._bios_option()
+    assert options[:4] == [
+        "-drive",
+        f"file={code_path},if=pflash,unit=0,format=raw,readonly=on",
+        "-drive",
+        f"file={vars_node_path},if=pflash,unit=1,format=raw",
+    ]
+    assert vars_node_path.read_bytes() == b"existing variables"
+
+
+@pytest.mark.asyncio
+async def test_aarch64_uefi_variables_copy_error(uefi_vm, tmp_path):
+
+    vm = uefi_vm
+    vm._uefi = True
+    vm._platform = "aarch64"
+    (tmp_path / "AAVMF_CODE.fd").write_bytes(b"firmware")
+    (tmp_path / "AAVMF_VARS.fd").write_bytes(b"variables")
+    vm.manager.config.settings.Qemu.aavmf_firmware_dir = str(tmp_path)
+
+    with patch("gns3server.compute.qemu.qemu_vm.shutil.copyfile", side_effect=OSError("Permission denied")):
+        with pytest.raises(QemuError, match=r"Cannot copy AAVMF_VARS\.fd file"):
+            vm._bios_option()
 
 
 @pytest.mark.asyncio
@@ -482,7 +685,7 @@ async def test_spice_option(vm, fake_qemu_img_binary):
     vm._console = 5905
     options = await vm._build_command()
     assert "-spice addr=127.0.0.1,port=5905,disable-ticketing=on" in " ".join(options)
-    assert "-vga qxl" in " ".join(options)
+    assert "-device virtio-gpu-pci" in " ".join(options)
 
 
 @pytest.mark.asyncio
@@ -552,11 +755,34 @@ async def test_set_process_priority_normal(vm, fake_qemu_img_binary):
         assert not process.called
 
 
+@pytest.mark.parametrize(
+    ("host_machine", "expected"),
+    [
+        ("x86_64", ["-machine", "virt,gic-version=3", "-cpu", "neoverse-n1"]),
+        ("aarch64", ["-machine", "virt,gic-version=host", "-cpu", "max"]),
+        ("arm64", ["-machine", "virt,gic-version=host", "-cpu", "max"]),
+    ],
+)
+def test_arm64_options(vm, host_machine, expected):
+    vm._platform = "aarch64"
+    with patch("gns3server.compute.qemu.qemu_vm.platform.machine", return_value=host_machine):
+        assert vm._arm64_options("") == expected
+
+
+def test_arm64_options_with_custom_cpu(vm):
+    vm._platform = "aarch64"
+    with patch("gns3server.compute.qemu.qemu_vm.platform.machine", return_value="x86_64"):
+        assert vm._arm64_options("-cpu cortex-a72") == ["-machine", "virt,gic-version=3"]
+
+
 def test_json(vm, compute_project):
 
     json = vm.asdict()
     assert json["name"] == vm.name
     assert json["project_id"] == compute_project.id
+    assert json["startup_media_profile"] is None
+    vm.startup_media_profile = "cisco-c8000v-autonomous"
+    assert vm.asdict()["startup_media_profile"] == "cisco-c8000v-autonomous"
 
 
 @pytest.mark.asyncio
@@ -605,12 +831,10 @@ async def test_build_command(vm, fake_qemu_binary):
             "256M",
             "-smp",
             "cpus=1,maxcpus=1,sockets=1",
+            "-machine",
+            "q35",
             "-boot",
             "order=c",
-            "-uuid",
-            vm.id,
-            "-serial",
-            f"telnet:127.0.0.1:{vm._internal_console_port},server,nowait",
             "-net",
             "none",
             "-device",
@@ -621,6 +845,10 @@ async def test_build_command(vm, fake_qemu_binary):
             f"e1000,mac={vm._mac_address},bus=pci-bridge1,addr=0x00,netdev=gns3-0",
             "-netdev",
             f"socket,id=gns3-0,udp=127.0.0.1:{nio.rport},localaddr=127.0.0.1:{nio.lport}",
+            "-uuid",
+            vm.id,
+            "-serial",
+            f"telnet:127.0.0.1:{vm._internal_console_port},server,nowait",
             "-display",
             "none",
         ]
@@ -657,7 +885,7 @@ async def test_build_command_manual_uuid(vm):
 
 
 @pytest.mark.asyncio
-async def test_build_command_kvm_below_6_2(linux_platform, vm, fake_qemu_binary):
+async def test_build_command_kvm_below_6_2(vm, fake_qemu_binary):
     """
     Qemu 2.4 introduce an issue with KVM
     """
@@ -699,12 +927,10 @@ async def test_build_command_two_adapters(vm, fake_qemu_binary):
             "256M",
             "-smp",
             "cpus=1,maxcpus=1,sockets=1",
+            "-machine",
+            "q35",
             "-boot",
             "order=c",
-            "-uuid",
-            vm.id,
-            "-serial",
-            f"telnet:127.0.0.1:{vm._internal_console_port},server,nowait",
             "-net",
             "none",
             "-device",
@@ -719,6 +945,10 @@ async def test_build_command_two_adapters(vm, fake_qemu_binary):
             f"e1000,mac={int_to_macaddress(macaddress_to_int(vm._mac_address) + 1)},bus=pci-bridge1,addr=0x01,netdev=gns3-1",
             "-netdev",
             f"socket,id=gns3-1,udp=127.0.0.1:{nio2.rport},localaddr=127.0.0.1:{nio2.lport}",
+            "-uuid",
+            vm.id,
+            "-serial",
+            f"telnet:127.0.0.1:{vm._internal_console_port},server,nowait",
             "-display",
             "none",
         ]
@@ -795,7 +1025,212 @@ async def test_build_command_with_virtio_net_pci_adapter(vm):
     vm._adapter_type = "virtio-net-pci"
     with asyncio_patch("asyncio.create_subprocess_exec", return_value=MagicMock()):
         cmd = await vm._build_command()
-    assert "virtio-net-pci,mac=00:00:ab:0e:0f:09,speed=10000,duplex=full,bus=pci-bridge1,addr=0x00,netdev=gns3-0" in cmd
+    assert "virtio-net-pci,mac=00:00:ab:0e:0f:09,speed=10000,duplex=full,bus=gns3-pcie-0,addr=0x00,netdev=gns3-0" in cmd
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guest_platform", ["aarch64", "i386", "x86_64"])
+@pytest.mark.parametrize("adapter_type", ["e1000e", "igb", "virtio-net-pci", "vmxnet3"])
+async def test_network_options_pcie_root_ports(vm, guest_platform, adapter_type):
+
+    vm._platform = guest_platform
+    vm.adapter_type = adapter_type
+    vm.adapters = 9
+    options = await vm._network_options()
+    assert not any("pci-bridge" in option for option in options)
+    for n in range(9):
+        assert (
+            f"pcie-root-port,id=gns3-pcie-{n},bus=pcie.0,addr=0x{2 + n // 8:x}.{n % 8},"
+            f"multifunction=on,chassis={n + 1},hotplug=off"
+        ) in options
+        assert any(f",bus=gns3-pcie-{n},addr=0x00,netdev=gns3-{n}" in option for option in options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 100, 232])
+async def test_network_options_pcie_adapter_count(vm, count):
+
+    vm.adapter_type = "virtio-net-pci"
+    vm.adapters = count
+    options = await vm._network_options()
+    assert sum(option.startswith("pcie-root-port,") for option in options) == count
+    assert sum(option.startswith("virtio-net-pci,") for option in options) == count
+    if count:
+        assert f",bus=gns3-pcie-{count - 1},addr=0x00,netdev=gns3-{count - 1}" in options[-3]
+
+
+@pytest.mark.asyncio
+async def test_network_options_too_many_pcie_adapters(vm):
+
+    vm.adapter_type = "virtio-net-pci"
+    vm.adapters = 233
+    with pytest.raises(QemuError, match="At most 232 PCIe network adapters"):
+        await vm._network_options()
+    assert vm._local_udp_tunnels == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter_type", ["e1000e", "igb"])
+async def test_network_options_pcie_io_space_limit(vm, adapter_type):
+
+    vm.adapter_type = adapter_type
+    vm.adapters = 10
+    with pytest.raises(QemuError, match="exceeds PCI I/O space"):
+        await vm._network_options()
+
+
+@pytest.mark.asyncio
+async def test_network_options_mixed_io_space_limit(vm):
+
+    vm.adapters = 41
+    vm.custom_adapters = [{"adapter_number": n, "adapter_type": "e1000e"} for n in range(8)]
+    with pytest.raises(QemuError, match="exceeds PCI I/O space"):
+        await vm._network_options()
+
+
+@pytest.mark.asyncio
+async def test_network_options_mixed_pci_and_pcie(vm):
+
+    vm.adapters = 3
+    vm.custom_adapters = [{"adapter_number": 1, "adapter_type": "virtio-net-pci", "mac_address": "00:00:ab:0e:0f:09"}]
+    options = await vm._network_options()
+    assert sum(option.startswith("pcie-root-port,") for option in options) == 1
+    assert "pcie-root-port,id=gns3-pcie-1,bus=pcie.0,addr=0x2.0,multifunction=on,chassis=1,hotplug=off" in options
+    assert (
+        "virtio-net-pci,mac=00:00:ab:0e:0f:09,speed=10000,duplex=full,bus=gns3-pcie-1,addr=0x00,netdev=gns3-1"
+        in options
+    )
+    assert any(",bus=pci-bridge1,addr=0x00,netdev=gns3-0" in option for option in options)
+    assert any(",bus=pci-bridge1,addr=0x01,netdev=gns3-2" in option for option in options)
+
+
+@pytest.mark.asyncio
+async def test_network_options_other_platform_preserves_pci(vm):
+
+    vm._platform = "ppc"
+    vm.adapter_type = "virtio-net-pci"
+    options = await vm._network_options()
+    assert not any(option.startswith("pcie-root-port,") for option in options)
+    assert any(",bus=pci-bridge1,addr=0x00,netdev=gns3-0" in option for option in options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [32, 33, 275])
+async def test_network_options_legacy_bridge_capacity(vm, count):
+
+    vm.adapters = count
+    options = await vm._network_options()
+    assert sum(option.startswith("pci-bridge,") for option in options) == (count + 31) // 32
+    assert sum(option.startswith("e1000,") for option in options) == count
+    assert not any(option.startswith("pcie-root-port,") for option in options)
+
+
+@pytest.mark.parametrize("guest_platform", ["i386", "x86_64"])
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([], ["-machine", "q35"]),
+        (["-machine", "q35"], []),
+        (["-M", "pc-q35-6.2"], []),
+        (["-machine", "type=q35,accel=tcg"], []),
+    ],
+)
+def test_machine_options_q35(vm, guest_platform, options, expected):
+
+    vm._platform = guest_platform
+    assert vm._machine_options(options) == expected
+    assert vm._uses_pcie_network_layout(options)
+
+
+@pytest.mark.parametrize(
+    ("guest_platform", "machine"),
+    [("x86_64", "pc"), ("i386", "type=pc-i440fx-6.2"), ("aarch64", "virtually-not-virt")],
+)
+def test_machine_options_custom_machine_uses_legacy_layout(vm, guest_platform, machine):
+
+    vm._platform = guest_platform
+    with patch("gns3server.compute.qemu.qemu_vm.platform.machine", return_value="x86_64"):
+        expected = ["-cpu", "neoverse-n1"] if guest_platform == "aarch64" else []
+        assert vm._machine_options(["-machine", machine]) == expected
+    assert not vm._uses_pcie_network_layout(["-machine", machine])
+
+
+def test_a_boot_media_profile_can_require_the_pc_machine(vm):
+    """The ASAv boot script only sees its CD-ROM on the pc machine, never on q35."""
+
+    vm._platform = "x86_64"
+    vm.startup_media_profile = "cisco-asav"
+    assert vm._machine_options([]) == ["-machine", "pc"]
+    assert not vm._uses_pcie_network_layout()
+    # A machine the user set explicitly always wins.
+    assert vm._machine_options(["-machine", "q35"]) == []
+    assert vm._uses_pcie_network_layout(["-machine", "q35"])
+
+
+@pytest.mark.parametrize("profile", [None, "", "cisco-viptela", "cisco-c8000v-autonomous"])
+def test_profiles_without_a_machine_requirement_keep_the_default(vm, profile):
+
+    vm._platform = "x86_64"
+    vm.startup_media_profile = profile
+    assert vm._machine_options([]) == ["-machine", "q35"]
+    assert vm._uses_pcie_network_layout()
+
+
+def test_machine_options_arm64(vm):
+
+    vm._platform = "aarch64"
+    with patch("gns3server.compute.qemu.qemu_vm.platform.machine", return_value="x86_64"):
+        assert vm._machine_options(["-machine", "type=virt-6.2", "-cpu", "cortex-a72"]) == []
+        assert vm._uses_pcie_network_layout(["-machine", "type=virt-6.2", "-cpu", "cortex-a72"])
+
+
+def test_machine_options_other_platform(vm):
+
+    vm._platform = "ppc"
+    assert vm._machine_options(["-machine", "mac99"]) == []
+
+
+@pytest.mark.asyncio
+async def test_build_command_pcie_ports_precede_other_devices(vm):
+
+    vm.adapter_type = "virtio-net-pci"
+    disk_device = "virtio-blk-pci,id=test-disk"
+    with (
+        asyncio_patch("asyncio.create_subprocess_exec", return_value=MagicMock()),
+        patch.object(vm, "_disk_options", new=AsyncioMagicMock(return_value=["-device", disk_device])),
+    ):
+        cmd = await vm._build_command()
+    root_port = next(option for option in cmd if option.startswith("pcie-root-port,"))
+    assert cmd.index(root_port) < cmd.index(disk_device)
+    assert cmd.index(root_port) < cmd.index("-serial")
+
+
+@pytest.mark.asyncio
+async def test_build_command_custom_machine_uses_legacy_network_layout(vm):
+
+    vm._platform = "x86_64"
+    vm._options = "-machine pc"
+    vm.adapters = 1
+    with asyncio_patch("asyncio.create_subprocess_exec", return_value=MagicMock()):
+        cmd = await vm._build_command()
+    assert cmd[-2:] == ["-machine", "pc"]
+    assert not any(option.startswith("pcie-root-port,") for option in cmd)
+    assert any(option.startswith("pci-bridge,") for option in cmd)
+
+
+@pytest.mark.asyncio
+async def test_build_command_custom_adapter_without_type(vm):
+    """
+    A custom adapter that only renames a port is saved with "adapter_type": null:
+    the node's adapter type applies instead of "-device None", which QEMU rejects.
+    """
+
+    vm.adapters = 1
+    vm.mac_address = "00:00:ab:0e:0f:09"
+    vm.custom_adapters = [{"adapter_number": 0, "port_name": "sfp1", "adapter_type": None, "mac_address": None}]
+    with asyncio_patch("asyncio.create_subprocess_exec", return_value=MagicMock()):
+        cmd = await vm._build_command()
+    assert "e1000,mac=00:00:ab:0e:0f:09,bus=pci-bridge1,addr=0x00,netdev=gns3-0" in cmd
 
 
 @pytest.mark.asyncio
@@ -806,13 +1241,116 @@ async def test_build_command_with_invalid_options(vm):
         await vm._build_command()
 
 
-@pytest.mark.skipif(sys.platform.startswith("win"), reason="Not supported on Windows")
 @pytest.mark.asyncio
 async def test_build_command_with_forbidden_options(vm):
 
     vm.options = "-blockdev"
     with pytest.raises(QemuError):
         await vm._build_command()
+
+
+async def _build_command_with_kvm(vm, clocksource):
+    """
+    Builds the command line as on a KVM host whose kernel uses the given clocksource.
+    """
+
+    with asyncio_patch("gns3server.compute.qemu.qemu_vm.QemuVM._run_with_hardware_acceleration", return_value=True):
+        with patch("gns3server.compute.qemu.qemu_vm.host_clocksource", return_value=clocksource):
+            with asyncio_patch("asyncio.create_subprocess_exec", return_value=MagicMock()):
+                return await vm._build_command()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clocksource", ["hyperv_clocksource_tsc_page", "hyperv_clocksource_msr"])
+async def test_build_command_kvmclock_off_on_hyperv_host(vm, clocksource):
+    """
+    A host running on Hyper-V without a usable TSC falls back to a Hyper-V clocksource:
+    kvmclock runs away in KVM guests there (Linux guests panic with soft lockups) and
+    TSC deadline timers fire far too late (guests hang), so both are turned off on
+    QEMU's default CPU model.
+    """
+
+    cmd = await _build_command_with_kvm(vm, clocksource)
+    assert "accel=kvm" in cmd
+    assert cmd[cmd.index("-cpu") + 1] == "qemu64,kvmclock=off,tsc-deadline=off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clocksource", ["tsc", None])
+async def test_build_command_kvmclock_kept_on_other_hosts(vm, clocksource):
+
+    cmd = await _build_command_with_kvm(vm, clocksource)
+    assert "accel=kvm" in cmd
+    assert "-cpu" not in cmd
+
+
+@pytest.mark.asyncio
+async def test_build_command_kvmclock_kept_without_kvm(vm):
+
+    with patch("gns3server.compute.qemu.qemu_vm.host_clocksource", return_value="hyperv_clocksource_tsc_page"):
+        with asyncio_patch("asyncio.create_subprocess_exec", return_value=MagicMock()):
+            cmd = await vm._build_command()
+    assert "-cpu" not in cmd
+
+
+@pytest.mark.asyncio
+async def test_build_command_kvmclock_off_on_user_cpu(vm):
+    """
+    A -cpu given in the additional options keeps its model and gets the features turned off.
+    """
+
+    vm.options = "-nographic -cpu host"
+    cmd = await _build_command_with_kvm(vm, "hyperv_clocksource_tsc_page")
+    assert cmd.count("-cpu") == 1
+    assert cmd[cmd.index("-cpu") + 1] == "host,kvmclock=off,tsc-deadline=off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cpu,expected",
+    [
+        ("host,kvmclock=on", "host,kvmclock=on,tsc-deadline=off"),
+        ("max,-kvmclock,+tsc-deadline", "max,-kvmclock,+tsc-deadline"),
+    ],
+)
+async def test_build_command_kvmclock_user_choice_kept(vm, cpu, expected):
+
+    vm.options = f"-cpu {cpu}"
+    cmd = await _build_command_with_kvm(vm, "hyperv_clocksource_tsc_page")
+    assert cmd.count("-cpu") == 1
+    assert cmd[cmd.index("-cpu") + 1] == expected
+
+
+@pytest.mark.asyncio
+async def test_build_command_kvmclock_off_i386(vm):
+
+    vm._platform = "i386"
+    cmd = await _build_command_with_kvm(vm, "hyperv_clocksource_tsc_page")
+    assert cmd[cmd.index("-cpu") + 1] == "qemu32,kvmclock=off,tsc-deadline=off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "setting,clocksource,kvmclock_off",
+    [
+        ("disabled", "tsc", True),
+        ("enabled", "hyperv_clocksource_tsc_page", False),
+    ],
+)
+async def test_build_command_kvmclock_setting(vm, setting, clocksource, kvmclock_off):
+
+    vm.manager.config.settings.Qemu.kvmclock = setting
+    cmd = await _build_command_with_kvm(vm, clocksource)
+    assert ("qemu64,kvmclock=off,tsc-deadline=off" in cmd) is kvmclock_off
+
+
+def test_host_clocksource(monkeypatch, tmpdir):
+
+    path = tmpdir / "current_clocksource"
+    monkeypatch.setattr("gns3server.compute.qemu.qemu_vm.CLOCKSOURCE_PATH", str(path))
+    assert host_clocksource() is None
+    path.write_text("hyperv_clocksource_tsc_page\n", encoding="utf-8")
+    assert host_clocksource() == "hyperv_clocksource_tsc_page"
 
 
 def test_hda_disk_image(vm, images_dir):
@@ -912,7 +1450,7 @@ def test_initrd_asa(vm, images_dir):
         assert mock.called
 
 
-def test_options(linux_platform, vm):
+def test_options(vm):
     vm.kvm = False
     vm.options = "-usb"
     assert vm.options == "-usb"
@@ -925,23 +1463,12 @@ def test_options(linux_platform, vm):
     assert vm.options == "-machine accel=kvm"
 
 
-def test_options_windows(windows_platform, vm):
-    vm.options = "-no-kvm"
-    assert vm.options == "-machine accel=tcg"
-
-    vm.options = "-enable-kvm"
-    assert vm.options == ""
-
-
 def test_get_qemu_img(vm, tmpdir):
 
     open(str(tmpdir / "qemu-system-x86_64"), "w+").close()
     open(str(tmpdir / "qemu-img"), "w+").close()
     vm._qemu_path = str(tmpdir / "qemu-system-x86_64")
-    if sys.platform.startswith("win"):
-        assert vm._get_qemu_img() == str(tmpdir / "qemu-img.EXE")
-    else:
-        assert vm._get_qemu_img() == str(tmpdir / "qemu-img")
+    assert vm._get_qemu_img() == str(tmpdir / "qemu-img")
 
 
 # def test_get_qemu_img_not_exist(vm, tmpdir):
@@ -953,30 +1480,31 @@ def test_get_qemu_img(vm, tmpdir):
 
 
 @pytest.mark.asyncio
-async def test_run_with_hardware_acceleration_darwin(darwin_platform, vm):
+async def test_run_with_kvm(vm):
 
-    vm.manager.config.settings.Qemu.enable_hardware_acceleration = False
-    assert await vm._run_with_hardware_acceleration("qemu-system-x86_64", "") is False
-
-
-@pytest.mark.asyncio
-async def test_run_with_hardware_acceleration_windows(windows_platform, vm):
-
-    vm.manager.config.settings.Qemu.enable_hardware_acceleration = False
-    assert await vm._run_with_hardware_acceleration("qemu-system-x86_64", "") is False
-
-
-@pytest.mark.asyncio
-async def test_run_with_kvm_linux(linux_platform, vm):
-
-    with patch("os.path.exists", return_value=True) as os_path:
+    with (
+        patch("gns3server.compute.qemu.qemu_vm.platform.machine", return_value="x86_64"),
+        patch("os.path.exists", return_value=True) as os_path,
+    ):
         vm.manager.config.settings.Qemu.enable_hardware_acceleration = True
         assert await vm._run_with_hardware_acceleration("qemu-system-x86_64", "") is True
         os_path.assert_called_with("/dev/kvm")
 
 
 @pytest.mark.asyncio
-async def test_run_with_kvm_linux_options_no_kvm(linux_platform, vm):
+async def test_run_with_kvm_arm64(vm):
+
+    with (
+        patch("gns3server.compute.qemu.qemu_vm.platform.machine", return_value="aarch64"),
+        patch("os.path.exists", return_value=True) as os_path,
+    ):
+        vm.manager.config.settings.Qemu.enable_hardware_acceleration = True
+        assert await vm._run_with_hardware_acceleration("qemu-system-aarch64", "") is True
+        os_path.assert_called_with("/dev/kvm")
+
+
+@pytest.mark.asyncio
+async def test_run_with_kvm_options_no_kvm(vm):
 
     with patch("os.path.exists", return_value=True) as os_path:
         vm.manager.config.settings.Qemu.enable_hardware_acceleration = True
@@ -984,9 +1512,12 @@ async def test_run_with_kvm_linux_options_no_kvm(linux_platform, vm):
 
 
 @pytest.mark.asyncio
-async def test_run_with_kvm_not_x86(linux_platform, vm):
+async def test_run_with_kvm_not_x86(vm):
 
-    with patch("os.path.exists", return_value=True):
+    with (
+        patch("gns3server.compute.qemu.qemu_vm.platform.machine", return_value="x86_64"),
+        patch("os.path.exists", return_value=True),
+    ):
         vm.manager.config.settings.Qemu.enable_hardware_acceleration = True
         vm.manager.config.settings.Qemu.require_hardware_acceleration = True
         with pytest.raises(QemuError):
@@ -994,9 +1525,12 @@ async def test_run_with_kvm_not_x86(linux_platform, vm):
 
 
 @pytest.mark.asyncio
-async def test_run_with_kvm_linux_dev_kvm_missing(linux_platform, vm):
+async def test_run_with_kvm_dev_kvm_missing(vm):
 
-    with patch("os.path.exists", return_value=False):
+    with (
+        patch("gns3server.compute.qemu.qemu_vm.platform.machine", return_value="x86_64"),
+        patch("os.path.exists", return_value=False),
+    ):
         vm.manager.config.settings.Qemu.enable_hardware_acceleration = True
         vm.manager.config.settings.Qemu.require_hardware_acceleration = True
         with pytest.raises(QemuError):
@@ -1223,3 +1757,64 @@ async def test_sata_cdrom_eject(vm, cdrom_monitor, slot):
     state["blocks"] = f"sata-cdrom{slot}: empty\r\n"
     await vm.update_property("cdrom_image" if slot == 0 else "cdrom2_image", "")
     writer.write.assert_called_with(f"eject -f sata-cdrom{slot}\n".encode())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile,filename,drive_options",
+    [
+        pytest.param(
+            "cisco-c8000v-autonomous",
+            ISO_MEDIA_FILENAME,
+            "if=ide,index=2,media=cdrom,format=raw,readonly=on",
+            id="iso",
+        ),
+        pytest.param(
+            "cisco-iosv",
+            DISK_MEDIA_FILENAME,
+            "if=virtio,index=1,media=disk,format=raw,id=startup-media",
+            id="fat",
+        ),
+    ],
+)
+async def test_startup_media_follows_the_boot_disk_without_changing_boot_order(
+    vm, media_journal, monkeypatch, profile, filename, drive_options
+):
+    from gns3server.services.configurations.shared.startup_journal import mark_started
+
+    # Virtio disks take their PCI slots in command-line order, so the boot disk must come first.
+    boot_disk = "file=/disks/hda_disk.qcow2,if=virtio,index=0,media=disk,id=drive0"
+    monkeypatch.setattr(vm, "_disk_options", AsyncMock(return_value=["-drive", boot_disk]))
+    drive = f"file={Path(vm.working_dir) / filename},{drive_options}"
+    media_journal("clean", profile)
+    assert not any(filename in argument for argument in await vm._build_command())
+    media_journal("prepared", profile)
+    command = await vm._build_command()
+    index = command.index(drive)
+    assert command[index - 1] == "-drive"
+    assert command.index(boot_disk) < index
+    assert command[command.index("-boot") + 1] == "order=c"
+    if filename == DISK_MEDIA_FILENAME:
+        assert not any("media=cdrom" in argument for argument in command)
+    mark_started(vm)
+    assert not any(filename in argument for argument in await vm._build_command())
+
+
+@pytest.mark.asyncio
+async def test_a_boot_media_start_failing_after_the_launch_still_consumes_the_preparation(vm, media_journal):
+    from gns3server.services.configurations.shared.startup_journal import runtime
+
+    media_journal("prepared")
+    process = MagicMock(returncode=None, pid=1234)
+    with (
+        patch.object(vm, "_start_ubridge", new=AsyncMock()),
+        patch.object(vm, "_prepare_tap_datapath", new=AsyncMock()),
+        patch.object(vm, "_build_command", new=AsyncMock(return_value=["qemu"])),
+        patch.object(vm, "_check_requirements", new=AsyncMock(), create=True),
+        patch.object(vm, "_set_process_priority", new=AsyncMock(side_effect=OSError("no cpulimit"))),
+        asyncio_patch("asyncio.create_subprocess_exec", return_value=process),
+    ):
+        with pytest.raises(OSError):
+            await vm.start()
+    assert vm.is_running()
+    assert runtime(vm)["state"] == "initialized"

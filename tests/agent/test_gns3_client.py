@@ -96,7 +96,10 @@ def test_nodes_inventory_carries_console_host():
 def test_links_summary_resolves_names_and_ports():
     """
     links_summary maps raw link endpoint lists to
-    {link_id, node_a, port_a, node_b, port_b} using port/adapter numbers.
+    {link_id, node_a, port_a, node_b, port_b, filters, suspend} using
+    port/adapter numbers; filters/suspend pass through from the link
+    ({} / False when the source omits them) so one topology call shows
+    the impairments already configured on each link.
     """
     pytest.importorskip("jwt", reason="ai-features extras not installed")
     from gns3server.agent.gns3_copilot.gns3_client.project_inventory import (
@@ -127,12 +130,22 @@ def test_links_summary_resolves_names_and_ports():
                 {"node_id": "n1", "port_number": 0, "adapter_number": 0},
                 {"node_id": "n2", "port_number": 0, "adapter_number": 0},
             ],
+            "filters": {"delay": [100, 10]},
+            "suspend": True,
         },
         # endpoint not resolvable → skipped, not an error
         {
             "link_id": "l2",
             "nodes": [
                 {"node_id": "missing", "port_number": 0, "adapter_number": 0},
+                {"node_id": "n2", "port_number": 0, "adapter_number": 0},
+            ],
+        },
+        # no filters/suspend in the source → defaults, not KeyError
+        {
+            "link_id": "l3",
+            "nodes": [
+                {"node_id": "n1", "port_number": 1, "adapter_number": 0},
                 {"node_id": "n2", "port_number": 0, "adapter_number": 0},
             ],
         },
@@ -146,18 +159,30 @@ def test_links_summary_resolves_names_and_ports():
             "port_a": "GigabitEthernet0/0",
             "node_b": "R2",
             "port_b": "Ethernet0",
-        }
+            "filters": {"delay": [100, 10]},
+            "suspend": True,
+        },
+        {
+            "link_id": "l3",
+            "node_a": "R1",
+            "port_a": "GigabitEthernet0/1",
+            "node_b": "R2",
+            "port_b": "Ethernet0",
+            "filters": {},
+            "suspend": False,
+        },
     ]
 
 
 # ── get_gns3_device_port (over the topology inventory) ──────────────────
 
 
-def test_device_ports_prefer_netmiko_field_over_tag(monkeypatch):
+def test_device_ports_read_netmiko_field_and_ignore_legacy_tags(monkeypatch):
     """
-    netmiko_device_type on the node wins over the device_type:<type> tag;
-    the tag stays as fallback when the field is missing.
+    The netmiko_device_type field is the only source of the Netmiko device
+    type; legacy 'device_type:<type>' tags are ignored.
     """
+
     pytest.importorskip("jwt", reason="ai-features extras not installed")
     from gns3server.agent.gns3_copilot import gns3_client
     from gns3server.agent.gns3_copilot.utils import get_gns3_device_port
@@ -168,12 +193,12 @@ def test_device_ports_prefer_netmiko_field_over_tag(monkeypatch):
                 "nodes": {
                     "SR1": {
                         "console_port": 5000,
-                        "tags": ["device_type:cisco_ios_telnet"],
-                        "netmiko_device_type": "nokia_srl",
+                        "tags": ["device_type:cisco_ios_telnet", "platform:cisco_ios"],
+                        "netmiko_device_type": "cisco_xr_telnet",
                     },
                     "R1": {
                         "console_port": 5001,
-                        "tags": ["device_type:cisco_ios_telnet", "platform:cisco_ios"],
+                        "tags": ["device_type:cisco_ios_telnet"],
                         "netmiko_device_type": None,
                     },
                 }
@@ -183,11 +208,94 @@ def test_device_ports_prefer_netmiko_field_over_tag(monkeypatch):
     monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
     hosts = get_gns3_device_port.get_device_ports_from_topology(["SR1", "R1"])
 
-    # field wins over tag
-    assert hosts["SR1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "nokia_srl"
-    # tag fallback when the field is absent
-    assert hosts["R1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_ios_telnet"
-    assert hosts["R1"]["platform"] == "cisco_ios"
+    # device type comes from the field only
+    assert hosts["SR1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_xr_telnet"
+    # the platform:<type> tag keeps its separate role
+    assert hosts["SR1"]["platform"] == "cisco_ios"
+    # a legacy device_type tag alone no longer provides a device type
+    assert "error" in hosts["R1"]
+    assert "netmiko_device_type" in hosts["R1"]["error"]
+    assert "connection_options" not in hosts["R1"]
+
+
+def test_device_ports_reject_unsupported_device_type(monkeypatch):
+    """
+    A device type that cannot work over GNS3 console paths (e.g. an SSH-only
+    Netmiko type) yields a per-device error carrying the supported values,
+    instead of a host entry that would fail with an opaque Netmiko timeout.
+    """
+
+    pytest.importorskip("jwt", reason="ai-features extras not installed")
+    from gns3server.agent.gns3_copilot import gns3_client
+    from gns3server.agent.gns3_copilot.utils import get_gns3_device_port
+
+    class _FakeTopology:
+        def _run(self, project_id=None, jwt_token=None, url=None):
+            return {
+                "nodes": {
+                    "FW1": {
+                        "console_port": 5003,
+                        "tags": [],
+                        "netmiko_device_type": "fortinet",
+                    },
+                }
+            }
+
+    # the function does a lazy from-import inside the body
+    monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
+    hosts = get_gns3_device_port.get_device_ports_from_topology(["FW1"])
+
+    assert "error" in hosts["FW1"]
+    assert "fortinet" in hosts["FW1"]["error"]
+    assert "cisco_ios_telnet" in hosts["FW1"]["error"]  # supported values are listed
+    assert "connection_options" not in hosts["FW1"]
+
+
+def test_device_ports_require_telnet_console_type(monkeypatch):
+    """
+    Only console_type 'telnet' is automatable by the device tools. The 'ssh'
+    console type is a client-side presentation over the same Telnet serial
+    socket, not an SSH endpoint; vnc/spice/http have no CLI at all.
+    """
+
+    pytest.importorskip("jwt", reason="ai-features extras not installed")
+    from gns3server.agent.gns3_copilot import gns3_client
+    from gns3server.agent.gns3_copilot.utils import get_gns3_device_port
+
+    class _FakeTopology:
+        def _run(self, project_id=None, jwt_token=None, url=None):
+            return {
+                "nodes": {
+                    "VNC1": {
+                        "console_port": 5900,
+                        "console_type": "vnc",
+                        "netmiko_device_type": "cisco_ios_telnet",
+                        "tags": [],
+                    },
+                    "SSH1": {
+                        "console_port": 5004,
+                        "console_type": "ssh",
+                        "netmiko_device_type": "cisco_ios_telnet",
+                        "tags": [],
+                    },
+                    "R3": {
+                        "console_port": 5005,
+                        "console_type": "telnet",
+                        "netmiko_device_type": "cisco_ios_telnet",
+                        "tags": [],
+                    },
+                }
+            }
+
+    # the function does a lazy from-import inside the body
+    monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
+    hosts = get_gns3_device_port.get_device_ports_from_topology(["VNC1", "SSH1", "R3"])
+
+    assert "console_type" in hosts["VNC1"]["error"]
+    assert "console_type" in hosts["SSH1"]["error"]
+    assert "connection_options" not in hosts["VNC1"]
+    assert "connection_options" not in hosts["SSH1"]
+    assert hosts["R3"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_ios_telnet"
 
 
 def test_device_ports_error_without_any_device_type(monkeypatch):

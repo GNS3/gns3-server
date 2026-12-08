@@ -76,12 +76,16 @@ class TestProject:
             create_project_handler({"name": "New"}, ctx)
             conn.http_call.assert_called_once_with("post", f"{conn.base_url}/projects", json_data={"name": "New"})
 
-    def test_delete(self, ctx):
-        from gns3server.agent.mcp.projects import delete_project_handler
+    def test_discard(self, ctx):
+        from gns3server.agent.mcp.projects import discard_project_handler
 
         with patch(f"{BASE}.{self.mod}._get_connector") as m:
-            m.return_value = _mock_conn({})
-            result = delete_project_handler({"project_id": "p1"}, ctx)
+            conn = _mock_conn({"project_id": "p1"})
+            m.return_value = conn
+            result = discard_project_handler({"project_id": "p1", "reason": "cleanup"}, ctx)
+            conn.http_call.assert_called_once_with(
+                "post", f"{conn.base_url}/projects/p1/discard", json_data={"reason": "cleanup"}
+            )
             assert "message" in result
 
     def test_open(self, ctx):
@@ -327,44 +331,6 @@ class TestNode:
             result = suspend_node_handler({"project_id": "p1", "node_ids": ["n1"]}, ctx)
             assert result[0]["status"] == "success"
 
-    def test_console(self, ctx):
-        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import get_node_console_info_handler
-        from gns3server.services import access_ticket_service
-
-        with patch(f"{AH}._get_connector") as m:
-            m.return_value = _mock_conn({"console_url": "ws://host/console"})
-            result = get_node_console_info_handler({"project_id": "p1", "node_id": "n1"}, ctx)
-            assert "command" in result
-            # the URL embeds a short console ticket (not a JWT) redeemable for this node
-            assert "?token=gns3t_" in result["ws_url"]
-            ticket = result["ws_url"].split("token=")[1]
-            assert ticket in result["command"]
-            assert result["token_ttl_seconds"] == 600
-            assert len(result["token_sha256_prefix"]) == 8
-            redeemed = access_ticket_service.redeem(ticket, {"project_id": "p1", "node_id": "n1"})
-            assert redeemed is not None and redeemed.username == "admin"
-            assert "vnc_url" not in result  # console_type is not vnc
-
-    def test_console_vnc_uses_same_ticket(self, ctx):
-        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import get_node_console_info_handler
-
-        with patch(f"{AH}._get_connector") as m:
-            m.return_value = _mock_conn({"console_type": "vnc"})
-            result = get_node_console_info_handler({"project_id": "p1", "node_id": "n1"}, ctx)
-            ticket = result["ws_url"].split("token=")[1]
-            # one node-bound ticket covers both console endpoints (identical path params)
-            assert result["vnc_url"] == f"/v3/projects/p1/nodes/n1/console/vnc?token={ticket}"
-
-    def test_console_without_username_omits_token(self, ctx):
-        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import get_node_console_info_handler
-
-        unauthenticated_ctx = {k: v for k, v in ctx.items() if k != "jwt_username"}
-        with patch(f"{AH}._get_connector") as m:
-            m.return_value = _mock_conn({"console_url": "ws://host/console"})
-            result = get_node_console_info_handler({"project_id": "p1", "node_id": "n1"}, unauthenticated_ctx)
-            assert "token=" not in result["ws_url"]
-            assert "token_sha256_prefix" not in result
-
     @staticmethod
     def _file_conn(text):
         conn = _mock_conn()
@@ -589,6 +555,88 @@ class TestLink:
         for lid, ticket in zip(["l1", "l2"], tickets):
             redeemed = access_ticket_service.redeem_for_path(ticket, f"/v3/projects/p1/links/{lid}/capture/file")
             assert redeemed is not None
+
+
+class TestJsonStringListArgs:
+    """Models sometimes emit a list argument as a JSON string (node_ids
+    '["a","b"]' instead of a real array, seen live with google_genai); the
+    copilot path never schema-validates, so the batch entry points parse
+    such strings instead of rejecting an unambiguous request."""
+
+    @pytest.mark.parametrize(
+        "handler_name",
+        ["start_node_handler", "stop_node_handler", "suspend_node_handler", "delete_node_handler"],
+    )
+    def test_node_batch_parses_json_string(self, ctx, handler_name):
+        from gns3server.agent.gns3_copilot.gns3_client import api_handlers
+
+        handler = getattr(api_handlers, handler_name)
+        with patch(f"{AH}._get_connector") as m:
+            m.return_value = _mock_conn({})
+            result = handler({"project_id": "p1", "node_ids": '["n1", "n2"]'}, ctx)
+        assert [r["node_id"] for r in result] == ["n1", "n2"]
+        assert all(r["status"] == "success" for r in result)
+
+    @pytest.mark.parametrize(
+        "handler_name",
+        ["delete_link_handler", "reset_link_handler", "start_capture_handler", "stop_capture_handler"],
+    )
+    def test_link_batch_parses_json_string(self, ctx, handler_name):
+        from gns3server.agent.gns3_copilot.gns3_client import api_handlers
+
+        handler = getattr(api_handlers, handler_name)
+        with patch(f"{AH}._get_connector") as m:
+            m.return_value = _mock_conn({})
+            result = handler({"project_id": "p1", "link_ids": '["l1", "l2"]'}, ctx)
+        assert [r["link_id"] for r in result] == ["l1", "l2"]
+        # reset rows report "reset" instead of "success"
+        assert all(r["status"] in ("success", "reset") for r in result)
+
+    def test_capture_download_parses_json_string(self, ctx):
+        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import download_capture_file_handler
+
+        result = download_capture_file_handler({"project_id": "p1", "link_ids": '["l1"]'}, ctx)
+        assert result["count"] == 1
+        assert result["downloads"][0]["link_id"] == "l1"
+
+    def test_nodes_fields_parses_json_string(self, ctx):
+        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import get_nodes_handler
+
+        with patch(f"{AH}._get_connector") as m:
+            m.return_value = _mock_conn([{"name": "R1", "status": "started", "node_id": "n1"}])
+            result = get_nodes_handler({"project_id": "p1", "fields": '["name", "status"]'}, ctx)
+        assert result["nodes"] == [{"name": "R1", "status": "started"}]
+
+    def test_node_create_batch_parses_json_string(self, ctx):
+        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import create_node_handler
+
+        with patch(f"{AH}._get_connector") as m:
+            m.return_value = _mock_conn({"node_id": "n1"})
+            result = create_node_handler({"project_id": "p1", "nodes": '[{"template_id": "t1", "name": "R1"}]'}, ctx)
+        assert result[0]["status"] == "success"
+        assert result[0]["node"] == {"node_id": "n1"}
+
+    def test_link_create_compact_json_string_nodes(self, ctx):
+        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import create_link_handler
+
+        with patch(f"{AH}._get_connector") as m:
+            m.return_value = _mock_conn({"link_id": "lk1"})
+            result = create_link_handler({"project_id": "p1", "nodes": '["n1", 0, 0, "n2", 0, 0]'}, ctx)
+        assert result["link_id"] == "lk1"
+        body = m.return_value.http_call.call_args.kwargs["json_data"]
+        assert body["nodes"] == [
+            {"node_id": "n1", "adapter_number": 0, "port_number": 0},
+            {"node_id": "n2", "adapter_number": 0, "port_number": 0},
+        ]
+
+    def test_non_json_string_is_rejected(self, ctx):
+        """A bare string is not guessable — the usual error stands so the model self-corrects."""
+        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import start_node_handler
+
+        with patch(f"{AH}._get_connector") as m:
+            m.return_value = _mock_conn({})
+            result = start_node_handler({"project_id": "p1", "node_ids": "n1,n2"}, ctx)
+        assert result == {"error": "node_ids must be a list"}
 
 
 # ── Symbol ──────────────────────────────────────────────────────────────

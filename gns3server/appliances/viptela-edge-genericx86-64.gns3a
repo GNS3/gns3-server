@@ -8,23 +8,33 @@
     "documentation_url": "http://www.cisco.com/",
     "product_name": "VIPtela Edge",
     "product_url": "http://www.cisco.com/",
-    "registry_version": 4,
+    "registry_version": 8,
+    "netmiko_device_type": "cisco_viptela",
     "status": "experimental",
     "maintainer": "Christopher Uhrig",
     "maintainer_email": "christopher.uhrig@telekom.de",
     "usage": "Initial username is admin, password is admin as well.",
-    "first_port_name": "Management0/0",
-    "port_name_format": "Ge0/{0}",
-    "qemu": {
-        "adapter_type": "vmxnet3",
-        "adapters": 5,
-        "ram": 2048,
-        "hda_disk_interface": "virtio",
-        "arch": "x86_64",
-        "console_type": "telnet",
-        "kvm": "require",
-        "options": "-cpu host"
-    },
+    "default_username": "admin",
+    "default_password": "admin",
+    "settings": [
+        {
+            "name": "default",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "platform": "x86_64",
+                "first_port_name": "Management0/0",
+                "port_name_format": "Ge0/{0}",
+                "adapter_type": "vmxnet3",
+                "adapters": 5,
+                "ram": 2048,
+                "hda_disk_interface": "virtio",
+                "startup_media_profile": "cisco-viptela",
+                "console_type": "telnet",
+                "options": "-cpu host"
+            }
+        }
+    ],
     "images": [
         {
             "filename": "viptela-edge-genericx86-64.qcow2",

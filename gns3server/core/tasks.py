@@ -16,17 +16,26 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gns3server.compute import MODULES
 from gns3server.compute.marker.marker_manager import MarkerManager
 from gns3server.compute.port_manager import PortManager
 from gns3server.config import Config
 from gns3server.controller import Controller
-from gns3server.db.tasks import connect_to_db, disconnect_from_db, get_computes
+from gns3server.db.project_acl import ensure_all_project_aces, migrate_project_owner_ids
+from gns3server.db.tasks import (
+    connect_to_db,
+    disconnect_from_db,
+    get_computes,
+    load_rbac_state,
+    load_user_quota_state,
+)
 from gns3server.services.image_reconciliation import get_image_reconciliation_service
 from gns3server.utils.http_client import HTTPClient
 
@@ -36,11 +45,21 @@ log = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    await startup(app)
-    try:
-        yield
-    finally:
-        await shutdown(app)
+    # The MCP Streamable HTTP session manager runs for the app's whole
+    # lifetime (mounted sub-app lifespans are not executed by Starlette).
+    # Entered before startup so it is running before the MCP ready gate opens.
+    from gns3server.agent import MCP_AVAILABLE
+
+    async with contextlib.AsyncExitStack() as stack:
+        if MCP_AVAILABLE:
+            from gns3server.agent.mcp import mcp_session_manager_lifespan
+
+            await stack.enter_async_context(mcp_session_manager_lifespan())
+        await startup(app)
+        try:
+            yield
+        finally:
+            await shutdown(app)
 
 
 async def startup(app: FastAPI) -> None:
@@ -62,6 +81,25 @@ async def startup(app: FastAPI) -> None:
 
     # retrieve the computes from the database
     computes = await get_computes(app)
+
+    # load the in-memory RBAC snapshot before serving requests
+    await load_rbac_state(app)
+
+    # load the in-memory node quota snapshot the same way
+    await load_user_quota_state(app)
+
+    # The default ACE on /projects does not propagate: every project gets an
+    # owner ACE for its creator. Projects loaded from disk (startup, directory
+    # scans and POST /projects/load) are covered by this hook.
+    async def _ensure_project_aces():
+        async with AsyncSession(app.state._db_engine) as db_session:
+            projects = list(Controller.instance().projects.values())
+            # Legacy projects carry a username only: resolve it once, persist
+            # the stable id (or the deleted-owner marker), then match by id.
+            await migrate_project_owner_ids(db_session, projects)
+            await ensure_all_project_aces(db_session, [(p.id, p.created_by, p.created_by_id) for p in projects])
+
+    Controller.instance().set_project_aces_hook(_ensure_project_aces)
 
     await Controller.instance().start(computes)
 

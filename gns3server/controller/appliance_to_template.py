@@ -18,6 +18,8 @@
 
 import logging
 
+from gns3server.utils.template_device_types import unsupported_template_device_type_error
+
 from .controller_error import ControllerError
 
 log = logging.getLogger(__name__)
@@ -49,10 +51,46 @@ class ApplianceToTemplate:
     Appliance installation.
     """
 
+    def __init__(self):
+
+        from . import Controller
+
+        self._controller = Controller.instance()
+
+    @staticmethod
+    def _migrate_netmiko_device_type_metadata(appliance_config) -> None:
+        """
+        Normalize the Netmiko device type metadata of an appliance config:
+        consume legacy 'device_type:<type>' tags into the
+        netmiko_device_type field (first tag wins, field wins over tag),
+        strip the consumed tags, and drop unsupported field values.
+
+        Appliance files are curated registry content and must not fail
+        template installation over the automation hint, so an unsupported
+        device type is dropped with a warning instead of being rejected;
+        the template is created without one. The value then goes through
+        the template creation validation like any other field.
+        """
+
+        tags = appliance_config.get("tags")
+        if tags:
+            legacy_tags = [tag for tag in tags if tag.startswith("device_type:")]
+            if legacy_tags:
+                if not appliance_config.get("netmiko_device_type"):
+                    appliance_config["netmiko_device_type"] = legacy_tags[0].split(":", 1)[1].strip()
+                appliance_config["tags"] = [tag for tag in tags if not tag.startswith("device_type:")]
+
+        error = unsupported_template_device_type_error(appliance_config.get("netmiko_device_type"))
+        if error:
+            log.warning("Ignoring appliance '%s' device type: %s", appliance_config.get("name"), error)
+            appliance_config["netmiko_device_type"] = None
+
     def new_template(self, appliance_config, version, server):
         """
         Creates a new template from an appliance.
         """
+
+        self._migrate_netmiko_device_type_metadata(appliance_config)
 
         if appliance_config.get("registry_version", 0) >= 8:
             return self._new_template_v8(appliance_config, version, server)
@@ -89,17 +127,11 @@ class ApplianceToTemplate:
         if new_template.get("symbol") is None:
             if appliance_config["category"] == "guest":
                 if "docker" in appliance_config:
-                    new_template["symbol"] = ":/symbols/docker_guest.svg"
+                    new_template["symbol"] = self._controller.symbols.resolve_symbol("docker_guest")
                 else:
-                    new_template["symbol"] = ":/symbols/qemu_guest.svg"
-            elif appliance_config["category"] == "router":
-                new_template["symbol"] = ":/symbols/router.svg"
-            elif appliance_config["category"] == "switch":
-                new_template["symbol"] = ":/symbols/ethernet_switch.svg"
-            elif appliance_config["category"] == "multilayer_switch":
-                new_template["symbol"] = ":/symbols/multilayer_switch.svg"
-            elif appliance_config["category"] == "firewall":
-                new_template["symbol"] = ":/symbols/firewall.svg"
+                    new_template["symbol"] = self._controller.symbols.resolve_symbol("qemu_guest")
+            else:
+                new_template["symbol"] = self._controller.symbols.resolve_symbol(appliance_config.get("category"))
 
         if "qemu" in appliance_config:
             new_template["template_type"] = "qemu"
@@ -114,6 +146,7 @@ class ApplianceToTemplate:
             new_template["template_type"] = "docker"
             self._add_docker_config(new_template, appliance_config)
 
+        print(new_template)
         return new_template
 
     def _add_qemu_config(self, new_config, appliance_config, version):
@@ -225,17 +258,11 @@ class ApplianceToTemplate:
             # apply a default symbol based on the effective category and template type
             if category_before_remap == "guest":
                 if settings["template_type"] == "docker":
-                    new_template["symbol"] = ":/symbols/docker_guest.svg"
+                    new_template["symbol"] = self._controller.symbols.resolve_symbol("docker_guest")
                 else:
-                    new_template["symbol"] = ":/symbols/qemu_guest.svg"
+                    new_template["symbol"] = self._controller.symbols.resolve_symbol("qemu_guest")
             else:
-                symbols = {
-                    "router": ":/symbols/router.svg",
-                    "switch": ":/symbols/ethernet_switch.svg",
-                    "multilayer_switch": ":/symbols/multilayer_switch.svg",
-                    "firewall": ":/symbols/firewall.svg",
-                }
-                new_template["symbol"] = symbols.get(category_before_remap)
+                new_template["symbol"] = self._controller.symbols.resolve_symbol(category_before_remap)
 
         if version and version.get("images"):
             if settings["template_type"] == "iou":

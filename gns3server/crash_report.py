@@ -57,7 +57,7 @@ class CrashReport:
     Report crash to a third party service
     """
 
-    DSN = "https://620bb8bfb2526f9854faa175c56ea40e@o19455.ingest.us.sentry.io/38482"
+    DSN = "https://5fcabae64f738ed5be2c4a2dcd8687f2@o19455.ingest.us.sentry.io/38482"
     _instance = None
 
     def __init__(self):
@@ -83,14 +83,12 @@ class CrashReport:
             tags = {
                 "os:name": platform.system(),
                 "os:release": platform.release(),
-                "os:win_32": " ".join(platform.win32_ver()),
-                "os:mac": f"{platform.mac_ver()[0]} {platform.mac_ver()[2]}",
                 "os:linux": distro.name(pretty=True),
             }
 
-            with sentry_sdk.configure_scope() as scope:
-                for key, value in tags.items():
-                    scope.set_tag(key, value)
+            scope = sentry_sdk.get_isolation_scope()
+            for key, value in tags.items():
+                scope.set_tag(key, value)
 
             extra_context = {
                 "python:version": f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}",
@@ -118,9 +116,8 @@ class CrashReport:
                     except OSError:
                         pass
 
-            with sentry_sdk.configure_scope() as scope:
-                for key, value in extra_context.items():
-                    scope.set_extra(key, value)
+            for key, value in extra_context.items():
+                scope.set_extra(key, value)
 
     def capture_exception(self, request=None):
 
@@ -145,7 +142,7 @@ class CrashReport:
             try:
                 if request:
                     # add specific extra request information
-                    with sentry_sdk.push_scope() as scope:
+                    with sentry_sdk.new_scope() as scope:
                         scope.set_extra("method", request.method)
                         scope.set_extra("url", request.path)
                         scope.set_extra("json", request.json)

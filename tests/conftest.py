@@ -2,7 +2,6 @@ import asyncio
 import base64
 import configparser
 import os
-import platform
 import resource
 import shutil
 import stat
@@ -28,6 +27,7 @@ from gns3server.compute.project_manager import ProjectManager
 from gns3server.config import Config
 from gns3server.controller import Controller
 from gns3server.db.models import Base, Compute, User
+from gns3server.db.rbac_state import RbacState
 from gns3server.db.repositories.computes import ComputesRepository
 from gns3server.db.repositories.users import UsersRepository
 from gns3server.schemas.controller.computes import Protocol
@@ -43,12 +43,11 @@ def pytest_configure(config):
     Increases the maximum number of open file descriptors before running tests (Unix only).
     """
 
-    if platform.system() != "Windows":
-        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        # Set soft limit to hard limit, or a safe high number like 4096
-        new_soft = min(4096, hard)
-        if soft < new_soft:
-            resource.setrlimit(resource.RLIMIT_NOFILE, (new_soft, hard))
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    # Set soft limit to hard limit, or a safe high number like 4096
+    new_soft = min(4096, hard)
+    if soft < new_soft:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (new_soft, hard))
 
 
 @pytest_asyncio.fixture(loop_scope="class", scope="class")
@@ -83,6 +82,10 @@ async def db_session(db_engine):
         with patch("gns3server.services.authentication.AuthService.hash_password", return_value=hashed_password):
             await conn.run_sync(Base.metadata.drop_all)
             await conn.run_sync(Base.metadata.create_all)
+
+    # the RBAC snapshot is process-wide: drop it so it reloads from the
+    # freshly recreated tables instead of holding data from a previous class
+    RbacState.instance().reset()
 
     session = AsyncSession(db_engine, expire_on_commit=False)
     try:
@@ -133,21 +136,19 @@ async def base_client(app: FastAPI, db_session: AsyncSession) -> AsyncGenerator[
 @pytest_asyncio.fixture(loop_scope="class", scope="class")
 async def test_user(db_session: AsyncSession) -> User:
 
+    user_repo = UsersRepository(db_session)
+    existing_user = await user_repo.get_user_by_username("user1")
+    if existing_user:
+        return existing_user
+
+    group = await user_repo.get_user_group_by_name("Users")
     new_user = schemas.UserCreate(
         username="user1",
         email="user1@email.com",
         password="user1_password",
+        user_group_id=group.user_group_id,
     )
-    user_repo = UsersRepository(db_session)
-    existing_user = await user_repo.get_user_by_username(new_user.username)
-    if existing_user:
-        return existing_user
-    user = await user_repo.create_user(new_user)
-
-    # add new user to the "Users" group
-    group = await user_repo.get_user_group_by_name("Users")
-    await user_repo.add_member_to_user_group(group.user_group_id, user)
-    return user
+    return await user_repo.create_user(new_user)
 
 
 @pytest_asyncio.fixture(loop_scope="class", scope="class")
@@ -320,45 +321,9 @@ def free_console_port(port_manager, compute_project):
 
 
 @pytest.fixture
-def darwin_platform():
+def on_gns3vm():
     """
-    Change sys.plaform to Darwin
-    """
-
-    old_platform = sys.platform
-    sys.platform = "darwin10.10"
-    yield
-    sys.plaform = old_platform
-
-
-@pytest.fixture
-def windows_platform():
-    """
-    Change sys.platform to Windows
-    """
-
-    old_platform = sys.platform
-    sys.platform = "win10"
-    yield
-    sys.plaform = old_platform
-
-
-@pytest.fixture
-def linux_platform():
-    """
-    Change sys.platform to Linux
-    """
-
-    old_platform = sys.platform
-    sys.platform = "linuxdebian"
-    yield
-    sys.plaform = old_platform
-
-
-@pytest.fixture
-def on_gns3vm(linux_platform):
-    """
-    Mock the hostname to  emulate the GNS3 VM
+    Mock the hostname to emulate the GNS3 VM
     """
 
     with patch(

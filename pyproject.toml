@@ -72,6 +72,10 @@ addopts = ["-m", "not e2e"]
 markers = [
     "e2e: live end-to-end tests (real server, kernel interfaces, emulators)",
 ]
+filterwarnings = [
+    '''ignore:'asyncio\.iscoroutinefunction' is deprecated:DeprecationWarning:langsmith\._internal\._beta_decorator''',
+    '''ignore:_pytest\.python\.CallSpec2 has been renamed to CallSpec\.:pytest.PytestRemovedIn10Warning:anyio\.pytest_plugin''',
+]
 asyncio_default_fixture_loop_scope = "function"
 
 
@@ -153,6 +157,7 @@ extend-immutable-calls = [
 # Remove entries one small PR at a time. Never add new ones.
 "gns3server/agent/__init__.py" = ["LOG015"]
 "gns3server/agent/gns3_copilot/agent/gns3_copilot.py" = ["DTZ003"]
+"gns3server/agent/gns3_copilot/agent/middleware.py" = ["DTZ003"]
 "gns3server/agent/gns3_copilot/agent_service.py" = ["C901", "DTZ003"]
 "gns3server/agent/gns3_copilot/chat_sessions_repository.py" = ["DTZ003", "S608"]
 "gns3server/agent/gns3_copilot/skills/registry.py" = ["C901"]
@@ -176,7 +181,8 @@ extend-immutable-calls = [
 "gns3server/api/routes/controller/templates.py" = ["S324"]
 "gns3server/api/routes/controller/users.py" = ["S105", "S106"]
 "gns3server/compute/base_node.py" = ["C901", "RUF019"]
-"gns3server/compute/docker/__init__.py" = ["B006", "C901"]
+"gns3server/compute/docker/__init__.py" = ["B006"]
+"gns3server/compute/docker/docker_images.py" = ["C901"]
 "gns3server/compute/docker/docker_vm.py" = ["B006", "C901", "E731", "RUF003", "RUF006", "S108"]
 "gns3server/compute/docker/iol_docker_vm.py" = ["RUF002", "S108"]
 "gns3server/compute/docker/vendor_docker_vm.py" = ["RUF002", "S108"]
@@ -205,6 +211,7 @@ extend-immutable-calls = [
 "gns3server/controller/node_types.py" = ["W292"]
 "gns3server/controller/ports/port_factory.py" = ["B020", "C901"]
 "gns3server/controller/project.py" = ["ASYNC110", "C901", "RUF006", "RUF019"]
+"gns3server/controller/qemu_overlay.py" = ["S603"]
 "gns3server/controller/topology.py" = ["C901"]
 "gns3server/controller/udp_link.py" = ["C901"]
 "gns3server/db/repositories/llm_model_configs.py" = ["DTZ003", "RUF019"]
@@ -276,4 +283,3 @@ warn_redundant_casts = true
 warn_unused_ignores = true
 strict_equality = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
-
