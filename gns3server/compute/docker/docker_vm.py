@@ -982,6 +982,7 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
 
         script = (
             "while IFS=: read -r PERMS OWNER GROUP FILE; do\n"
+            '    case "$PERMS" in "#"*) continue ;; esac\n'
             '    [ -L "$FILE" ] || /gns3/bin/busybox chmod "$PERMS" "$FILE"\n'
             '    /gns3/bin/busybox chown -h "${OWNER}:${GROUP}" "$FILE"\n'
             f'done < "{volume}/.gns3_perms"'

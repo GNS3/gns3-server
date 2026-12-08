@@ -1471,10 +1471,13 @@ async def test_ensure_native_ownership_applies_record_for_skip_init(compute_proj
     host_dir = os.path.join(vm.working_dir, "data")
     os.makedirs(host_dir)
     with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
-        f.write("700:911:911:/data\n644:911:911:/data/file\n")
+        f.write("# gns3: volume not provided by the image\n700:911:911:/data\n644:911:911:/data/file\n")
     with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
         await vm._ensure_native_volume_ownership()
     assert helper.await_count == 1
+    # comment lines (e.g. the not-in-image marker) must be skipped, not fed
+    # to chmod/chown as garbage mode/user pairs
+    assert 'case "$PERMS" in "#"*) continue ;; esac' in helper.await_args.args[0]
     assert 'done < "/data/.gns3_perms"' in helper.await_args.args[0]
     assert helper.await_args.args[1] == [(host_dir, "/data")]
 

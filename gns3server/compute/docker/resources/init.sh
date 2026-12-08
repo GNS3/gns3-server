@@ -44,6 +44,7 @@ do
     [ -n "$i" ] && [ -d "$i" ] && [ -s "$i/.gns3_perms" ] || continue
     while IFS=: read PERMS OWNER GROUP FILE
     do
+        case "$PERMS" in "#"*) continue ;; esac
         [ -L "$FILE" ] || chmod "$PERMS" "$FILE"
         /gns3/bin/busybox chown -h "${OWNER}:${GROUP}" "$FILE"
     done < "$i/.gns3_perms"
