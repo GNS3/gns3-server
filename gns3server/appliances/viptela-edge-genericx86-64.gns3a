@@ -9,6 +9,7 @@
     "product_name": "VIPtela Edge",
     "product_url": "http://www.cisco.com/",
     "registry_version": 8,
+    "netmiko_device_type": "cisco_viptela",
     "status": "experimental",
     "maintainer": "Christopher Uhrig",
     "maintainer_email": "christopher.uhrig@telekom.de",
