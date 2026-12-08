@@ -1449,7 +1449,14 @@ async def test_ensure_native_ownership_repairs_poisoned_record(compute_project, 
     with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
         await vm._ensure_native_volume_ownership()
     assert helper.await_count == 1
-    assert 'stat -c "%u:%g" "/data"' in helper.await_args.args[0]
+    script = helper.await_args.args[0]
+    assert 'stat -c "%u:%g" "/data"' in script
+    # the record's path rewrite must not anchor at line start: the stat
+    # lines begin with the mode, /hostvol sits at the tail
+    assert "s|/hostvol|/data|" in script
+    assert "s|^/hostvol" not in script
+    # chown goes through the image's own binary, busybox only as fallback
+    assert "command -v chown" in script
     assert helper.await_args.args[1] == [(host_dir, "/hostvol")]
 
 

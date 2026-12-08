@@ -952,13 +952,21 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         # would shadow it and reduce the whole pass to a no-op). The record
         # is written under root (the server cannot write into the re-owned
         # restrictive tree) and its paths are rewritten to the real
-        # in-container locations.
+        # in-container locations (the stat lines start with the mode, so the
+        # sed must NOT anchor at line start).
+        #
+        # chown goes through the image's own binary when it has one: the
+        # busybox deployed by the server may be a static glibc build whose
+        # chown dlopens the container's NSS modules and aborts on images
+        # with an older glibc (see the su note in init.sh).
         script = (
             f'OWNER=$(/gns3/bin/busybox stat -c "%u:%g" "{volume}" 2>/dev/null) || exit 1\n'
-            f'/gns3/bin/busybox find /hostvol -depth -exec /gns3/bin/busybox chown -h "$OWNER" {{}} +\n'
+            'CH="$(command -v chown)"\n'
+            '[ -x "$CH" ] || CH="/gns3/bin/busybox chown"\n'
+            f'/gns3/bin/busybox find /hostvol -depth -exec $CH -h "$OWNER" {{}} +\n'
             f'/gns3/bin/busybox find /hostvol -depth ! -name ".gns3_perms" -print0 | '
             f"/gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n' | "
-            f'/gns3/bin/busybox sed "s|^/hostvol|{volume}|" > /hostvol/.gns3_perms\n'
+            f'/gns3/bin/busybox sed "s|/hostvol|{volume}|" > /hostvol/.gns3_perms\n'
             f"/gns3/bin/busybox chmod 644 /hostvol/.gns3_perms"
         )
         await self._run_ownership_helper(script, [(host_dir, "/hostvol")])
@@ -971,9 +979,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         """
 
         script = (
+            'CH="$(command -v chown)"\n'
+            '[ -x "$CH" ] || CH="/gns3/bin/busybox chown"\n'
             "while IFS=: read -r PERMS OWNER GROUP FILE; do\n"
             '    [ -L "$FILE" ] || /gns3/bin/busybox chmod "$PERMS" "$FILE"\n'
-            '    /gns3/bin/busybox chown -h "${OWNER}:${GROUP}" "$FILE"\n'
+            '    $CH -h "${OWNER}:${GROUP}" "$FILE"\n'
             f'done < "{volume}/.gns3_perms"'
         )
         await self._run_ownership_helper(script, [(host_dir, volume)])
