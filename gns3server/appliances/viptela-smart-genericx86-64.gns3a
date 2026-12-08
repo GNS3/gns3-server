@@ -9,6 +9,7 @@
     "product_name": "VIPtela Smart",
     "product_url": "http://www.cisco.com/",
     "registry_version": 8,
+    "netmiko_device_type": "cisco_viptela",
     "status": "experimental",
     "maintainer": "Laurent LEVIER",
     "maintainer_email": "laurent.levier@orange.com",
