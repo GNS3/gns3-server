@@ -1,5 +1,64 @@
 # CHANGELOG.md
 
+## 3.1.0a8 08/12/2026
+
+<!-- Release notes generated using configuration in .github/release.yml at 3.1 -->
+## What's Changed
+### New Features
+* feat(qemu): hardware acceleration support for ARM architectures in QEMU by @grossmj in [#3043](https://github.com/GNS3/gns3-server/pull/3043)
+* feat(qemu): add support for running aarch64 Qemu VMs by @grossmj in [#3046](https://github.com/GNS3/gns3-server/pull/3046)
+* feat: MCP: Streamable HTTP transport (SDK 2.3) + skills knowledge tools + VPCS/auth fixes by @yueguobin in [#3039](https://github.com/GNS3/gns3-server/pull/3039)
+* feat(mcp): node_console_exec — run console commands in one tool call by @yueguobin in [#3048](https://github.com/GNS3/gns3-server/pull/3048)
+* feat(copilot): reuse MCP tools, align tool names, and manage the step budget by @yueguobin in [#3049](https://github.com/GNS3/gns3-server/pull/3049)
+* feat: bound graceful shutdown and stop notification WebSockets on exit by @yueguobin in [#3050](https://github.com/GNS3/gns3-server/pull/3050)
+* feat(qemu): enhance aarch64 support with UEFI and improved console options by @grossmj in [#3051](https://github.com/GNS3/gns3-server/pull/3051)
+* feat(rbac): add endpoint returning the current user's privileges by @yueguobin in [#3060](https://github.com/GNS3/gns3-server/pull/3060)
+* feat(rbac): keep RBAC state in memory for permission checks by @yueguobin in [#3064](https://github.com/GNS3/gns3-server/pull/3064)
+* feat(rbac): add endpoint for the current user's privileges on a project by @yueguobin in [#3065](https://github.com/GNS3/gns3-server/pull/3065)
+* feat(docker): allow uploading, deleting and pulling Docker images on computes by @yueguobin in [#3062](https://github.com/GNS3/gns3-server/pull/3062)
+* feat: add support for symbol resolution based on active theme for appliances by @grossmj in [#3075](https://github.com/GNS3/gns3-server/pull/3075)
+* feat(qemu): add PCIe network layout support with adapter limits and compatibility checks by @grossmj in [#3074](https://github.com/GNS3/gns3-server/pull/3074)
+* feat: add snapshot description support by @yueguobin in [#3094](https://github.com/GNS3/gns3-server/pull/3094)
+* feat(rbac): make RBAC work out of the box, add project sharing, distribution and quotas by @yueguobin in [#3095](https://github.com/GNS3/gns3-server/pull/3095)
+* feat(auth): add native LDAP and Active Directory authentication support by @dennispapa77 in [#3103](https://github.com/GNS3/gns3-server/pull/3103)
+* feat(copilot): provider registry, live model catalogs, and provider robustness fixes by @yueguobin in [#3118](https://github.com/GNS3/gns3-server/pull/3118)
+* feat(copilot): rebuild the agent on create_agent + middleware by @yueguobin in [#3128](https://github.com/GNS3/gns3-server/pull/3128)
+* feat: gate netmiko device types behind a lab-validated console-path allowlist by @yueguobin in [#3244](https://github.com/GNS3/gns3-server/pull/3244)
+* feat: add startup configurations and configuration export for multiple platforms by @cristian-ciobanu in [#3115](https://github.com/GNS3/gns3-server/pull/3115)
+* feat(pools): support project resource pool lifecycle, scoped access, and baseline role inheritance by @dennispapa77 in [#3133](https://github.com/GNS3/gns3-server/pull/3133)
+* feat(projects): discard-first workflow with a discarded list by @yueguobin in [#3260](https://github.com/GNS3/gns3-server/pull/3260)
+* feat: update appliances by @grossmj in [#3271](https://github.com/GNS3/gns3-server/pull/3271)
+* feat: update appliances by @grossmj in [#3275](https://github.com/GNS3/gns3-server/pull/3275)
+### Bug Fixes
+* fix(qemu): turn off kvmclock and TSC deadline timer on Hyper-V hosts without a usable TSC by @tikD1337 in [#3025](https://github.com/GNS3/gns3-server/pull/3025)
+* fix: node names from templates with "+" and custom adapters with a null type by @tikD1337 in [#3026](https://github.com/GNS3/gns3-server/pull/3026)
+* fix(qemu): open the adapter TAP with vnet_hdr=off so relay links carry finished checksums by @tikD1337 in [#3029](https://github.com/GNS3/gns3-server/pull/3029)
+* fix(ethernet-switch): release a leftover bridge's ports before the crash-recovery delete by @tikD1337 in [#3028](https://github.com/GNS3/gns3-server/pull/3028)
+* fix: require uBridge >= 1.3.1 by @tikD1337 in [#3027](https://github.com/GNS3/gns3-server/pull/3027)
+* fix(web-ui): ship the bundled consoles' lib/ files (VNC and xpra) by @tikD1337 in [#3033](https://github.com/GNS3/gns3-server/pull/3033)
+* fix(api): keep the LLM stub from shadowing /access routes without AI extras by @tikD1337 in [#3032](https://github.com/GNS3/gns3-server/pull/3032)
+* fix: keep legacy projects visible to non-admin users by @yueguobin in [#3052](https://github.com/GNS3/gns3-server/pull/3052)
+* fix: attribute duplicated project to the user who duplicated it by @yueguobin in [#3059](https://github.com/GNS3/gns3-server/pull/3059)
+* fix: console WebSocket authentication for nodes on remote computes by @yueguobin in [#3078](https://github.com/GNS3/gns3-server/pull/3078)
+* fix: count closed project statistics from the topology file by @yueguobin in [#3101](https://github.com/GNS3/gns3-server/pull/3101)
+* fix: vcalidate Docker extra_hosts as hostname:IP pairs by @yueguobin in [#3104](https://github.com/GNS3/gns3-server/pull/3104)
+* fix(docker): fix stale Ethernet switch port after deleting a Docker node whose container died out-of-band by @yueguobin in [#3106](https://github.com/GNS3/gns3-server/pull/3106)
+* fix(docker): fix Docker nodes that declare a non-root image USER by @yueguobin in [#3108](https://github.com/GNS3/gns3-server/pull/3108)
+* fix: migrate crash_report to the sentry-sdk 3.x scope API by @yueguobin in [#3131](https://github.com/GNS3/gns3-server/pull/3131)
+* fix(console): clear busy state when startup replay is cancelled before it runs by @cristian-ciobanu in [#3246](https://github.com/GNS3/gns3-server/pull/3246)
+* fix(compute): save startup undo record before replacing files by @cristian-ciobanu in [#3256](https://github.com/GNS3/gns3-server/pull/3256)
+* fix(controller): keep image sub-folder when uploading to a compute by @cristian-ciobanu in [#3264](https://github.com/GNS3/gns3-server/pull/3264)
+* fix(controller): refuse startup configurations of a closed project by @cristian-ciobanu in [#3270](https://github.com/GNS3/gns3-server/pull/3270)
+* fix(templates): don't fail appliance install over netmiko type by @cristian-ciobanu in [#3273](https://github.com/GNS3/gns3-server/pull/3273)
+* fix(appliances): keep startup_media_profile in appliance list by @cristian-ciobanu in [#3274](https://github.com/GNS3/gns3-server/pull/3274)
+### Documentation
+* docs: state the Linux 6.6 requirement of the netem seed filter by @yueguobin in [#3031](https://github.com/GNS3/gns3-server/pull/3031)
+* docs: document how web UI static files are updated by @yueguobin in [#3109](https://github.com/GNS3/gns3-server/pull/3109)
+## New Contributors
+* @tikD1337 made their first contribution in [#3025](https://github.com/GNS3/gns3-server/pull/3025)
+* @dennispapa77 made their first contribution in [#3103](https://github.com/GNS3/gns3-server/pull/3103)
+**Full Changelog**: https://github.com/GNS3/gns3-server/compare/v3.1.0a7...v3.1.0a8
+
 ## 3.1.0a7 21/10/2026
 
 * Bundle web-ui v3.1.0a7
