@@ -9,6 +9,7 @@
     "product_name": "MikroTik Cloud Hosted Router",
     "product_url": "http://www.mikrotik.com/download",
     "registry_version": 8,
+    "netmiko_device_type": "mikrotik_routeros",
     "status": "stable",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
