@@ -18,10 +18,7 @@
 
 import logging
 
-from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
-    is_supported_netmiko_device_type,
-    supported_netmiko_device_types_help,
-)
+from gns3server.utils.template_device_types import unsupported_template_device_type_error
 
 from .controller_error import ControllerError
 
@@ -83,15 +80,9 @@ class ApplianceToTemplate:
                     appliance_config["netmiko_device_type"] = legacy_tags[0].split(":", 1)[1].strip()
                 appliance_config["tags"] = [tag for tag in tags if not tag.startswith("device_type:")]
 
-        device_type = appliance_config.get("netmiko_device_type")
-        if device_type and not is_supported_netmiko_device_type(device_type):
-            log.warning(
-                "Appliance '%s' declares netmiko_device_type '%s' which is not on the validated "
-                "allowlist; ignoring it (supported types: %s)",
-                appliance_config.get("name"),
-                device_type,
-                supported_netmiko_device_types_help(),
-            )
+        error = unsupported_template_device_type_error(appliance_config.get("netmiko_device_type"))
+        if error:
+            log.warning("Ignoring appliance '%s' device type: %s", appliance_config.get("name"), error)
             appliance_config["netmiko_device_type"] = None
 
     def new_template(self, appliance_config, version, server):

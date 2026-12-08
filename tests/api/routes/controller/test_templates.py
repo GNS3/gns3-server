@@ -227,6 +227,25 @@ class TestTemplateRoutes:
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "fortinet" in response.json()["message"]
 
+    @pytest.mark.parametrize(
+        "device_type, stored", [("arista_eos_telnet", "arista_eos_telnet"), ("nokia_sros_telnet", None)]
+    )
+    async def test_appliance_template_netmiko_device_type(
+        self, app: FastAPI, client: AsyncClient, device_type: str, stored: str
+    ) -> None:
+        """An appliance install never fails over its device type: known types are kept, others dropped."""
+
+        params = {
+            "name": f"Appliance template {device_type}",
+            "compute_id": "local",
+            "template_type": "qemu",
+            "netmiko_device_type": device_type,
+            "appliance_metadata": {"vendor_name": "Test vendor"},
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["netmiko_device_type"] == stored
+
     async def test_template_appliance_metadata_roundtrip(self, app: FastAPI, client: AsyncClient) -> None:
         """
         Appliance metadata persists with the template: create, read back,
