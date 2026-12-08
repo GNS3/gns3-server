@@ -955,15 +955,17 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         # in-container locations (the stat lines start with the mode, so the
         # sed must NOT anchor at line start).
         #
-        # chown goes through the image's own binary when it has one: the
-        # busybox deployed by the server may be a static glibc build whose
-        # chown dlopens the container's NSS modules and aborts on images
-        # with an older glibc (see the su note in init.sh).
+        # When the image does not contain the volume at all there is no
+        # owner to establish: write the marker-only record and exit cleanly,
+        # so the volume is never re-attempted (a failed establish here
+        # would fail every start of the node).
         script = (
-            f'OWNER=$(/gns3/bin/busybox stat -c "%u:%g" "{volume}" 2>/dev/null) || exit 1\n'
-            'CH="$(command -v chown)"\n'
-            '[ -x "$CH" ] || CH="/gns3/bin/busybox chown"\n'
-            f'/gns3/bin/busybox find /hostvol -depth -exec $CH -h "$OWNER" {{}} +\n'
+            f'OWNER=$(/gns3/bin/busybox stat -c "%u:%g" "{volume}" 2>/dev/null)\n'
+            f'if [ -z "$OWNER" ]; then\n'
+            f'    echo "# gns3: volume not provided by the image" > /hostvol/.gns3_perms\n'
+            f"    exit 0\n"
+            f"fi\n"
+            f'/gns3/bin/busybox find /hostvol -depth -exec /gns3/bin/busybox chown -h "$OWNER" {{}} +\n'
             f'/gns3/bin/busybox find /hostvol -depth ! -name ".gns3_perms" -print0 | '
             f"/gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n' | "
             f'/gns3/bin/busybox sed "s|/hostvol|{volume}|" > /hostvol/.gns3_perms\n'
@@ -979,11 +981,9 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         """
 
         script = (
-            'CH="$(command -v chown)"\n'
-            '[ -x "$CH" ] || CH="/gns3/bin/busybox chown"\n'
             "while IFS=: read -r PERMS OWNER GROUP FILE; do\n"
             '    [ -L "$FILE" ] || /gns3/bin/busybox chmod "$PERMS" "$FILE"\n'
-            '    $CH -h "${OWNER}:${GROUP}" "$FILE"\n'
+            '    /gns3/bin/busybox chown -h "${OWNER}:${GROUP}" "$FILE"\n'
             f'done < "{volume}/.gns3_perms"'
         )
         await self._run_ownership_helper(script, [(host_dir, volume)])
@@ -1710,9 +1710,13 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                     "sh",
                     "-c",
                     "("
+                    # preserve comment lines (e.g. the not_in_image marker):
+                    # the stat pass must not wipe the record's annotations
+                    f'[ -f "{volume}/.gns3_perms" ] && /gns3/bin/busybox grep "^#" "{volume}/.gns3_perms";'
                     f'/gns3/bin/busybox find "{volume}" -depth -print0'
-                    f" | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n' > \"{volume}/.gns3_perms\""
+                    f" | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n'"
                     ")"
+                    f' > "{volume}/.gns3_perms"'
                     f' && /gns3/bin/busybox chmod -R u+rX "{volume}"'
                     f' && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "{volume}"',
                     stderr=asyncio.subprocess.PIPE,

@@ -1455,8 +1455,7 @@ async def test_ensure_native_ownership_repairs_poisoned_record(compute_project, 
     # lines begin with the mode, /hostvol sits at the tail
     assert "s|/hostvol|/data|" in script
     assert "s|^/hostvol" not in script
-    # chown goes through the image's own binary, busybox only as fallback
-    assert "command -v chown" in script
+    assert "/gns3/bin/busybox chown -h" in script
     assert helper.await_args.args[1] == [(host_dir, "/hostvol")]
 
 
@@ -1661,7 +1660,11 @@ async def test_resources_installed(vm, manager, tmpdir):
                 with asyncio_patch("gns3server.compute.docker.DockerVM._get_namespace", return_value=42):
                     with asyncio_patch("gns3server.compute.docker.DockerVM._add_ubridge_connection"):
                         with asyncio_patch("gns3server.compute.docker.DockerVM._start_console"):
-                            await vm.start()
+                            with patch(
+                                "gns3server.compute.docker.Docker._extract_busybox_from_image",
+                                side_effect=lambda dst: open(dst, "wb").write(b"\x7fELF musl fake"),
+                            ):
+                                await vm.start()
 
     assert vm.status == "started"
     assert os.path.exists(os.path.join(docker_resources_path, "init.sh"))
@@ -2683,6 +2686,14 @@ async def test_fix_permission(vm):
     process.returncode = 0
     with asyncio_patch("asyncio.subprocess.create_subprocess_exec", return_value=process) as mock_exec:
         await vm._fix_permissions()
+    expected = (
+        f'([ -f "/etc/.gns3_perms" ] && /gns3/bin/busybox grep "^#" "/etc/.gns3_perms";'
+        f'/gns3/bin/busybox find "/etc" -depth -print0'
+        f" | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n'"
+        f') > "/etc/.gns3_perms"'
+        f' && /gns3/bin/busybox chmod -R u+rX "/etc"'
+        f' && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "/etc"'
+    )
     mock_exec.assert_called_with(
         "docker",
         "exec",
@@ -2690,7 +2701,7 @@ async def test_fix_permission(vm):
         "/gns3/bin/busybox",
         "sh",
         "-c",
-        f'(/gns3/bin/busybox find "/etc" -depth -print0 | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c \'%a:%u:%g:%n\' > "/etc/.gns3_perms") && /gns3/bin/busybox chmod -R u+rX "/etc" && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "/etc"',
+        expected,
         stderr=asyncio.subprocess.PIPE,
     )
     assert process.wait.called
@@ -2706,6 +2717,14 @@ async def test_fix_permission_not_running(vm):
     with asyncio_patch("gns3server.compute.docker.Docker.query") as mock_start:
         with asyncio_patch("asyncio.subprocess.create_subprocess_exec", return_value=process) as mock_exec:
             await vm._fix_permissions()
+    expected = (
+        f'([ -f "/etc/.gns3_perms" ] && /gns3/bin/busybox grep "^#" "/etc/.gns3_perms";'
+        f'/gns3/bin/busybox find "/etc" -depth -print0'
+        f" | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n'"
+        f') > "/etc/.gns3_perms"'
+        f' && /gns3/bin/busybox chmod -R u+rX "/etc"'
+        f' && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "/etc"'
+    )
     mock_exec.assert_called_with(
         "docker",
         "exec",
@@ -2713,7 +2732,7 @@ async def test_fix_permission_not_running(vm):
         "/gns3/bin/busybox",
         "sh",
         "-c",
-        f'(/gns3/bin/busybox find "/etc" -depth -print0 | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c \'%a:%u:%g:%n\' > "/etc/.gns3_perms") && /gns3/bin/busybox chmod -R u+rX "/etc" && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "/etc"',
+        expected,
         stderr=asyncio.subprocess.PIPE,
     )
     assert mock_start.called

@@ -23,7 +23,7 @@ import contextlib
 import json
 import logging
 import os
-import shutil
+import stat
 import sys
 import time
 
@@ -93,39 +93,130 @@ class Docker(DockerImagesMixin, BaseManager):
         self._NODE_CLASS = self._select_node_class(**kwargs)
         return await super().create_node(name, project_id, node_id, *args, **kwargs)
 
+    # The busybox mounted as /gns3/bin/busybox must be a static musl build:
+    # a static glibc build crashes on images whose glibc is older than its
+    # own (su/chown dlopen the container's NSS modules -- Ubuntu 16.04/18.04
+    # bases died at PID1 on every start). The official busybox:musl image
+    # provides exactly that, for every architecture.
+    BUSYBOX_IMAGE = "busybox:musl"
+
+    @staticmethod
+    async def _valid_busybox(path):
+        """
+        The fixed-location busybox is usable: present, executable, a musl
+        build (no glibc version symbols -- a static glibc build would dlopen
+        the container's NSS modules and abort) and it actually runs on this
+        host (catches a wrong-architecture binary).
+        """
+
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            return False
+        with open(path, "rb") as f:
+            if b"GLIBC_2." in f.read():
+                return False
+        proc = await asyncio.create_subprocess_exec(
+            path,
+            "true",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.wait()
+        return proc.returncode == 0
+
+    @staticmethod
+    async def _extract_busybox_from_image(dst_busybox):
+        """
+        Extract /bin/busybox from the official busybox:musl image into
+        dst_busybox (static musl build, multi-arch -- the daemon provides
+        the host architecture). The image is pulled only when not present
+        locally. Raises DockerError on failure.
+        """
+
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "image",
+            "inspect",
+            Docker.BUSYBOX_IMAGE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.wait()
+        if proc.returncode != 0:
+            proc = await asyncio.create_subprocess_exec(
+                "docker",
+                "pull",
+                Docker.BUSYBOX_IMAGE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await proc.communicate()
+            if proc.returncode != 0:
+                raise DockerError(f"Could not pull {Docker.BUSYBOX_IMAGE}: {stderr.decode(errors='replace').strip()}")
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "create",
+            Docker.BUSYBOX_IMAGE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            raise DockerError(
+                f"Could not create the busybox extraction container: {stderr.decode(errors='replace').strip()}"
+            )
+        cid = stdout.decode().strip()
+        tmp_path = dst_busybox + ".tmp"
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "cp",
+            f"{cid}:/bin/busybox",
+            tmp_path,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await proc.communicate()
+        cleanup = await asyncio.create_subprocess_exec(
+            "docker",
+            "rm",
+            "-f",
+            cid,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await cleanup.wait()
+        if proc.returncode != 0:
+            raise DockerError(
+                f"Could not extract busybox from the {Docker.BUSYBOX_IMAGE} image: "
+                f"{stderr.decode(errors='replace').strip()}"
+            )
+        # keep the file's rw bits and add execute for everyone
+        os.chmod(tmp_path, os.stat(tmp_path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        os.replace(tmp_path, dst_busybox)
+
     @staticmethod
     async def install_busybox(dst_dir):
+        """
+        Install /gns3/bin/busybox: a static musl build extracted from the
+        official busybox:musl image. No host fallback -- whatever the host
+        provides is unvalidated and a static glibc build was the source of
+        crashes on older-glibc images. A legacy binary already in place is
+        kept (with a warning) when the extraction cannot run, so an offline
+        upgrade never breaks a working deployment.
+        """
 
         dst_busybox = os.path.join(dst_dir, "bin", "busybox")
-        if os.path.isfile(dst_busybox):
+        if await Docker._valid_busybox(dst_busybox):
             return
-        for busybox_exec in ("busybox-static", "busybox.static", "busybox"):
-            busybox_path = shutil.which(busybox_exec)
-            if busybox_path:
-                try:
-                    # check that busybox is statically linked
-                    # (dynamically linked busybox will fail to run in a container)
-                    proc = await asyncio.create_subprocess_exec(
-                        "ldd", busybox_path, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
-                    )
-                    stdout, _ = await proc.communicate()
-                    if proc.returncode == 1 or "static" in busybox_exec:
-                        # ldd returns 1 if the file is not a dynamic executable
-                        # on Alpine/musl, ldd returns 0 even for static binaries,
-                        # so also trust binaries named busybox-static or busybox.static
-                        log.info(f"Installing busybox from '{busybox_path}' to '{dst_busybox}'")
-                        shutil.copy2(busybox_path, dst_busybox, follow_symlinks=True)
-                        return
-                    else:
-                        log.warning(
-                            f"Busybox '{busybox_path}' is dynamically linked\n"
-                            f"{stdout.decode('utf-8', errors='ignore').strip()}"
-                        )
-                except OSError as e:
-                    raise DockerError(f"Could not install busybox: {e}")
-        raise DockerError(
-            "No busybox executable could be found, please install busybox (apt install busybox-static on Debian/Ubuntu) and make sure it is in your PATH"
-        )
+        try:
+            await Docker._extract_busybox_from_image(dst_busybox)
+            log.info(f"Installed busybox from the {Docker.BUSYBOX_IMAGE} image to '{dst_busybox}'")
+        except DockerError as e:
+            if os.path.isfile(dst_busybox):
+                log.warning(
+                    f"busybox at '{dst_busybox}' is not a musl build and could not be refreshed: {e}; keeping it"
+                )
+                return
+            raise
 
     @staticmethod
     def resources_path():

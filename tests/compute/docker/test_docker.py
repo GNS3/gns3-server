@@ -18,6 +18,8 @@
 import asyncio
 import contextlib
 import json
+import os
+import stat
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -668,63 +670,117 @@ async def test_docker_check_connection_docker_unsupported_version(vm):
 
 
 @pytest.mark.asyncio
-async def test_install_busybox():
+async def test_install_busybox_keeps_valid_deployed(tmp_path):
 
-    mock_process = MagicMock()
-    mock_process.returncode = 1  # means that busybox is not dynamically linked
-    mock_process.communicate = AsyncioMagicMock(return_value=(b"", b"not a dynamic executable"))
+    dst_dir = str(tmp_path)
 
-    with patch("gns3server.compute.docker.os.path.isfile", return_value=False):
-        with patch("gns3server.compute.docker.shutil.which", return_value="/usr/bin/busybox"):
-            with asyncio_patch(
-                "gns3server.compute.docker.asyncio.create_subprocess_exec", return_value=mock_process
-            ) as create_subprocess_mock:
-                with patch("gns3server.compute.docker.shutil.copy2") as copy2_mock:
-                    dst_dir = Docker.resources_path()
-                    await Docker.install_busybox(dst_dir)
-                    create_subprocess_mock.assert_called_with(
-                        "ldd",
-                        "/usr/bin/busybox",
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
-                    )
-                    assert copy2_mock.called
+    bin_dir = os.path.join(str(tmp_path), "bin")
+    os.makedirs(bin_dir)
+    dst = os.path.join(bin_dir, "busybox")
+    with open(dst, "wb") as f:
+        f.write(b"\x7fELF musl fake")
+    os.chmod(dst, os.stat(dst).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
+    async def fake_exec(*args, **kwargs):
+        # the only call is the smoke test of the deployed binary
+        assert args == (dst, "true")
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.communicate = AsyncioMagicMock(return_value=(b"", b""))
+        return proc
 
-@pytest.mark.asyncio
-async def test_install_busybox_dynamic_linked():
-
-    mock_process = MagicMock()
-    mock_process.returncode = 0  # means that busybox is dynamically linked
-    mock_process.communicate = AsyncioMagicMock(return_value=(b"Dynamically linked library", b""))
-
-    with patch("os.path.isfile", return_value=False):
-        with patch(
-            "gns3server.compute.docker.shutil.which",
-            side_effect=lambda name: "/usr/bin/busybox" if name == "busybox" else None,
-        ):
-            with asyncio_patch("gns3server.compute.docker.asyncio.create_subprocess_exec", return_value=mock_process):
-                with pytest.raises(DockerError) as e:
-                    dst_dir = Docker.resources_path()
-                    await Docker.install_busybox(dst_dir)
-                assert (
-                    str(e.value)
-                    == "No busybox executable could be found, please install busybox (apt install busybox-static on Debian/Ubuntu) and make sure it is in your PATH"
-                )
+    with patch("gns3server.compute.docker.asyncio.create_subprocess_exec", AsyncMock(side_effect=fake_exec)):
+        await Docker.install_busybox(dst_dir)
+    with open(dst, "rb") as f:
+        assert f.read() == b"\x7fELF musl fake"
 
 
 @pytest.mark.asyncio
-async def test_install_busybox_no_executables():
+async def test_install_busybox_extracts_from_local_image(tmp_path):
 
-    with patch("gns3server.compute.docker.os.path.isfile", return_value=False):
-        with patch("gns3server.compute.docker.shutil.which", return_value=None):
-            with pytest.raises(DockerError) as e:
-                dst_dir = Docker.resources_path()
-                await Docker.install_busybox(dst_dir)
-            assert (
-                str(e.value)
-                == "No busybox executable could be found, please install busybox (apt install busybox-static on Debian/Ubuntu) and make sure it is in your PATH"
-            )
+    dst_dir = str(tmp_path)
+
+    bin_dir = os.path.join(str(tmp_path), "bin")
+    os.makedirs(bin_dir)
+    dst = os.path.join(bin_dir, "busybox")
+    with open(dst, "wb") as f:
+        f.write(b"GLIBC_2.34 legacy")  # not a musl build: must be refreshed
+
+    async def fake_exec(*args, **kwargs):
+        print("EXEC CALL:", args)
+        proc = MagicMock()
+        if args[:3] == ("docker", "image", "inspect"):
+            proc.returncode = 0  # the busybox:musl image is available locally
+        elif args[:2] == ("docker", "create"):
+            proc.returncode = 0
+            proc.communicate = AsyncioMagicMock(return_value=(b"cid\n", b""))
+        elif args[:2] == ("docker", "cp"):
+            open(args[3], "wb").write(b"\x7fELF musl fake")
+            proc.returncode = 0
+            proc.communicate = AsyncioMagicMock(return_value=(b"", b""))
+        elif args[:2] == ("docker", "rm"):
+            proc.returncode = 0
+            proc.communicate = AsyncioMagicMock(return_value=(b"", b""))
+        else:
+            raise AssertionError(f"unexpected call: {args!r}")
+        return proc
+
+    with patch("gns3server.compute.docker.asyncio.create_subprocess_exec", AsyncMock(side_effect=fake_exec)):
+        await Docker.install_busybox(dst_dir)
+    with open(dst, "rb") as f:
+        assert f.read() == b"\x7fELF musl fake"
+
+
+@pytest.mark.asyncio
+async def test_install_busybox_refresh_failure_keeps_legacy(tmp_path, caplog):
+
+    dst_dir = str(tmp_path)
+
+    bin_dir = os.path.join(str(tmp_path), "bin")
+    os.makedirs(bin_dir)
+    dst = os.path.join(bin_dir, "busybox")
+    with open(dst, "wb") as f:
+        f.write(b"GLIBC_2.34 legacy")
+
+    async def fake_exec(*args, **kwargs):
+        proc = MagicMock()
+        if args[:3] == ("docker", "image", "inspect"):
+            proc.returncode = 1  # no local image
+        elif args[:2] == ("docker", "pull"):
+            proc.returncode = 1  # offline: pull fails
+            proc.communicate = AsyncioMagicMock(return_value=(b"", b"offline"))
+        else:
+            raise AssertionError(f"unexpected call: {args!r}")
+        return proc
+
+    with patch("gns3server.compute.docker.asyncio.create_subprocess_exec", AsyncMock(side_effect=fake_exec)):
+        # an offline upgrade keeps the legacy binary: never worse than the
+        # previous release
+        await Docker.install_busybox(dst_dir)
+    with open(dst, "rb") as f:
+        assert f.read() == b"GLIBC_2.34 legacy"
+
+
+@pytest.mark.asyncio
+async def test_install_busybox_fails_when_unavailable(tmp_path):
+
+    dst_dir = str(tmp_path)
+
+    async def fake_exec(*args, **kwargs):
+        proc = MagicMock()
+        if args[:3] == ("docker", "image", "inspect"):
+            proc.returncode = 1
+        elif args[:2] == ("docker", "pull"):
+            proc.returncode = 1
+            proc.communicate = AsyncioMagicMock(return_value=(b"", b"offline"))
+        else:
+            raise AssertionError(f"unexpected call: {args!r}")
+        return proc
+
+    with patch("gns3server.compute.docker.asyncio.create_subprocess_exec", AsyncMock(side_effect=fake_exec)):
+        with pytest.raises(DockerError) as e:
+            await Docker.install_busybox(str(tmp_path))
+        assert "Could not pull busybox:musl" in str(e.value)
 
 
 @pytest.mark.asyncio

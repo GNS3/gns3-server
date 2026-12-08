@@ -27,14 +27,6 @@ if [ ! -d /tmp/gns3/bin ]; then
 	busybox mkdir -p /tmp/gns3/bin
 	for applet in `busybox --list`
 	do
-	  case "$applet" in
-	    # su/chown dlopen NSS: a static glibc busybox build aborts on images
-	    # whose glibc is older than its own. Never shadow the image's own
-	    # binaries for them (the image is self-consistent); GNS3's own
-	    # invocations use absolute /gns3/bin/busybox paths or probe-and-
-	    # fallback (see the su exec at the bottom).
-	    su|chown) continue ;;
-	  esac
 	  ln -s /gns3/bin/busybox "/tmp/gns3/bin/$applet"
 	done
 fi
@@ -47,20 +39,13 @@ fi
 # osixia/openldap's slapadd) must not meet that state. Apply each volume's
 # recorded native ownership (.gns3_perms, written at seed time from the
 # image's original content) before handing over to the image entrypoint.
-#
-# chown goes through the image's own binary when it has one (see the su
-# note at the bottom about the static-glibc busybox), busybox otherwise.
-CHOWN_BIN="chown"
-for c in /bin/chown /usr/bin/chown /usr/sbin/chown; do
-    [ -x "$c" ] && CHOWN_BIN="$c" && break
-done
 echo "$GNS3_VOLUMES" | tr ":" "\n" | while read i
 do
     [ -n "$i" ] && [ -d "$i" ] && [ -s "$i/.gns3_perms" ] || continue
     while IFS=: read PERMS OWNER GROUP FILE
     do
         [ -L "$FILE" ] || chmod "$PERMS" "$FILE"
-        "$CHOWN_BIN" -h "${OWNER}:${GROUP}" "$FILE"
+        /gns3/bin/busybox chown -h "${OWNER}:${GROUP}" "$FILE"
     done < "$i/.gns3_perms"
 done
 
@@ -160,17 +145,7 @@ if [ -n "${GNS3_USER:-}" ]; then
     esac
 fi
 
-# The deployed busybox is whatever the server host provided, and a static
-# glibc build crashes on images whose glibc is older than its own: its
-# su/chown dlopen the container's NSS modules (dl-call-libc-early-init
-# assertion, e.g. Ubuntu 16.04/18.04 bases). Probe once: if busybox su
-# survives, keep it (identical behavior as before); if it dies, run the
-# image's own su -- the image is self-consistent, its libc matches its
-# binaries.
-SU_BIN="su"
-if ! /gns3/bin/busybox su ${GNS3_USER-root} -c true 2>/dev/null; then
-    for c in /bin/su /usr/bin/su; do
-        [ -x "$c" ] && SU_BIN="$c" && break
-    done
-fi
-exec $SU_BIN ${GNS3_USER-root} ${SU_SHELL_ARG} -p -- /gns3/run-cmd.sh "$OLD_PATH" "$@"
+# The deployed busybox is a static musl build (see install_busybox): its
+# su works on any container regardless of the container's libc, so a
+# single invocation path serves every image.
+exec /gns3/bin/busybox su ${GNS3_USER-root} ${SU_SHELL_ARG} -p -- /gns3/run-cmd.sh "$OLD_PATH" "$@"
