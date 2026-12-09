@@ -48,6 +48,7 @@ async def test_appliance_version_request_is_discriminated(openapi: dict) -> None
     ]["schema"]
     mapping = {str(version): "ApplianceVersionCreateV1_6" for version in range(1, 7)}
     mapping["8"] = "ApplianceVersionCreateV8"
+    mapping["9"] = "ApplianceVersionCreateV8"
     _assert_discriminated(schema, "registry_version", mapping)
 
 
