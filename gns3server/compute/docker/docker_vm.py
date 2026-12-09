@@ -467,6 +467,18 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         na, nb = normalize(a), normalize(b)
         return na == nb or na.startswith(nb) or nb.startswith(na)
 
+    @staticmethod
+    def _is_within_root(path, root):
+        """
+        Whether path is root itself or one of its descendants. Compared by
+        path components after resolving symlinks: a symlink placed under an
+        allowed root must not escape to outside.
+        """
+
+        real_path = os.path.realpath(path)
+        real_root = os.path.realpath(root)
+        return real_path == real_root or real_path.startswith(real_root + os.sep)
+
     def _validate_host_bind_target(self, target, entry):
         if not target.startswith("/") or ".." in target.split("/"):
             raise DockerError(
@@ -509,6 +521,12 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             if not bind.source.startswith("/") or ".." in bind.source.split("/"):
                 raise DockerError(
                     f"Host path '{bind.source}' in extra volume '{entry}' must be an absolute path and not contain '..'."
+                )
+            roots = Config.instance().settings.Docker.host_bind_roots
+            if roots and not any(self._is_within_root(bind.source, root) for root in roots):
+                raise DockerError(
+                    f"Host path '{bind.source}' in extra volume '{entry}' is outside the directories allowed "
+                    "by host_bind_roots in the [Docker] section of the config"
                 )
             self._validate_host_bind_target(bind.target, entry)
             for other in host_binds:

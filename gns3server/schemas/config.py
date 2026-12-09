@@ -230,6 +230,35 @@ class DockerSettings(BaseModel):
         False,
         description="Allow extra_volumes entries of the form host:container[:ro] to bind host paths into Docker containers",
     )
+    host_bind_roots: List[str] = Field(
+        default_factory=list,
+        description="When allow_host_binds is enabled, restrict host bind sources to these directories "
+        "(empty means any host path may be bound); semicolon-separated in the configuration file",
+    )
+
+    @field_validator("host_bind_roots", mode="before")
+    @classmethod
+    def split_host_bind_roots(cls, v):
+        if v and isinstance(v, str):
+            return v.split(";")
+        if not v:
+            return list()
+        return v
+
+    @field_validator("host_bind_roots")
+    @classmethod
+    def validate_host_bind_roots(cls, roots: List[str]) -> List[str]:
+        """
+        Roots must be absolute paths without '..' segments; trailing slashes
+        are normalized away ('/' stays '/').
+        """
+        normalized = []
+        for root in roots:
+            if not root.startswith("/") or ".." in root.split("/"):
+                raise ValueError(f"Host bind root '{root}' must be an absolute path and not contain '..'")
+            normalized.append(root.rstrip("/") or "/")
+        return normalized
+
     model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
 
 

@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock, call, mock_open, patch
 import aiohttp
 import pytest
 import pytest_asyncio
+from pydantic import ValidationError
 
 from gns3server.compute.compute_error import ComputeError
 from gns3server.compute.docker import Docker
@@ -32,6 +33,7 @@ from gns3server.compute.docker.docker_vm import DockerVM
 from gns3server.compute.error import ImageMissingError
 from gns3server.compute.ubridge.ubridge_error import UbridgeNamespaceError
 from gns3server.config import Config
+from gns3server.schemas.config import DockerSettings
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
 
@@ -1241,6 +1243,108 @@ async def test_create_with_host_bind_conflicts_with_image_volume(compute_project
             )
             with pytest.raises(DockerError, match="conflicts with persisted volume"):
                 await vm.create()
+
+
+@pytest.mark.asyncio
+async def test_host_bind_refused_outside_configured_roots(compute_project, manager, monkeypatch):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", ["/srv/lab"])
+    with pytest.raises(DockerError, match="host_bind_roots"):
+        DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/etc:/data"])
+
+
+@pytest.mark.asyncio
+async def test_host_bind_allowed_within_configured_roots(compute_project, manager, monkeypatch, tmp_path):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    root = str(tmp_path / "lab")
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", [root])
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            # the root itself and a descendant are both allowed
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=[f"{root}:/data", f"{root}/share:/other"],
+            )
+            await vm.create()
+            mounts = mock.call_args.kwargs["data"]["HostConfig"]["Mounts"]
+            assert {"Type": "bind", "Source": root, "Target": "/data", "ReadOnly": False} in mounts
+            assert {"Type": "bind", "Source": f"{root}/share", "Target": "/other", "ReadOnly": False} in mounts
+
+
+@pytest.mark.asyncio
+async def test_host_bind_roots_match_by_path_component(compute_project, manager, monkeypatch):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    # "/srv/labc" shares a string prefix with "/srv/lab" but not a path
+    # component: it must be refused
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", ["/srv/lab"])
+    with pytest.raises(DockerError, match="host_bind_roots"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/srv/labc:/data"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_host_bind_roots_symlink_escape_refused(compute_project, manager, monkeypatch, tmp_path):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "escape").symlink_to(outside)
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", [str(root)])
+    with pytest.raises(DockerError, match="host_bind_roots"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=[f"{root / 'escape'}:/data"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_host_bind_roots_trailing_slash_normalized(compute_project, manager, monkeypatch, tmp_path):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    root = str(tmp_path / "lab")
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", [root + "/"])
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=[f"{root}/x:/data"],
+            )
+            await vm.create()
+            assert vm.host_bind_targets == ["/data"]
+
+
+def test_host_bind_roots_config_validation():
+
+    settings = DockerSettings()
+    assert settings.host_bind_roots == []
+    # string value from the configuration file is split on ';'
+    assert DockerSettings(host_bind_roots="/a;/b").host_bind_roots == ["/a", "/b"]
+    # trailing slashes are normalized away, '/' is kept
+    assert DockerSettings(host_bind_roots=["/a/", "/"]).host_bind_roots == ["/a", "/"]
+    with pytest.raises(ValidationError, match="absolute path"):
+        DockerSettings(host_bind_roots=["relative/path"])
+    with pytest.raises(ValidationError, match="absolute path"):
+        DockerSettings(host_bind_roots=["/a/../b"])
 
 
 # --- privileged flag ---
