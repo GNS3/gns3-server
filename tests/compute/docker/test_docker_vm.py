@@ -1535,6 +1535,96 @@ async def test_prepare_volumes_marks_volumes_missing_from_image(compute_project,
 
 
 @pytest.mark.asyncio
+async def test_seed_volume_follows_symlink_to_target_content(compute_project, manager, mock_volume_seeding):
+
+    # XRd's /xr-storage/config is a symlink into /xr-storage-shadow: docker
+    # cp lands the link itself, and the seed must replace it with the
+    # target's content (the bind mounted at start would shadow the link
+    # with an empty directory anyway).
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "xr-storage", "config")
+    os.makedirs(os.path.dirname(host_dir))  # normally done by _prepare_volumes
+
+    def fake_cp(*args, **kwargs):
+        source = args[3]
+        if source == "seedcid:/xr-storage/config":
+            os.symlink("/xr-storage-shadow/config", host_dir)  # what docker cp lands
+        else:
+            with open(os.path.join(host_dir, "config.db"), "w"):
+                pass  # the target's content
+        process = MagicMock(returncode=0)
+        process.communicate = AsyncMock(return_value=(b"", b""))
+        return process
+
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)) as mock_exec:
+            seeded = await vm._seed_volume_from_container("seedcid", "/xr-storage/config", host_dir)
+    assert seeded is True
+    assert not os.path.islink(host_dir)
+    assert os.path.isfile(os.path.join(host_dir, "config.db"))
+    second = mock_exec.await_args_list[1].args
+    assert second[3] == "seedcid:/xr-storage-shadow/config/."
+    assert second[4] == host_dir + "/"
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_resolves_relative_symlink_against_volume_parent(
+    compute_project, manager, mock_volume_seeding
+):
+
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "data", "cfg")
+    os.makedirs(os.path.dirname(host_dir))  # normally done by _prepare_volumes
+    copied_sources = []
+
+    def fake_cp(*args, **kwargs):
+        source = args[3]
+        copied_sources.append(source)
+        if source == "seedcid:/data/cfg":
+            os.symlink("shadow/cfg", host_dir)  # relative link
+        else:
+            with open(os.path.join(host_dir, "content"), "w"):
+                pass
+        process = MagicMock(returncode=0)
+        process.communicate = AsyncMock(return_value=(b"", b""))
+        return process
+
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)):
+            seeded = await vm._seed_volume_from_container("seedcid", "/data/cfg", host_dir)
+    assert seeded is True
+    assert os.path.isfile(os.path.join(host_dir, "content"))
+    # resolved against the volume's parent directory inside the container
+    assert copied_sources[1] == "seedcid:/data/shadow/cfg/."
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_symlink_target_not_in_image_starts_empty(compute_project, manager, mock_volume_seeding):
+
+    # A symlink whose target the image does not provide (dangling inside the
+    # image too): the volume starts as an empty directory, recorded as not
+    # provided by the image.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "data")
+
+    def fake_cp(*args, **kwargs):
+        source = args[3]
+        if source == "seedcid:/data":
+            os.symlink("/nowhere/data", host_dir)
+        process = MagicMock(returncode=0 if source == "seedcid:/data" else 1)
+        process.communicate = AsyncMock(return_value=(b"", b"no such file or directory"))
+        return process
+
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)):
+            seeded = await vm._seed_volume_from_container("seedcid", "/data", host_dir)
+    assert seeded is False
+    assert os.path.isdir(host_dir)
+    assert not os.path.islink(host_dir)
+    assert os.listdir(host_dir) == []
+
+
+@pytest.mark.asyncio
 async def test_ensure_native_ownership_repairs_poisoned_record(compute_project, manager, mock_volume_seeding):
 
     # A fix-permissions pass that ran on an already server-owned tree poisons

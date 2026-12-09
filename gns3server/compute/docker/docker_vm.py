@@ -23,6 +23,7 @@ import contextlib
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -63,6 +64,11 @@ class _HostBind(NamedTuple):
     source: str
     target: str
     read_only: bool
+
+
+# Maximum symlink hops followed when seeding a volume whose in-image path is
+# a symlink (e.g. XRd's /xr-storage/config -> /xr-storage-shadow/config).
+_MAX_SEED_SYMLINK_HOPS = 8
 
 
 class DockerVM(DockerKernelDatapathMixin, BaseNode):
@@ -723,29 +729,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             )
         return stdout.decode().strip()
 
-    async def _seed_volume_from_container(self, seed_cid, volume, host_dir):
+    async def _docker_cp(self, seed_cid, source, target, volume):
         """
-        Copy one volume's original content from the seeding container to its
-        host directory with ``docker cp -a`` (preserves modes; no dependency
-        on tools inside the image).
-
-        On the first seed the volume DIRECTORY itself is copied, so the
-        image-native modes of its root (e.g. 700 on /etc/frr) land on the
-        host tree — a merged-in copy into a server-created directory would
-        leave a 755 root where the image expects a 700 service dir.
-        Ownership does NOT survive this copy on an unprivileged server
-        (docker cp extracts as the invoking user and silently drops chown);
-        the native owner is established right after, under root, see
-        _establish_volume_ownership. A directory left behind by an
-        interrupted earlier seed is merged into instead.
+        One ``docker cp -a`` against the seeding container. Returns None on
+        success, the command's stderr on failure.
         """
-
-        if not os.path.isdir(host_dir):
-            source = f"{seed_cid}:{volume}"
-            target = os.path.dirname(host_dir) + "/"
-        else:
-            source = f"{seed_cid}:{volume}/."
-            target = host_dir + "/"
 
         try:
             process = await asyncio.subprocess.create_subprocess_exec(
@@ -761,17 +749,76 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             raise DockerError(f"Could not seed persistent volume '{volume}' for '{self._name}': {e}")
         _, stderr = await process.communicate()
         if process.returncode != 0:
-            # A path the image does not contain (e.g. XRd's /xr-storage-shadow)
-            # is not an error: the volume starts empty. Same tolerance as
-            # init.sh's first copy (cp -a ... 2>/dev/null).
+            return stderr.decode(errors="replace").strip()
+        return None
+
+    async def _seed_volume_from_container(self, seed_cid, volume, host_dir):
+        """
+        Copy one volume's original content from the seeding container to its
+        host directory with ``docker cp -a`` (preserves modes; no dependency
+        on tools inside the image).
+
+        On the first seed the volume DIRECTORY itself is copied, so the
+        image-native modes of its root (e.g. 700 on /etc/frr) land on the
+        host tree — a merged-in copy into a server-created directory would
+        leave a 755 root where the image expects a 700 service dir.
+        Ownership does NOT survive this copy on an unprivileged server
+        (docker cp extracts as the invoking user and silently drops chown);
+        the native owner is established right after, under root, see
+        _establish_volume_ownership. A directory left behind by an
+        interrupted earlier seed is merged into instead.
+
+        If the image's entry at the volume path is a symlink (XRd's
+        /xr-storage/config -> /xr-storage-shadow/config), docker cp lands
+        the link itself and the bind mounted at start would shadow it with
+        an empty directory — so the link is replaced by a directory holding
+        the symlink target's content, following up to
+        _MAX_SEED_SYMLINK_HOPS hops (relative targets resolve against the
+        volume's parent directory). A target the image does not provide
+        leaves an empty directory.
+        """
+
+        if not os.path.isdir(host_dir):
+            # A path the image does not contain (e.g. XRd's
+            # /xr-storage-shadow) is not an error: the volume starts empty.
+            # Same tolerance as init.sh's first copy.
+            error = await self._docker_cp(seed_cid, f"{seed_cid}:{volume}", os.path.dirname(host_dir) + "/", volume)
+        else:
+            error = await self._docker_cp(seed_cid, f"{seed_cid}:{volume}/.", host_dir + "/", volume)
+        if error is not None:
             log.info(
                 "Persistent volume '%s' on '%s' not seedable from image '%s' (%s); starting empty",
                 volume,
                 self._name,
                 self._image,
-                stderr.decode(errors="replace").strip(),
+                error,
             )
             return False
+
+        hops = 0
+        while os.path.islink(host_dir):
+            if hops >= _MAX_SEED_SYMLINK_HOPS:
+                # deeper than we are willing to follow: keep an empty directory
+                os.unlink(host_dir)
+                os.makedirs(host_dir)
+                return False
+            resolved = os.readlink(host_dir)
+            if not resolved.startswith("/"):
+                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(volume), resolved))
+            os.unlink(host_dir)
+            os.makedirs(host_dir)
+            error = await self._docker_cp(seed_cid, f"{seed_cid}:{resolved}/.", host_dir + "/", volume)
+            if error is not None:
+                log.info(
+                    "Volume '%s' on '%s': symlink target '%s' not seedable (%s); starting empty",
+                    volume,
+                    self._name,
+                    resolved,
+                    error,
+                )
+                return False
+            hops += 1
+
         log.info("Seeded persistent volume '%s' for '%s' from image '%s'", volume, self._name, self._image)
         return True
 
