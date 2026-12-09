@@ -490,6 +490,8 @@ class DockerPropertiesV8(BaseModel):
     symbol: Optional[str] = Field(None, title="Symbol of the template")
     image: str = Field(..., title="Docker image")
     adapters: Optional[int] = Field(None, title="Number of ethernet adapters")
+    memory: Optional[int] = Field(None, title="Maximum amount of memory the container can use in MB (0 = unlimited)")
+    cpus: Optional[float] = Field(None, title="Maximum amount of CPU resources the container can use (0 = unlimited)")
     start_command: Optional[str] = Field(
         None, title="Command executed when the container start. Empty will use the default"
     )
