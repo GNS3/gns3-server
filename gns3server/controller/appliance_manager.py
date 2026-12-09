@@ -483,7 +483,7 @@ class ApplianceManager:
                                 if default_symbol:
                                     appliance.symbol = default_symbol
                     except (ValueError, OSError, KeyError, ValidationError) as e:
-                        print(f"Cannot load appliance file '{path}': {e}")
+                        log.warning("Cannot load appliance file '%s': %s", path, e)
                         continue
 
     def _get_default_symbol(self, appliance: dict, symbol_theme: Optional[str]) -> str:

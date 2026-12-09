@@ -146,7 +146,6 @@ class ApplianceToTemplate:
             new_template["template_type"] = "docker"
             self._add_docker_config(new_template, appliance_config)
 
-        print(new_template)
         return new_template
 
     def _add_qemu_config(self, new_config, appliance_config, version):
