@@ -28,13 +28,14 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 import aiohttp
 import psutil
 
 from gns3server.compute.compute_error import ComputeError
 from gns3server.compute.ubridge.ubridge_error import UbridgeNamespaceError
-from gns3server.services.configurations.shared.node_lease import lifecycle_action
+from gns3server.services.configurations.shared.node_lease import lifecycle_action, node_lease
 from gns3server.services.configurations.shared.startup_journal import mark_started
 from gns3server.utils import int_to_macaddress, macaddress_to_int
 from gns3server.utils.asyncio import monitor_process, wait_for_file_creation, wait_run_in_executor
@@ -174,6 +175,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         self._interface_monitor_task = None
         self._interface_statuses = {}
         self._interface_status_times = {}
+        # When the current container run was started (host clock, ns). Die
+        # events older than this are leftovers from a previous run and are
+        # ignored — a "docker restart" delivers the old run's die while the
+        # node is already running the new one.
+        self._container_running_since_ns = 0
 
         self._volumes = []
         # Keep a list of created bridge
@@ -1687,6 +1693,15 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             return
 
         await self._stop_interface_monitor()
+        # Remember when this container run began: die events older than this
+        # belong to a previous run (e.g. the die a "docker restart" delivers
+        # for the run it just replaced) and must be ignored by the
+        # convergence handler.
+        self._container_running_since_ns = time.time_ns()
+        # The daemon events stream is what converges the node when the
+        # container dies; the exec stream armed below only reports interface
+        # state. Both are armed together, wherever a container run begins.
+        self.manager.ensure_events_monitor()
         if not self._cid or not self.adapters:
             return
 
@@ -1813,6 +1828,8 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                     },
                 )
         except asyncio.CancelledError:
+            # stop()/restart() end the monitor on purpose: this is not a
+            # container death, so the loss handler must not run.
             raise
         except (OSError, RuntimeError) as e:
             log.debug("Docker interface monitor for '%s' stopped: %s", self.name, e)
@@ -1823,6 +1840,63 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 self._interface_monitor_writer = None
                 if writer:
                     await self._close_interface_monitor_writer(writer)
+        # The stream ended on its own while the node is still considered
+        # started: interface updates are gone. Whether the container died is
+        # not inferred from this — the daemon events stream is the
+        # authoritative death signal (Docker.ensure_events_monitor).
+        if self.status == "started":
+            log.warning(
+                "The interface monitor of Docker container '%s' was lost;"
+                " interface status updates will not resume until the node is restarted",
+                self.name,
+            )
+
+    async def _converge_on_container_death(self, event):
+        """Converge the node status when the daemon reports the container died.
+
+        The daemon events stream is the authoritative death signal: it
+        carries the exit code and replays whatever happened while the
+        connection was down. This handler queues behind the node's lifecycle
+        lease, so a death caused by our own stop/restart (which holds the
+        lease) waits for it to finish and is then dropped by the guards
+        below.
+        """
+
+        actor = event.get("Actor") or {}
+        action = event.get("Action")
+        async with node_lease(self):
+            if self.status != "started" or self._closing:
+                # Our own stop/restart/close already converged the node, or
+                # it was never running.
+                return
+            container_id = actor.get("ID") or ""
+            if not container_id.startswith(self._cid or ""):
+                # The container of a previous generation of this node (it
+                # was recreated, e.g. by an update).
+                return
+            if event.get("timeNano", 0) < self._container_running_since_ns:
+                # The die of the previous run of this same container (e.g.
+                # an external "docker restart").
+                return
+            if action == "die":
+                attributes = actor.get("Attributes") or {}
+                try:
+                    exit_code = int(attributes.get("exitCode") or 0)
+                except (TypeError, ValueError):
+                    exit_code = 0
+                if exit_code:
+                    self.project.emit(
+                        "log.error",
+                        {"message": f"Docker container '{self.name}' has exited unexpectedly, exit code {exit_code}"},
+                    )
+                log.info(
+                    "Docker container '%s' has exited (exit code %s), stopping the node",
+                    self.name,
+                    exit_code,
+                )
+            else:
+                log.info("Docker container '%s' has been removed, stopping the node", self.name)
+            await self.stop()
 
     async def _add_ubridge_connection(self, nio, adapter_number, port_number=0):
         """

@@ -19,11 +19,13 @@ Docker server module.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import shutil
 import sys
+import time
 
 import aiohttp
 import platformdirs
@@ -71,6 +73,12 @@ class Docker(DockerImagesMixin, BaseManager):
         # which is not comparable with the id this daemon reports for the same
         # content (see load_image()).
         self._image_id_translations = {}
+        # Authoritative container lifecycle feed (docker events): nodes learn
+        # about the death of their container from here.
+        self._events_task = None
+        self._last_event_time = None
+        self._converge_tasks = set()
+        self._EVENTS_RECONNECT_DELAY = 2.0
 
     def _select_node_class(self, **kwargs):
         """
@@ -247,12 +255,90 @@ class Docker(DockerImagesMixin, BaseManager):
 
     async def unload(self):
 
+        task = self._events_task
+        self._events_task = None
+        if task:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         await super().unload()
         if self._connected:
             if self._connector and not self._connector.closed:
                 await self._connector.close()
         if self._session and not self._session.closed:
             await self._session.close()
+
+    def ensure_events_monitor(self):
+        """Arm the container lifecycle feed, once, for this daemon."""
+
+        if self._events_task is None or self._events_task.done():
+            self._events_task = asyncio.create_task(self._monitor_events())
+
+    async def _monitor_events(self):
+        """Consume the daemon's container events stream for the lifetime of this manager.
+
+        This is the authoritative source for the death of a container: the
+        daemon pushes a ``die`` event (carrying the exit code) when a
+        container exits and a ``destroy`` event when it is removed, whatever
+        the cause — a crash, an OOM kill, or an external "docker stop".
+
+        When the connection breaks (e.g. a daemon restart) it is re-opened
+        with ``since`` set to the last event seen, so the daemon replays
+        everything that happened while we were blind instead of the deaths
+        being lost.
+        """
+
+        log.info("Monitoring Docker container events")
+        while True:
+            params = {
+                "filters": json.dumps({"type": ["container"], "event": ["die", "destroy"]}),
+            }
+            if self._last_event_time is not None:
+                params["since"] = str(self._last_event_time)
+            else:
+                params["since"] = str(int(time.time()))
+            try:
+                response = await self.http_query("GET", "events", params=params, timeout=None)
+            except (aiohttp.ClientError, OSError, DockerError, TimeoutError) as e:
+                log.warning("Docker events stream could not be opened, retrying: %s", e)
+                await asyncio.sleep(self._EVENTS_RECONNECT_DELAY)
+                continue
+            try:
+                await self._read_events_stream(response)
+            except (aiohttp.ClientError, OSError, asyncio.IncompleteReadError, ValueError) as e:
+                log.warning("Docker events stream was interrupted, reconnecting: %s", e)
+            finally:
+                response.close()
+            await asyncio.sleep(self._EVENTS_RECONNECT_DELAY)
+
+    async def _read_events_stream(self, response):
+        """Consume one connection of the events stream and dispatch each event."""
+
+        async for raw_line in response.content:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                log.debug("Undecodable Docker event: %r", line)
+                continue
+            self._last_event_time = event.get("time", self._last_event_time)
+            self._dispatch_container_event(event)
+
+    def _dispatch_container_event(self, event):
+        """Hand a die/destroy event to the node owning that container, if any."""
+
+        actor = event.get("Actor") or {}
+        container_id = actor.get("ID")
+        if not container_id:
+            return
+        for node in self._nodes.values():
+            node_cid = getattr(node, "_cid", None)
+            if node_cid and container_id.startswith(node_cid):
+                converge_task = asyncio.create_task(node._converge_on_container_death(event))
+                self._converge_tasks.add(converge_task)
+                converge_task.add_done_callback(self._converge_tasks.discard)
 
     async def query(self, method, path, data={}, params={}):
         """

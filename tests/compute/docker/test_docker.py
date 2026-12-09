@@ -16,8 +16,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import asyncio
+import contextlib
+import json
 import uuid
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -805,3 +807,120 @@ async def test_check_host_readiness_continues_past_unreadable_key(caplog):
     message = " ".join(r.message for r in caplog.records)
     assert "max_user_instances=128" in message  # collected before the gap
     assert "modprobe fuse" in message  # FUSE check still ran
+
+
+class FakeEventsResponse:
+    """A fake aiohttp response whose content is an async iterable of raw lines."""
+
+    def __init__(self, lines):
+
+        self._lines = lines
+        self.content = self
+        self.closed = False
+
+    def __aiter__(self):
+
+        self._iterator = iter(self._lines)
+        return self
+
+    async def __anext__(self):
+
+        try:
+            return next(self._iterator)
+        except StopIteration:
+            raise StopAsyncIteration
+
+    def close(self):
+
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_read_events_stream_dispatches_to_matching_node(vm):
+
+    node = MagicMock()
+    node._cid = "e90e34656842"
+    node._converge_on_container_death = AsyncMock()
+    vm._nodes = {"node-id": node}
+    ours = {
+        "Type": "container",
+        "Action": "die",
+        "Actor": {"ID": "e90e34656842abcdef", "Attributes": {"exitCode": "7"}},
+        "time": 1796786765,
+        "timeNano": 1796786765262096784,
+    }
+    theirs = {
+        "Type": "container",
+        "Action": "die",
+        "Actor": {"ID": "ffffffffffffffff", "Attributes": {"exitCode": "1"}},
+        "time": 1796786770,
+        "timeNano": 1796786770000000000,
+    }
+    lines = [
+        json.dumps(ours).encode() + b"\n",
+        b"not-json\n",
+        b"\n",
+        json.dumps(theirs).encode() + b"\n",
+    ]
+    response = FakeEventsResponse(lines)
+    await Docker._read_events_stream(vm, response)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    node._converge_on_container_death.assert_awaited_once_with(ours)
+    assert vm._last_event_time == 1796786770
+
+
+@pytest.mark.asyncio
+async def test_monitor_events_reconnects_with_since(vm):
+
+    vm._EVENTS_RECONNECT_DELAY = 0
+    vm._last_event_time = None
+    event = {
+        "Type": "container",
+        "Action": "die",
+        "Actor": {"ID": "e90e34656842abcdef", "Attributes": {"exitCode": "7"}},
+        "time": 1796786765,
+        "timeNano": 1796786765262096784,
+    }
+    first = FakeEventsResponse([json.dumps(event).encode() + b"\n"])
+    second = FakeEventsResponse([])
+
+    class EndlessEventsResponse(FakeEventsResponse):
+        """Simulates a healthy events stream: never reaches EOF."""
+
+        def __init__(self, lines):
+
+            super().__init__(lines)
+            self._never_set = asyncio.Event()
+
+        async def __anext__(self):
+
+            try:
+                return next(self._iterator)
+            except StopIteration:
+                await self._never_set.wait()
+                raise StopAsyncIteration
+
+    third = EndlessEventsResponse([])
+    http_query_mock = AsyncMock(side_effect=[first, DockerError("daemon down"), third])
+    with patch("gns3server.compute.docker.Docker.http_query", new=http_query_mock):
+        task = asyncio.create_task(Docker._monitor_events(vm))
+        try:
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                if http_query_mock.call_count >= 3:
+                    break
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    assert http_query_mock.call_count == 3
+    first_call = http_query_mock.call_args_list[0]
+    assert first_call.args == ("GET", "events")
+    assert first_call.kwargs["timeout"] is None
+    # The first connection starts from "now" and the second one replays from
+    # the last event seen; the daemon-down attempt keeps that same marker.
+    assert http_query_mock.call_args_list[1].kwargs["params"]["since"] == "1796786765"
+    assert http_query_mock.call_args_list[2].kwargs["params"]["since"] == "1796786765"

@@ -39,6 +39,9 @@ async def manager(port_manager):
 
     m = Docker.instance()
     m.port_manager = port_manager
+    # The daemon events feed has its own tests in test_docker.py; keep the
+    # node-level lifecycle tests from spawning the real stream task.
+    m.ensure_events_monitor = MagicMock()
     return m
 
 
@@ -1387,6 +1390,151 @@ async def test_start_interface_monitor_rejects_malformed_exec_response(vm):
 
     open_connection.assert_not_called()
     assert vm._interface_monitor_task is None
+
+
+@pytest.mark.asyncio
+async def test_read_interface_statuses_eof_warns_when_started(vm, caplog):
+
+    reader = MagicMock()
+    reader.readline = AsyncMock(side_effect=[b"eth0=0x1003\r\n", b""])
+    vm.status = "started"
+    with caplog.at_level("WARNING"):
+        await DockerVM._read_interface_statuses(vm, reader)
+
+    assert any("interface monitor" in message and "lost" in message for message in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_read_interface_statuses_eof_is_silent_when_not_started(vm, caplog):
+
+    reader = MagicMock()
+    reader.readline = AsyncMock(side_effect=[b"eth0=0x1003\r\n", b""])
+    vm.status = "stopped"
+    with caplog.at_level("WARNING"):
+        await DockerVM._read_interface_statuses(vm, reader)
+
+    assert not caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_read_interface_statuses_cancellation_does_not_warn(vm, caplog):
+
+    reader = MagicMock()
+    reader.readline = AsyncMock(side_effect=[b"eth0=0x1003\r\n", asyncio.CancelledError])
+    vm.status = "started"
+    with caplog.at_level("WARNING"):
+        with pytest.raises(asyncio.CancelledError):
+            await DockerVM._read_interface_statuses(vm, reader)
+
+    assert not caplog.messages
+
+
+def die_event(exit_code="7", container_id="e90e34656842", timeNano=2000):
+
+    return {
+        "Type": "container",
+        "Action": "die",
+        "Actor": {
+            "ID": container_id,
+            "Attributes": {"exitCode": exit_code, "image": "ubuntu:latest", "name": "test"},
+        },
+        "timeNano": timeNano,
+        "time": timeNano // 10**9,
+    }
+
+
+@pytest.mark.asyncio
+async def test_converge_on_die_stops_node_and_reports_exit_code(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, die_event())
+
+    vm.stop.assert_called_once()
+    emit.assert_called_once_with(
+        "log.error",
+        {"message": "Docker container 'test' has exited unexpectedly, exit code 7"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_converge_on_clean_die_stops_node_without_log_error(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, die_event(exit_code="0"))
+
+    vm.stop.assert_called_once()
+    emit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_on_destroy_stops_node(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    event = die_event()
+    event["Action"] = "destroy"
+    del event["Actor"]["Attributes"]["exitCode"]
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, event)
+
+    vm.stop.assert_called_once()
+    emit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_skips_node_already_stopped(vm):
+
+    vm.status = "stopped"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, die_event())
+
+    vm.stop.assert_not_called()
+    emit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_skips_when_closing(vm):
+
+    vm.status = "started"
+    vm._closing = True
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    await DockerVM._converge_on_container_death(vm, die_event())
+
+    vm.stop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_skips_container_of_previous_generation(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    await DockerVM._converge_on_container_death(vm, die_event(container_id="aaaa56789012"))
+
+    vm.stop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_skips_stale_die_of_previous_run(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 5000
+    vm.stop = AsyncioMagicMock()
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, die_event(timeNano=4000))
+
+    vm.stop.assert_not_called()
+    emit.assert_not_called()
 
 
 @pytest.mark.asyncio
