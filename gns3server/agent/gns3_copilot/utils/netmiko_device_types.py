@@ -68,7 +68,7 @@ NETMIKO_DEVICE_TYPE_ALLOWLIST: tuple[NetmikoConsoleDeviceType, ...] = (
     NetmikoConsoleDeviceType(
         name="cisco_xr_telnet",
         note=(
-            "Validated in GNS3 labs: Cisco IOS-XR (XRd) telnet console. "
+            "Validated in GNS3 labs: Cisco IOS-XR (XRd) telnet / docker_exec console. "
             "Use a wide console geometry (e.g. 511x10000) to avoid pager prompts."
         ),
     ),

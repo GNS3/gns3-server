@@ -319,9 +319,9 @@ they require a vision-capable model to be genuinely useful. Revisit later.
 | Network OS console, any interaction | `device_config_send` / `device_show_run` (batch drivers manage config mode themselves) |
 | Unfamiliar device: read its quirks before driving the console | `device_skill_get` (list first, then fetch by key) |
 | Practise troubleshooting: inject a realistic fault | `injection_skill_get` (list with the topology's protocols, then one fault) + `device_config_send` |
-| Any console interaction outside those drivers (incl. Docker/Linux nodes) | `node_console_exec` (one call = one session, plain-text output) |
+| Any console interaction outside those drivers (nodes without a `netmiko_device_type`, or one-off interactive commands) | `node_console_exec` (one call = one session, plain-text output) |
 
-The tool connects to each device's console via telnet/SSH. Nodes must be in the `started` state (use `node_start` or `node_start_all`). Device type is auto-detected from the node's `device_type:<type>` tag in GNS3.
+The device tools connect to each node's console with Netmiko over Telnet semantics. Both `telnet` and `docker_exec` console types are supported — a `docker_exec` console (vendor NOS Docker nodes such as Cisco XRd) is a real telnet endpoint on the wire. Nodes must be in the `started` state (use `node_start` or `node_start_all`). Device type is read from the `netmiko_device_type` field of the node's template or the node itself (see [netmiko device types](../gns3-copilot/netmiko_devices.md)); nodes without it fail with a per-device error.
 
 #### Jinja2 Template Mode
 
@@ -585,7 +585,7 @@ sequenceDiagram
 
 ### Node Console Execution
 
-The `node_console_exec` tool runs commands on a node's text console server-side. One tool call is one complete console session: the server spawns `timeout N websocat -b --no-close '<console-ws-url>'`, feeds the command lines through stdin (one line per turn, ~0.3 s pacing, `\r\n` line endings), keeps reading stdout until the timeout kills websocat, and returns the collected output as plain text (`output: …`, or bare error text — no JSON envelope, no status field: the server cannot judge whether the command itself succeeded). Works for **telnet** and **ssh** console types on all computes (the controller proxies the WebSocket); **vnc** consoles have no text channel and fail with a plain message. The client never sees a URL or token — the whole websocat chain is an implementation detail.
+The `node_console_exec` tool runs commands on a node's text console server-side. One tool call is one complete console session: the server spawns `timeout N websocat -b --no-close '<console-ws-url>'`, feeds the command lines through stdin (one line per turn, ~0.3 s pacing, `\r\n` line endings), keeps reading stdout until the timeout kills websocat, and returns the collected output as plain text (`output: …`, or bare error text — no JSON envelope, no status field: the server cannot judge whether the command itself succeeded). Works for **telnet**, **ssh** and **docker_exec** console types on all computes (the controller proxies the WebSocket); **vnc** consoles have no text channel and fail with a plain message. The client never sees a URL or token — the whole websocat chain is an implementation detail.
 
 Binary mode (`-b`) is required, not cosmetic: in text mode (`-t`, and also the default) websocat appends a newline after every received WebSocket message and turns CR/LF inside a message into spaces. The compute ships console output as one BINARY frame per `read(1024)` burst, so text mode injects a newline at every arbitrary frame boundary — output comes back diced into short lines mid-word, and carriage-return redraws are lost. `-b` is byte-exact in both directions; binary command frames are still handled as data by the compute console handler.
 
