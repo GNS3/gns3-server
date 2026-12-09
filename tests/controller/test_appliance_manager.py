@@ -17,6 +17,7 @@
 
 import copy
 import json
+import logging
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -229,3 +230,46 @@ def test_image_catalog_filter_is_conservative_and_does_not_match_by_filename():
     assert manager.image_compatibility_catalog() == {"image_sizes": [123], "has_unknown_sizes": False}
     manager._appliances["a"].images.append({"md5sum": "c" * 32})
     assert manager.image_compatibility_catalog()["has_unknown_sizes"] is True
+
+
+def test_load_appliances_logs_warning_for_invalid_file(tmp_path, monkeypatch, caplog):
+    """
+    An appliance file that fails ApplianceModel validation is skipped and the
+    failure is logged as a warning, not printed to bare stdout.
+    """
+
+    builtin_dir = tmp_path / "builtin"
+    custom_dir = tmp_path / "custom"
+    builtin_dir.mkdir()
+    custom_dir.mkdir()
+    monkeypatch.setattr(ApplianceManager, "builtin_appliances_path", lambda self: str(builtin_dir))
+    monkeypatch.setattr(ApplianceManager, "_custom_appliances_path", lambda self: str(custom_dir))
+
+    appliance_data = _v8_appliance(
+        [
+            {
+                "name": "default",
+                "default": True,
+                "template_type": "docker",
+                "template_properties": {"image": "test-image:latest"},
+            },
+        ]
+    )
+    # a custom symbol keeps load_appliances away from the controller instance
+    appliance_data["symbol"] = "test_symbol.svg"
+    (builtin_dir / "valid.gns3a").write_text(json.dumps(appliance_data))
+
+    invalid_data = copy.deepcopy(appliance_data)
+    # an unknown registry version is rejected by the schema union (and must
+    # stay rejected: do not pick a version that a future schema may accept)
+    invalid_data["registry_version"] = 7
+    (custom_dir / "invalid.gns3a").write_text(json.dumps(invalid_data))
+
+    manager = ApplianceManager()
+    with caplog.at_level(logging.WARNING, logger="gns3server.controller.appliance_manager"):
+        manager.load_appliances()
+
+    assert appliance_data["appliance_id"] in manager._appliances
+    warnings = [record for record in caplog.records if "Cannot load appliance file" in record.getMessage()]
+    assert len(warnings) == 1
+    assert str(custom_dir / "invalid.gns3a") in warnings[0].getMessage()
