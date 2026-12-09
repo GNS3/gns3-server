@@ -490,6 +490,8 @@ class DockerPropertiesV8(BaseModel):
     symbol: Optional[str] = Field(None, title="Symbol of the template")
     image: str = Field(..., title="Docker image")
     adapters: Optional[int] = Field(None, title="Number of ethernet adapters")
+    memory: Optional[int] = Field(None, title="Maximum amount of memory the container can use in MB (0 = unlimited)")
+    cpus: Optional[float] = Field(None, title="Maximum amount of CPU resources the container can use (0 = unlimited)")
     start_command: Optional[str] = Field(
         None, title="Command executed when the container start. Empty will use the default"
     )
@@ -667,9 +669,9 @@ class ApplianceVersionCreateV1_6(ApplianceVersion):
 
 
 class ApplianceVersionCreateV8(ApplianceVersionV8):
-    """Request body to add a version to an appliance with registry version 8"""
+    """Request body to add a version to an appliance with registry version 8 or 9 (v9 uses the v8 format)"""
 
-    registry_version: Literal[8] = Field(
+    registry_version: Literal[8, 9] = Field(
         8, title="Version of the registry compatible with the appliance receiving the version"
     )
 
@@ -749,9 +751,9 @@ class ApplianceV1_6(BaseModel):
 
 
 class ApplianceV8(BaseModel):
-    """GNS3 Appliance model for registry version 8"""
+    """GNS3 Appliance model for registry version 8 and 9 (v9 uses the v8 format)"""
 
-    registry_version: Literal[8] = Field(
+    registry_version: Literal[8, 9] = Field(
         ...,
         title="Version of the registry compatible with this appliance (version >=8 introduced breaking changes)",
     )
@@ -806,7 +808,8 @@ ApplianceUnion = Annotated[
     Discriminator("registry_version"),
 ]
 """
-Discriminated union type supporting both registry versions 1-6 and 8.
+Discriminated union type supporting registry versions 1-6 and 8-9
+(version 9 uses the version 8 format).
 Uses registry_version field to automatically route to correct model.
 """
 
