@@ -38,6 +38,7 @@ The class is adapted from the upstream gns3fy project
 service. Modifications must be tested with BOTH gns3-copilot AND MCP.
 """
 
+import logging
 import time
 from typing import Any
 
@@ -45,6 +46,8 @@ import jwt
 import requests
 import urllib3
 from requests import HTTPError
+
+logger = logging.getLogger(__name__)
 
 
 class Gns3Connector:
@@ -199,7 +202,7 @@ class Gns3Connector:
         """
         Refresh the JWT token (for now, just re-authenticate)
         """
-        print("Refreshing v3 API token...")
+        logger.debug("Refreshing v3 API token")
         self._authenticate_v3()
 
     def http_call(
