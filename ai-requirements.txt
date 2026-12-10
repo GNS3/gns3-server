@@ -18,7 +18,7 @@ langgraph-checkpoint-postgres>=3.2.1
 # Only providers declared in gns3server/agent/gns3_copilot/provider_schema.py
 # are exposed to the web UI. Add the matching integration package here
 # when declaring a new provider there.
-langchain-anthropic>=1.7.10
+langchain-anthropic>=1.9.0
 langchain-deepseek>=1.1.1
 langchain-openai>=1.7.3
 langchain-google-genai>=4.4.2
