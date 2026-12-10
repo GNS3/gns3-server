@@ -713,7 +713,7 @@ async def update_marker_definition(
     await project.update_marker_definition(
         name=def_name,
         bpf=def_data.bpf if def_data.bpf else None,
-        tag=def_data.tag,
+        tag=def_data.tag if "tag" in def_data.model_fields_set else _UNSET,
         direction=def_data.direction if "direction" in def_data.model_fields_set else _UNSET,
         color=def_data.color,
         highlight_duration=def_data.highlight_duration,

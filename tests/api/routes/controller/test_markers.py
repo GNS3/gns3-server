@@ -25,6 +25,7 @@ import pytest
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
+from gns3server.controller.link import _UNSET
 from gns3server.controller.project import Project
 from gns3server.controller.udp_link import UDPLink
 from tests.utils import asyncio_patch
@@ -199,6 +200,7 @@ class TestMarkerRoutes:
         _, kwargs = mock.call_args
         assert kwargs["bpf"] == "udp port 53"
         assert kwargs["highlight_duration"] == 1500
+        assert kwargs["tag"] is _UNSET
 
     async def test_update_inherited_marker_rejected(self, app: FastAPI, client: AsyncClient, project: Project) -> None:
 

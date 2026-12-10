@@ -1131,7 +1131,7 @@ class UDPLink(Link):
         self,
         name,
         bpf=None,
-        tag=None,
+        tag=_UNSET,
         enabled=None,
         direction=_UNSET,
         color=None,
@@ -1148,7 +1148,7 @@ class UDPLink(Link):
 
         :param name: filter name to update
         :param bpf: new BPF expression (None = keep existing)
-        :param tag: new tag id (None = keep existing)
+        :param tag: new tag id (omitted = keep existing, None = clear)
         :param enabled: toggle (None = keep existing)
         :param color: new hex color (None = keep existing)
         :param highlight_duration: new UI highlight duration in ms (None = keep existing)
@@ -1179,7 +1179,7 @@ class UDPLink(Link):
                 if not result.get("valid"):
                     raise ControllerError(f"Invalid BPF expression: {result.get('error', 'unknown error')}")
             marker_info["bpf"] = bpf
-        if tag is not None:
+        if tag is not _UNSET:
             marker_info["tag"] = tag
         if enabled is not None:
             marker_info["enabled"] = enabled
@@ -1204,7 +1204,7 @@ class UDPLink(Link):
         #   * only enabled changed      → instant toggle (enable_packet_filter)
         #   * only UI fields changed    → nothing to push to uBridge
         if self._created:
-            ubridge_rebuild = (bpf is not None) or (tag is not None) or (direction is not _UNSET)
+            ubridge_rebuild = (bpf is not None) or (tag is not _UNSET) or (direction is not _UNSET)
             capture_node_id = marker_info.get("capture_node_id")
             side = next((s for s in self._nodes if str(s["node"].id) == str(capture_node_id)), None)
             if side is not None:

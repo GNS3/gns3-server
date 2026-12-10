@@ -1532,7 +1532,7 @@ class Project:
 
     @frozen_guard("changing the marker definitions")
     async def update_marker_definition(
-        self, name, bpf=None, tag=None, direction=_UNSET, color=None, highlight_duration=None, data_link_type=_UNSET
+        self, name, bpf=None, tag=_UNSET, direction=_UNSET, color=None, highlight_duration=None, data_link_type=_UNSET
     ):
         """
         Update a marker definition and sync every inherited copy on every link.
@@ -1545,7 +1545,7 @@ class Project:
         if bpf is not None:
             self._validate_marker_definition_bpf(name, bpf)
             d["bpf"] = bpf
-        if tag is not None:
+        if tag is not _UNSET:
             d["tag"] = tag
         if color is not None:
             d["color"] = color
