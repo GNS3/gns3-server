@@ -2365,7 +2365,9 @@ async def device_config_send(
     Device type is read from the 'netmiko_device_type' field of each node's
     template or node. Supported types: cisco_ios_telnet, cisco_xr_telnet,
     gns3_huawei_telnet_ce, gns3_ruijie_telnet, gns3_vpcs_telnet
-    (see GET /v3/netmiko/device_types). Nodes also need console_type 'telnet'.
+    (see GET /v3/netmiko/device_types). Nodes also need console_type 'telnet'
+    or 'docker_exec' (a docker_exec console is a real telnet endpoint on the
+    wire).
 
     Error contract: every failure is reported in-band as an entry with
     status "failed" and an "error" message (per-device entries also carry
@@ -2411,9 +2413,11 @@ async def device_show_run(
     - Each node's template or node must have a supported 'netmiko_device_type'
       set (e.g. 'cisco_ios_telnet'; see GET /v3/netmiko/device_types).
       Nodes without it fail with a per-device error listing the supported types.
-    - Console type must be 'telnet' (the GNS3 'ssh' console type is not a real
-      SSH endpoint; vnc/spice/http/none consoles cannot be automated).
-      Docker/Linux nodes are not supported (use node_console_exec instead).
+    - Console type must be 'telnet' or 'docker_exec' (a docker_exec console
+      is a real telnet endpoint on the wire — vendor NOS Docker nodes work).
+      The GNS3 'ssh' console type is not a real SSH endpoint, and vnc/spice/
+      http/none consoles cannot be automated — for those use node_console_exec
+      or node_file_* tools instead.
 
     Error contract: every failure is reported in-band as an entry with
     status "failed" and an "error" message (per-device entries also carry

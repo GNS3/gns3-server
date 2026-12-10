@@ -74,7 +74,7 @@ def get_device_ports_from_topology(
             }
         }
         Devices that don't exist or missing console_port will not be included.
-        Devices whose console_type is not 'telnet' produce a per-device error:
+        Devices whose console_type is neither 'telnet' nor 'docker_exec' produce a per-device error:
         the device tools need a CLI serial console (the 'ssh' console type is
         a client-side presentation, not an SSH endpoint).
         Nodes whose console is bound on a remote compute also carry a
@@ -113,16 +113,19 @@ def get_device_ports_from_topology(
                 continue
 
             # The device tools dial the console endpoint with Telnet semantics
-            # and need a CLI serial console: only console_type 'telnet' is
-            # supported. GNS3's 'ssh' console type is a client-side
-            # presentation over the same Telnet serial socket, not an SSH
-            # endpoint; console types without a CLI (vnc, spice, http) cannot
-            # be automated at all.
+            # and need a CLI serial console: only console_type 'telnet' or
+            # 'docker_exec' is supported. GNS3's 'ssh' console type is a
+            # client-side presentation over the same Telnet serial socket, not
+            # an SSH endpoint; console types without a CLI (vnc, spice, http)
+            # cannot be automated at all. A 'docker_exec' console (vendor NOS
+            # Docker nodes) IS a real telnet endpoint on the wire: an
+            # AsyncioTelnetServer bridges the docker exec pty, so Netmiko
+            # dials it like any other telnet console.
             console_type = node_info.get("console_type")
-            if console_type is not None and console_type != "telnet":
+            if console_type is not None and console_type not in ("telnet", "docker_exec"):
                 error_msg = (
                     f"Device '{device_name}': the Netmiko device tools require console_type 'telnet' "
-                    f"(this node uses '{console_type}'). "
+                    f"or 'docker_exec' (this node uses '{console_type}'). "
                     f"The GNS3 'ssh' console type is not a real SSH endpoint, and console types "
                     f"without a CLI (vnc, spice, http) cannot be automated."
                 )
