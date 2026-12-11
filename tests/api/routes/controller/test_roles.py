@@ -66,6 +66,7 @@ class TestRolesRoutes:
         update_role = {"name": "Hackers"}
         response = await client.put(app.url_path_for("update_role", role_id=role_in_db.role_id), json=update_role)
         assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.json()["message"] == "Built-in role 'User' cannot be updated"
 
     async def test_delete_role(self, app: FastAPI, client: AsyncClient, db_session: AsyncSession) -> None:
 
@@ -82,6 +83,7 @@ class TestRolesRoutes:
         role_in_db = await rbac_repo.get_role_by_name("Administrator")
         response = await client.delete(app.url_path_for("delete_role", role_id=role_in_db.role_id))
         assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.json()["message"] == "Built-in role 'Administrator' cannot be deleted"
 
 
 class TestRolesPrivilegesRoutes:
