@@ -67,6 +67,14 @@ class VendorDockerVM(DockerVM):
       simulator, and gives up after a 300 s timeout when none are up).
       GNS3's carrier semantics are untouched — the guest end is raised, the
       root-namespace end stays down until a link attaches.
+    * ``extra_hosts`` (node/template property) — honored on skip_init
+      containers too. Docker does not generate /etc/hosts for containers
+      created with ``NetworkDisabled`` (GNS3's default: it wires the
+      adapters itself), so the file would be whatever the image ships — an
+      empty file on buildah-built images (Juniper cJunosEvolved), leaving
+      "localhost" unresolvable. When set, GNS3 writes what init.sh writes
+      for standard containers plus the extra hosts entries and binds it at
+      /etc/hosts.
     * ``GNS3_CONSOLE_CMD=/opt/srlinux/bin/sr_cli`` — command run inside the
       container by the ``docker_exec`` console (defaults to ``/bin/sh``).
     * ``GNS3_CONSOLE_RESIZE=0`` — ignore client-driven console resizes
@@ -196,7 +204,44 @@ class VendorDockerVM(DockerVM):
         shutil.rmtree(os.path.join(self.working_dir, "etc", "network"), ignore_errors=True)
         with contextlib.suppress(OSError):
             os.rmdir(os.path.join(self.working_dir, "etc"))
+
+        # Docker skips its managed /etc/hosts generation for containers
+        # created with NetworkDisabled (GNS3's default: it wires the adapters
+        # itself), so a skip_init container sees the image's own file — empty
+        # on buildah-built images (Juniper cJunosEvolved): "localhost" does
+        # not resolve, and the GNS3_EXTRA_HOSTS environment has no init.sh
+        # left to consume it. Write what init.sh would have written and bind
+        # it at /etc/hosts (writable, like the file init.sh creates).
+        if self._extra_hosts:
+            hosts_path = os.path.join(self.working_dir, "hosts")
+            with open(hosts_path, "w", encoding="utf-8") as f:
+                f.write(self._skip_init_hosts_content())
+            binds.append({"Type": "bind", "Source": hosts_path, "Target": "/etc/hosts"})
+
         return binds
+
+    def _skip_init_hosts_content(self):
+        """
+        The /etc/hosts content init.sh writes for standard containers
+        (resources/init.sh ``[ -s /etc/hosts ]`` block) plus the extra hosts
+        entries, for skip_init containers that declare ``extra_hosts``.
+        """
+
+        lines = [
+            f"127.0.1.1\t{self._name}",
+            "127.0.0.1\tlocalhost",
+            "::1\tlocalhost ip6-localhost ip6-loopback",
+            "fe00::0\tip6-localnet",
+            "ff00::0\tip6-mcastprefix",
+            "ff02::1\tip6-allnodes",
+            "ff02::2\tip6-allrouters",
+        ]
+        extra = self._format_extra_hosts(self._extra_hosts)
+        if extra:
+            lines.append("# GNS3_EXTRA_HOSTS_START")
+            lines.extend(extra.splitlines())
+            lines.append("# GNS3_EXTRA_HOSTS_END")
+        return "\n".join(lines) + "\n"
 
     def _prepare_init_and_interface_env(self, params):
         """

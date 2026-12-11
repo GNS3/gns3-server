@@ -347,6 +347,90 @@ async def test_create_keeps_etc_network_without_skip_init(compute_project, manag
             assert "/gns3volumes/etc/network" not in targets
 
 
+@pytest.mark.asyncio
+async def test_create_skip_init_with_extra_hosts_binds_etc_hosts(compute_project, manager):
+    """skip_init + extra_hosts: docker skips its managed /etc/hosts when the
+    container is created with NetworkDisabled, so GNS3 must bind one at
+    /etc/hosts with the init.sh block plus the extra hosts entries."""
+
+    response = _create_response(None)
+    seed_proc = MagicMock()
+    seed_proc.communicate = AsyncioMagicMock(return_value=(b"seedcid", b""))
+    seed_proc.returncode = 0
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "cjunosevolved"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            with patch("asyncio.subprocess.create_subprocess_exec", return_value=seed_proc):
+                vm = VendorDockerVM(
+                    "cjunos-1",
+                    str(uuid.uuid4()),
+                    compute_project,
+                    manager,
+                    "cjunosevolved:26.2R1.7-EVO",
+                    console_type="docker_exec",
+                    environment="GNS3_SKIP_INIT=1",
+                    extra_hosts="localhost:127.0.0.1\ngns3host:10.0.0.1",
+                )
+                await vm.create()
+                sent = mock.call_args.kwargs["data"]
+                hosts_mounts = [m for m in sent["HostConfig"]["Mounts"] if m["Target"] == "/etc/hosts"]
+                assert len(hosts_mounts) == 1
+                content = open(hosts_mounts[0]["Source"]).read()
+                assert "127.0.1.1\tcjunos-1" in content
+                assert "127.0.0.1\tlocalhost" in content
+                assert "10.0.0.1\tgns3host" in content
+                assert "# GNS3_EXTRA_HOSTS_START" in content
+
+
+@pytest.mark.asyncio
+async def test_create_skip_init_without_extra_hosts_does_not_bind_etc_hosts(compute_project, manager):
+
+    response = _create_response(None)
+    seed_proc = MagicMock()
+    seed_proc.communicate = AsyncioMagicMock(return_value=(b"seedcid", b""))
+    seed_proc.returncode = 0
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "srlinux"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            with patch("asyncio.subprocess.create_subprocess_exec", return_value=seed_proc):
+                vm = VendorDockerVM(
+                    "srlinux-1",
+                    str(uuid.uuid4()),
+                    compute_project,
+                    manager,
+                    "srlinux:latest",
+                    console_type="docker_exec",
+                    environment="GNS3_SKIP_INIT=1",
+                )
+                await vm.create()
+                # the bind only happens when the user opted into extra_hosts
+                sent = mock.call_args.kwargs["data"]
+                assert not any(m["Target"] == "/etc/hosts" for m in sent["HostConfig"]["Mounts"])
+                assert not os.path.exists(os.path.join(vm.working_dir, "hosts"))
+
+
+@pytest.mark.asyncio
+async def test_create_with_init_keeps_env_delivery_for_extra_hosts(compute_project, manager):
+    """With init.sh in the path, extra_hosts keeps the historical delivery
+    (GNS3_EXTRA_HOSTS env consumed by init.sh): no /etc/hosts bind."""
+
+    response = _create_response(None)
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "srlinux"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = VendorDockerVM(
+                "srlinux-1",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "srlinux:latest",
+                console_type="docker_exec",
+                extra_hosts="gns3host:10.0.0.1",
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert not any(m["Target"] == "/etc/hosts" for m in sent["HostConfig"]["Mounts"])
+            env = [v for v in sent["Env"] if v.startswith("GNS3_EXTRA_HOSTS=")]
+            assert env and "10.0.0.1\tgns3host" in env[0]
+
+
 # ---------------------------------------------------------------------------
 # Interface renaming (_get_container_ifname / move_to_ns)
 # ---------------------------------------------------------------------------
