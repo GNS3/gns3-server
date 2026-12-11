@@ -255,6 +255,21 @@ class TestVPCSNodesRoutes:
                 assert mock.called
                 assert "test.pcap" in response.json()["pcap_file_path"]
 
+    @pytest.mark.parametrize("capture_file_name", ["../../evil.pcap", "/tmp/evil.pcap"])
+    async def test_vpcs_start_capture_refuses_path(
+        self, app: FastAPI, compute_client: AsyncClient, vm: dict, capture_file_name: str
+    ) -> None:
+
+        url = app.url_path_for(
+            "compute:start_vpcs_node_capture",
+            project_id=vm["project_id"],
+            node_id=vm["node_id"],
+            adapter_number="0",
+            port_number="0",
+        )
+        response = await compute_client.post(url, json={"capture_file_name": capture_file_name})
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
     async def test_vpcs_stop_capture(self, app: FastAPI, compute_client: AsyncClient, vm: dict) -> None:
 
         url = app.url_path_for(
