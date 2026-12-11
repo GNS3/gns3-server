@@ -52,9 +52,11 @@ _COMPRESSION_MAGICS = (
 )
 
 # Entries of a docker save archive: layer directories named by the 64 hex
-# characters of their content hash, the files stored under them, and the
-# blobs/ tree of an OCI layout. No rootfs tarball carries such paths.
-_SAVE_HASH_ENTRY_RE = re.compile(r"^[0-9a-f]{64}(/|$)")
+# characters of their content hash, the files stored under them, the
+# top-level <hash>.tar / <hash>.json blobs of the buildah/podman layout
+# (Juniper cJunosEvolved for example), and the blobs/ tree of an OCI
+# layout. No rootfs tarball carries such paths.
+_SAVE_HASH_ENTRY_RE = re.compile(r"^[0-9a-f]{64}(/|\.tar$|\.json$|$)")
 
 # Both formats show their signature within the first entries: stop sniffing
 # after this much decompressed data and fall back on what was seen.

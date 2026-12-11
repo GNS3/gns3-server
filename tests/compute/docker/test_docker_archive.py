@@ -182,6 +182,38 @@ async def test_detects_oci_image_layout():
     assert fmt == DOCKER_SAVE
 
 
+def fake_buildah_archive() -> bytes:
+    """A tar shaped like a buildah/podman docker-save archive (Juniper
+    cJunosEvolved): the layer blob and the config sit at the TOP LEVEL as
+    <64hex>.tar / <64hex>.json files, not under <64hex>/ directories."""
+
+    layer_id = "d" * 64
+    config_id = "e" * 64
+    manifest = json.dumps(
+        [{"Config": f"{config_id}.json", "RepoTags": ["cjunosevolved:26.2R1.7-EVO"], "Layers": [f"{layer_id}.tar"]}]
+    )
+    return make_tar(
+        [
+            (layer_id + ".tar", "file", b"x" * (4 * 1024 * 1024)),  # big first entry
+            (config_id + ".json", "file", json.dumps({"config": {}})),
+            ("manifest.json", "file", manifest),
+            ("repositories", "file", json.dumps({"cjunosevolved": {"26.2R1.7-EVO": layer_id}})),
+        ]
+    )
+
+
+async def test_detects_buildah_top_level_layout():
+    # the first entry is a huge <hash>.tar blob: the name alone must decide
+    # the format before the sniff limit is reached (the entry is never read)
+    fmt, _ = await detect(fake_buildah_archive())
+    assert fmt == DOCKER_SAVE
+
+
+async def test_detects_gzip_compressed_buildah_top_level_layout():
+    fmt, _ = await detect(gzip.compress(fake_buildah_archive()))
+    assert fmt == DOCKER_SAVE
+
+
 async def test_detects_docker_export_rootfs_without_dot_slash_prefix():
     fmt, _ = await detect(fake_export_rootfs())
     assert fmt == ROOTFS
