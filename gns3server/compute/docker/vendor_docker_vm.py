@@ -59,6 +59,14 @@ class VendorDockerVM(DockerVM):
       no post-start mount pass that could race the NOS reading its config.
     * ``GNS3_INTERFACE_NAMES=mgmt0,e1-1,e1-2`` — rename injected interfaces
       (adapter order) instead of default ``eth{N}``.
+    * ``GNS3_RAISE_INTERFACES=1`` — set each injected interface admin-up
+      inside the container as soon as it lands in the namespace. For images
+      that never raise their ports themselves and count on the deployment
+      tool to do it (Juniper cJunosEvolved: its entrypoint scans for ``UP``
+      flags while collecting the WAN ports it hands to the data-plane
+      simulator, and gives up after a 300 s timeout when none are up).
+      GNS3's carrier semantics are untouched — the guest end is raised, the
+      root-namespace end stays down until a link attaches.
     * ``GNS3_CONSOLE_CMD=/opt/srlinux/bin/sr_cli`` — command run inside the
       container by the ``docker_exec`` console (defaults to ``/bin/sh``).
     * ``GNS3_CONSOLE_RESIZE=0`` — ignore client-driven console resizes
@@ -91,6 +99,9 @@ class VendorDockerVM(DockerVM):
         super().__init__(*args, **kwargs)
 
         self._console_exec_writer = None
+        # One warning per start sequence when the raise exec fails (an image
+        # without the `ip` binary would otherwise spam one line per adapter).
+        self._raise_interfaces_warned = False
         # Parsed eagerly so _get_container_ifname can return the right name,
         # and re-parsed on every create() so a PUT to the node's environment
         # takes effect on the next (re)create instead of the next reload.
@@ -104,6 +115,7 @@ class VendorDockerVM(DockerVM):
 
         self._gns3_init = True
         self._interface_names = []
+        self._raise_interfaces = False
         self._console_cmd = None
         self._console_resize = True
         self._stop_timeout = 60
@@ -116,6 +128,8 @@ class VendorDockerVM(DockerVM):
                     self._gns3_init = _line.split("=", 1)[1].strip().lower() not in ("1", "true", "yes")
                 elif _line.startswith("GNS3_INTERFACE_NAMES="):
                     self._interface_names = [n.strip() for n in _line.split("=", 1)[1].split(",") if n.strip()]
+                elif _line.startswith("GNS3_RAISE_INTERFACES="):
+                    self._raise_interfaces = _line.split("=", 1)[1].strip().lower() in ("1", "true", "yes")
                 elif _line.startswith("GNS3_CONSOLE_CMD="):
                     self._console_cmd = _line.split("=", 1)[1].strip()
                 elif _line.startswith("GNS3_CONSOLE_RESIZE="):
@@ -208,6 +222,63 @@ class VendorDockerVM(DockerVM):
         if self._interface_names and adapter_number < len(self._interface_names):
             return self._interface_names[adapter_number]
         return f"eth{adapter_number}"
+
+    async def _create_veth(self, adapter_number, port_number=0):
+        """
+        Override: with GNS3_RAISE_INTERFACES, set the freshly injected
+        interface admin-up inside the container namespace (see the knob in
+        the class docstring). The root-namespace end is left alone, so the
+        carrier stays off until a link attaches.
+        """
+        await super()._create_veth(adapter_number, port_number)
+        if self._raise_interfaces:
+            await self._raise_container_interface(self._get_container_ifname(adapter_number))
+
+    async def _raise_container_interface(self, ifname):
+        """
+        Raise one injected interface inside the container, through the Docker
+        exec API (the interface's veth end already lives in the container's
+        namespace, where uBridge cannot reach it).
+
+        Fail-soft: a missing ``ip`` binary or a transient daemon error logs a
+        warning (once per start) and continues — the knob's consumers (NOS
+        entrypoints that scan for UP flags) surface the consequence
+        themselves, and a failed node start would hide the actual boot logs.
+        """
+        process = await asyncio.subprocess.create_subprocess_exec(
+            "docker",
+            "exec",
+            "-u",
+            "root",
+            self._cid,
+            "ip",
+            "link",
+            "set",
+            ifname,
+            "up",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with asyncio.timeout(30):
+                _, stderr = await process.communicate()
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            log.warning("Timed out raising interface '%s' in container '%s'", ifname, self._name)
+            return
+        if process.returncode != 0:
+            detail = stderr.decode(errors="replace").strip() or f"exit code {process.returncode}"
+            if self._raise_interfaces_warned:
+                log.debug("Could not raise interface '%s' in container '%s': %s", ifname, self._name, detail)
+            else:
+                self._raise_interfaces_warned = True
+                log.warning(
+                    "Could not raise interface '%s' in container '%s': %s (does the image ship the 'ip' binary?)",
+                    ifname,
+                    self._name,
+                    detail,
+                )
 
     def _unix_socket_host_dir(self):
         """

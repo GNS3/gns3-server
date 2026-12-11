@@ -157,6 +157,26 @@ def test_env_interface_names(compute_project, manager):
     assert vm._interface_names == ["mgmt0", "e1-1", "e1-2", "e1-3"]
 
 
+def test_env_raise_interfaces(compute_project, manager):
+
+    for value in ("1", "true", "yes"):
+        vm = _make_vm(compute_project, manager, environment=f"GNS3_RAISE_INTERFACES={value}")
+        assert vm._raise_interfaces is True, value
+
+
+def test_env_raise_interfaces_absent_defaults_off(compute_project, manager):
+
+    vm = _make_vm(compute_project, manager, environment="FOO=bar")
+    assert vm._raise_interfaces is False
+
+
+def test_env_raise_interfaces_disabled_by_explicit_value(compute_project, manager):
+
+    for value in ("0", "false", "no", ""):
+        vm = _make_vm(compute_project, manager, environment=f"GNS3_RAISE_INTERFACES={value}")
+        assert vm._raise_interfaces is False, value
+
+
 def test_env_console_cmd(compute_project, manager):
 
     vm = _make_vm(compute_project, manager, environment="GNS3_CONSOLE_CMD=/opt/srlinux/bin/sr_cli")
@@ -356,6 +376,70 @@ async def test_move_to_ns_falls_back_to_eth(compute_project, manager):
     await vm._add_ubridge_connection(nio, 1)
     move_calls = [c for c in vm._ubridge_hypervisor.method_calls if "move_to_ns" in str(c)]
     assert call.send(f"docker move_to_ns {vm._veth_names(1, 0)[1]} 42 eth1") in move_calls
+
+
+# ---------------------------------------------------------------------------
+# GNS3_RAISE_INTERFACES — raise injected interfaces inside the container
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_raise_interfaces_execs_ip_link_set_up(compute_project, manager):
+    """Each injected interface is raised inside the container with
+    `ip link set <ifname> up` (guest end only; carrier semantics untouched)."""
+
+    vm = _make_vm(
+        compute_project,
+        manager,
+        environment="GNS3_SKIP_INIT=1\nGNS3_RAISE_INTERFACES=1\nGNS3_INTERFACE_NAMES=mgmt0,eth4,eth5,eth6",
+    )
+    vm._ubridge_hypervisor = MagicMock()
+    vm._namespace = 42
+    nio = manager.create_nio({"type": "nio_udp", "lport": 4242, "rport": 4343, "rhost": "127.0.0.1"})
+
+    proc = MagicMock()
+    proc.communicate = AsyncioMagicMock(return_value=(None, b""))
+    proc.returncode = 0
+
+    with patch("asyncio.subprocess.create_subprocess_exec", return_value=proc) as mock_exec:
+        await vm._add_ubridge_connection(nio, 0)
+        await vm._add_ubridge_connection(nio, 1)
+        assert mock_exec.call_count == 2
+        argvs = [c.args for c in mock_exec.call_args_list]
+        assert argvs[0] == ("docker", "exec", "-u", "root", vm._cid, "ip", "link", "set", "mgmt0", "up")
+        assert argvs[1] == ("docker", "exec", "-u", "root", vm._cid, "ip", "link", "set", "eth4", "up")
+
+
+@pytest.mark.asyncio
+async def test_raise_interfaces_failure_is_soft(compute_project, manager):
+    """A failing raise exec (no `ip` binary, daemon hiccup) must not fail the
+    node start: log and continue."""
+
+    vm = _make_vm(compute_project, manager, environment="GNS3_SKIP_INIT=1\nGNS3_RAISE_INTERFACES=1")
+    vm._ubridge_hypervisor = MagicMock()
+    vm._namespace = 42
+    nio = manager.create_nio({"type": "nio_udp", "lport": 4242, "rport": 4343, "rhost": "127.0.0.1"})
+
+    proc = MagicMock()
+    proc.communicate = AsyncioMagicMock(return_value=(None, b"exec: ip: not found\n"))
+    proc.returncode = 127
+
+    with patch("asyncio.subprocess.create_subprocess_exec", return_value=proc):
+        await vm._add_ubridge_connection(nio, 0)  # must not raise
+
+
+@pytest.mark.asyncio
+async def test_raise_interfaces_off_never_execs(compute_project, manager):
+    """Without the knob the veth path never spawns a docker exec."""
+
+    vm = _make_vm(compute_project, manager)  # no RAISE_INTERFACES knob
+    vm._ubridge_hypervisor = MagicMock()
+    vm._namespace = 42
+    nio = manager.create_nio({"type": "nio_udp", "lport": 4242, "rport": 4343, "rhost": "127.0.0.1"})
+
+    with patch("asyncio.subprocess.create_subprocess_exec") as mock_exec:
+        await vm._add_ubridge_connection(nio, 0)
+        mock_exec.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
