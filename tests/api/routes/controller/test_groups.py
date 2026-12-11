@@ -71,6 +71,7 @@ class TestGroupRoutes:
             app.url_path_for("update_user_group", user_group_id=group_in_db.user_group_id), json=update_group
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.json()["message"] == "Built-in user group 'Administrators' name cannot be changed"
 
     async def test_delete_group(self, app: FastAPI, client: AsyncClient, db_session: AsyncSession) -> None:
 
@@ -85,6 +86,7 @@ class TestGroupRoutes:
         group_in_db = await user_repo.get_user_group_by_name("Administrators")
         response = await client.delete(app.url_path_for("delete_user_group", user_group_id=group_in_db.user_group_id))
         assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.json()["message"] == "Built-in user group 'Administrators' cannot be deleted"
 
     async def test_delete_group_removes_ace_on_group_path(
         self, app: FastAPI, client: AsyncClient, db_session: AsyncSession

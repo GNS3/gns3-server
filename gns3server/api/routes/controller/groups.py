@@ -114,7 +114,7 @@ async def update_user_group(
     # editable: they are the natural place to set a limit for the default
     # "Users" group everyone is created into.
     if user_group.is_builtin and "name" in user_group_update.model_fields_set:
-        raise ControllerForbiddenError(f"Built-in user group '{user_group_id}' name cannot be changed")
+        raise ControllerForbiddenError(f"Built-in user group '{user_group.name}' name cannot be changed")
 
     return await users_repo.update_user_group(user_group_id, user_group_update)
 
@@ -138,7 +138,7 @@ async def delete_user_group(
         raise ControllerNotFoundError(f"User group '{user_group_id}' not found")
 
     if user_group.is_builtin:
-        raise ControllerForbiddenError(f"Built-in user group '{user_group_id}' cannot be deleted")
+        raise ControllerForbiddenError(f"Built-in user group '{user_group.name}' cannot be deleted")
 
     success = await users_repo.delete_user_group(user_group_id)
     if not success:
