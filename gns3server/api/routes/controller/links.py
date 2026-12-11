@@ -34,6 +34,7 @@ from gns3server.agent.web_wireshark.manager import WebWiresharkManager
 from gns3server.api.openapi import PCAP_MEDIA_TYPE, binary_response
 from gns3server.controller import Controller
 from gns3server.controller.controller_error import (
+    ControllerBadRequestError,
     ControllerError,
     ControllerNotFoundError,
     controller_error_status_code,
@@ -322,6 +323,10 @@ async def start_capture(
 
     Required privilege: Link.Capture
     """
+
+    name = capture_data.capture_file_name
+    if name and ("/" in name or "\\" in name or name in (".", "..")):
+        raise ControllerBadRequestError(f"Invalid capture file name '{name}': enter a file name, not a path")
 
     # Extract JWT token from Authorization header
     auth_header = http_request.headers.get("Authorization", "")

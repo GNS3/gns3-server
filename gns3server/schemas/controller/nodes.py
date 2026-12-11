@@ -18,7 +18,7 @@ from enum import StrEnum
 from typing import List, Optional, Union
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..common import ConsoleType, CustomAdapter, ErrorMessage, NodeStatus
 from ..update import PartialUpdateModel
@@ -84,6 +84,14 @@ class NodeCapture(BaseModel):
 
     capture_file_name: str
     data_link_type: Optional[DataLinkType] = None
+
+    @field_validator("capture_file_name")
+    @classmethod
+    def validate_capture_file_name(cls, v: str) -> str:
+        # the file is written in the project captures directory
+        if "/" in v or "\\" in v or v in ("", ".", ".."):
+            raise ValueError("must be a file name, not a path")
+        return v
 
 
 class NodePort(BaseModel):
