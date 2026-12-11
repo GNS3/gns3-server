@@ -818,8 +818,13 @@ class _LazyExecTelnetServer(AsyncioTelnetServer):
             # a real terminal.
             if not self._upstream_alive():
                 log.info(f"{self._log_name}: client connected, (re)creating exec")
-                # close a half-dead writer before replacing it
-                if self._writer is not None and not self._writer.is_closing():
+                # close the old writer unconditionally before replacing it: a
+                # writer that already reports closing may still own a live
+                # docker exec process (a console command that never exits —
+                # a serial relay for example) whose lingering connection
+                # holds resources the new exec needs; a single-client qemu
+                # serial socket locks every later session out with silence.
+                if self._writer is not None:
                     with contextlib.suppress(Exception):
                         self._writer.close()
                 try:

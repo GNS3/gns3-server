@@ -951,6 +951,24 @@ async def test_reconnect_closes_half_dead_writer(compute_project, manager):
 
 
 @pytest.mark.asyncio
+async def test_reconnect_closes_already_closing_writer(compute_project, manager):
+    """An already-closing writer must be closed too (regression: the old
+    guard skipped it, leaving the old docker exec process alive — a serial
+    relay that never exits then keeps holding the upstream, e.g. qemu's
+    single-client serial socket, and every recreated session sits silent)."""
+
+    srv = _make_lazy_server(compute_project, manager)
+    srv._exec_id = "old-exec"
+    srv._writer = _dead_writer()  # reports closing — previously skipped
+    srv._broadcast_task = MagicMock()
+    srv._broadcast_task.done.return_value = True
+
+    await srv.client_connected_hook()
+    srv._writer.close.assert_called_once()
+    srv._create_exec.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_create_exec_cmd_has_no_while_true(compute_project, manager):
     """The command must NOT be wrapped in a while-true loop (regression guard:
     while-true restarts the CLI with no client to answer CPR → blank screen)."""
