@@ -1199,6 +1199,13 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             os.makedirs(os.path.dirname(host_path), exist_ok=True)
             with open(host_path, "w") as f:
                 f.write(content)
+            # injected files may be scripts that the image's own entrypoint
+            # or init scripts execute in place (a first-boot helper, an init.d
+            # service wrapper...): without the exec bit the kernel refuses the
+            # direct invocation and the container boots without its payload.
+            # 0755 is intentional: the file is a container-bound asset, not a
+            # host secret
+            os.chmod(host_path, 0o755)  # noqa: S103
             binds.append(
                 {
                     "Type": "bind",

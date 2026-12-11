@@ -364,6 +364,11 @@ async def test_create_with_extra_configs(compute_project, manager):
             assert injected[0]["ReadOnly"] is True
             with open(injected[0]["Source"]) as f:
                 assert f.read() == "username clab\n!\nend"
+            # injected files may be scripts the image's entrypoint executes
+            # in place: they must carry the exec bit
+            import stat
+
+            assert stat.S_IMODE(os.stat(injected[0]["Source"]).st_mode) == 0o755
 
 
 @pytest.mark.asyncio
