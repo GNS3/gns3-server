@@ -564,7 +564,7 @@ class Link:
         self,
         name,
         bpf=None,
-        tag=None,
+        tag=_UNSET,
         enabled=None,
         direction=_UNSET,
         color=None,

@@ -593,7 +593,7 @@ async def update_marker(marker_name: str, marker_data: schemas.MarkerUpdate, lin
     await link.update_marker(
         name=marker_name,
         bpf=marker_data.bpf if marker_data.bpf else None,
-        tag=marker_data.tag,
+        tag=marker_data.tag if "tag" in marker_data.model_fields_set else _UNSET,
         direction=marker_data.direction if "direction" in marker_data.model_fields_set else _UNSET,
         color=marker_data.color,
         enabled=marker_data.enabled,
