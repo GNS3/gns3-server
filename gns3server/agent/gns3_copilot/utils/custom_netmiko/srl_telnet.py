@@ -59,6 +59,7 @@ Device Type: gns3_nokia_srl_telnet
 import importlib
 import logging
 import re
+import time
 from io import StringIO
 
 from netmiko.nokia.nokia_srl import NokiaSrlSSH
@@ -228,23 +229,28 @@ class SRLTelnetConnection(NokiaSrlSSH):
     # passed as buffered_io, reachable as session_log.session_log), so
     # the slice helpers flush first, then cut the sink.
 
-    def _transcript_flush(self) -> None:
-        """Push any staged bytes into the in-memory session log sink."""
-        if self.session_log:
-            self.session_log.flush()
+    def _memory_sink(self):
+        """The in-memory session log sink, or None when the caller
+        supplied their own (e.g. a file session_log for debugging —
+        slicing is impossible there, so the methods degrade to netmiko's
+        stock output instead of crashing)."""
+        sink = self.session_log.session_log if self.session_log else None
+        return sink if hasattr(sink, "getvalue") else None
 
-    def _transcript_slice(self, start: int) -> str:
+    def _transcript_slice(self, start: int, fallback: str = "") -> str:
         """Read the in-memory session log from position ``start``."""
-        if not self.session_log or not self.session_log.session_log:
-            return ""
-        return self.session_log.session_log.getvalue()[start:]
+        sink = self._memory_sink()
+        if sink is None or start < 0:
+            return fallback
+        return sink.getvalue()[start:]
 
     def _transcript_position(self) -> int:
-        """Current write position of the in-memory session log sink."""
-        self._transcript_flush()
-        if not self.session_log or not self.session_log.session_log:
-            return 0
-        return self.session_log.session_log.tell()
+        """Current write position of the in-memory sink; -1 when the
+        transcript is unavailable (caller-supplied file session_log)."""
+        if self.session_log:
+            self.session_log.flush()
+        sink = self._memory_sink()
+        return sink.tell() if sink else -1
 
     def send_config_set(self, config_commands=None, **kwargs) -> str:
         """Push config lines; return the transcript of the interaction.
@@ -255,36 +261,34 @@ class SRLTelnetConnection(NokiaSrlSSH):
         that the window assembly lost.
         """
         start = self._transcript_position()
-        super().send_config_set(config_commands=config_commands, **kwargs)
-        return self._transcript_slice(start)
+        output = super().send_config_set(config_commands=config_commands, **kwargs)
+        return self._transcript_slice(start, fallback=output)
 
-    # The post-commit redraw: the two-line sr_cli prompt. Commit replies
-    # ("Committed ... lines", "Nothing to commit...") are always followed
-    # by this redraw, so waiting for it is a deterministic end-of-commit
-    # marker. It must NOT be read_channel_timing (silence-driven): the
-    # docker_exec console is a shared broadcast, other clients' activity
-    # keeps the channel noisy forever, so a silence loop never sees the
-    # quiet moment it needs and burns its whole absolute timer (measured:
-    # 120 s ReadTimeout on a live web-console session).
-    #
-    # The prompt line is '--{ state }--[ context ]--': the '}--' is
-    # followed by the bracketed browse-context suffix (e.g. }--[  ]-- or
-    # }--[ acl ]--) and never ends at '}--' itself — the first pattern
-    # revision demanded exactly that and never matched once (measured:
-    # 10 s ReadTimeout on every push), so the suffix must be tolerated.
-    COMMIT_REDRAW_PATTERN = r"--\{[^\n]*\}--[^\n]*\nA:[^\n]*#"
+    # Post-commit tail: NO event or silence condition survives on this
+    # console — both were measured to failure. Waiting for the redraw
+    # (read_until_pattern) waits for an event that ALREADY happened: the
+    # stock commit returns on the '#' of the post-commit redraw itself,
+    # so the redraw is consumed before our tail read starts, and on a
+    # quiet console no second redraw ever comes (10 s ReadTimeout). A
+    # silence-driven read (read_channel_timing) never sees the quiet
+    # moment on a shared broadcast console (120 s ReadTimeout). What CAN
+    # still happen is a late-arriving tail — if the stock commit's knife
+    # cut early on a stale '#', the true commit reply trickles in after
+    # return — so finish with a short bounded drain: a few quick reads
+    # that sweep any late bytes into the transcript without waiting for
+    # anything, ~0.3 s total, no exception path.
+    COMMIT_DRAIN_READS = 3
+    COMMIT_DRAIN_DELAY = 0.1
 
     def commit(self) -> str:
-        """Commit ('commit stay'); return the transcript of the commit.
-
-        The trailing read_until_pattern waits for the post-commit
-        redraw so the slice ends on a fresh two-line prompt, not
-        mid-line.
-        """
+        """Commit ('commit stay'); return the transcript of the commit."""
         start = self._transcript_position()
-        super().commit()
-        self.read_until_pattern(pattern=self.COMMIT_REDRAW_PATTERN, read_timeout=10)
-        return self._transcript_slice(start)
+        output = super().commit()
+        if start >= 0:
+            for _ in range(self.COMMIT_DRAIN_READS):
+                time.sleep(self.COMMIT_DRAIN_DELAY)
+                self.read_channel()
+        return self._transcript_slice(start, fallback=output)
 
 
 # Register the custom device type with Netmiko

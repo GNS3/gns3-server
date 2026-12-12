@@ -394,43 +394,44 @@ class TestSRLTranscriptSlices(unittest.TestCase):
         self.assertNotIn("assembled-window-output", out)  # transcript replaces assembly
 
     def test_commit_slice_includes_trailing_redraw(self):
-        """commit()'s slice ends on a fresh two-line prompt: the trailing
-        read_until_pattern redraw is inside the slice."""
+        """commit()'s slice carries the full commit interaction: the
+        stock commit consumes the reply through the post-commit redraw's
+        '#' (that is what makes it return), so reply and redraw are both
+        in the transcript when super() finishes."""
         from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
         instance = self._make_instance()
 
         def fake_commit(self_ignored):
-            instance.session_log.write("commit stay\nCommitted 1 line(s)\n")
+            # what the stock commit consumes in reality: reply + redraw
+            instance.session_log.write(
+                "commit stay\nCommitted 1 line(s).\n\n--{ [FACTORY] + running }--[  ]--\nA:root@srlinux# "
+            )
             return "window-out"
-
-        def fake_tail_read(**kwargs):
-            instance.session_log.write("\n--{ [FACTORY] + running }--[  ]--\nA:root@srlinux# ")
 
         with (
             patch.object(NokiaSrlSSH, "commit", fake_commit),
-            patch.object(self.SRLTelnetConnection, "read_until_pattern", side_effect=fake_tail_read),
+            patch.object(self.SRLTelnetConnection, "read_channel", return_value=""),
         ):
             out = instance.commit()
 
         self.assertIn("Committed 1 line(s)", out)
-        self.assertIn("--{ [FACTORY] + running }", out)  # trailing redraw captured
+        self.assertIn("--{ [FACTORY] + running }", out)
         self.assertNotIn("window-out", out)
 
-    def test_commit_waits_for_redraw_not_silence(self):
-        """The post-commit wait must be pattern-driven (read_until_pattern
-        for the two-line prompt), NOT silence-driven (read_channel_timing):
-        the docker_exec console is a shared broadcast — other clients keep
-        the channel noisy forever, so a silence loop never sees the quiet
-        moment it needs and burns its whole absolute timer (measured: 120s
-        ReadTimeout on a live web-console session)."""
+    def test_commit_tail_is_a_bounded_drain_not_a_wait(self):
+        """The post-commit tail must wait for NOTHING. Event-driven waits
+        (read_until_pattern for the redraw) wait for an event that already
+        happened — the stock commit returns on the redraw's '#', so the
+        redraw is consumed before the tail starts and a quiet console
+        never produces a second one (measured: 10 s ReadTimeout, twice).
+        Silence-driven waits (read_channel_timing) never see quiet on a
+        shared broadcast console (measured: 120 s ReadTimeout). Only a
+        bounded drain — a few quick read_channel sweeps with no event or
+        silence condition — is structurally sound here."""
         from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
         instance = self._make_instance()
-
-        def fake_tail_read(**kwargs):
-            instance.session_log.write("\n--{ candidate }--\nA:root# ")
-            return ""
 
         with (
             patch.object(NokiaSrlSSH, "commit", lambda self_ignored: ""),
@@ -439,32 +440,39 @@ class TestSRLTranscriptSlices(unittest.TestCase):
                 "read_channel_timing",
                 side_effect=AssertionError("commit must not use silence-driven reads on the shared console"),
             ),
-            patch.object(self.SRLTelnetConnection, "read_until_pattern", side_effect=fake_tail_read),
+            patch.object(
+                self.SRLTelnetConnection,
+                "read_until_pattern",
+                side_effect=AssertionError("commit must not wait for events on the shared console"),
+            ),
+            patch.object(self.SRLTelnetConnection, "read_channel", return_value="") as drain_reads,
+        ):
+            instance.commit()
+
+        # bounded: exactly COMMIT_DRAIN_READS quick sweeps, no more
+        self.assertEqual(drain_reads.call_count, self.SRLTelnetConnection.COMMIT_DRAIN_READS)
+
+    def test_commit_drain_sweeps_late_bytes_into_transcript(self):
+        """If the stock commit's knife cut early on a stale '#', the true
+        commit reply trickles in after super() returns — the bounded drain
+        must sweep those late bytes into the transcript so the slice
+        carries them."""
+        from netmiko.nokia.nokia_srl import NokiaSrlSSH
+
+        instance = self._make_instance()
+        late_reply = "All changes have been committed. Starting new transaction.\n"
+
+        def late_arrivals():
+            instance.session_log.write(late_reply)  # bytes land in the log as they arrive
+            return late_reply
+
+        with (
+            patch.object(NokiaSrlSSH, "commit", lambda self_ignored: ""),
+            patch.object(self.SRLTelnetConnection, "read_channel", side_effect=late_arrivals),
         ):
             out = instance.commit()
 
-        self.assertIn("--{ candidate }", out)
-
-    def test_commit_redraw_pattern_matches_verbatim_console_captures(self):
-        """The redraw pattern must match real sr_cli prompt pairs — the
-        '--{ state }--[ context ]--' line carries a bracketed browse-context
-        suffix after '}--' (never ends at '}--' itself). The first pattern
-        revision demanded exactly that and never matched once (measured:
-        10 s ReadTimeout on every push). Verbatim captures follow."""
-        pattern = self.SRLTelnetConnection.COMMIT_REDRAW_PATTERN
-        captures = [
-            # probe capture, factory node, root context
-            "--{ [FACTORY] + candidate private private-root }--[  ]--\nA:root@srlinux# ",
-            # browsed context (acl tree)
-            "--{ + running }--[ acl ]--\nA:root@srlinux# ",
-            # non-factory candidate
-            "--{ * candidate private private-admin }--\nA:ams01# ",
-        ]
-        for capture in captures:
-            self.assertIsNotNone(re.search(pattern, capture), f"pattern must match: {capture!r}")
-        # ANSI tail after the '#' (same line) must not break the match
-        ansi = "--{ [FACTORY] + running }--[  ]--\nA:root@srlinux#\x1b[15D"
-        self.assertIsNotNone(re.search(pattern, ansi))
+        self.assertIn("All changes have been committed", out)
 
     def test_no_double_recording_of_retained_bytes(self):
         """The slice must not contain twice bytes that netmiko retained
