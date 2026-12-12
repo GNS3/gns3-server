@@ -56,6 +56,9 @@ from gns3server.agent.gns3_copilot.utils.command_filter import (
 from gns3server.agent.gns3_copilot.utils.device_configs import (
     merge_duplicate_device_configs,
 )
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
+    NETMIKO_NO_ENABLE_DEVICE_TYPES,
+)
 
 # Explicitly register custom device types to ensure they are available
 # This is a safety measure in case the auto-registration on import doesn't work
@@ -254,11 +257,19 @@ class DeviceShowCommandRunner:
         if not diagnostic_commands:
             return Result(host=task.host, result="No diagnostic commands to execute")
 
+        # Consoles without enable/privileged mode: netmiko's enable()
+        # raises on them (e.g. "ensure you pass the 'secret' argument"),
+        # so gate the flag per console device type.
+        device_type = (
+            task.host.get("connection_options", {}).get("netmiko", {}).get("extras", {}).get("device_type", "")
+        )
+        enable = device_type not in NETMIKO_NO_ENABLE_DEVICE_TYPES
+
         try:
             _result = task.run(
                 task=netmiko_multiline,
                 commands=diagnostic_commands,
-                enable=True,
+                enable=enable,
                 read_timeout=60,
             )
             return Result(host=task.host, result=_result.result)
@@ -283,7 +294,7 @@ class DeviceShowCommandRunner:
                 _result = task.run(
                     task=netmiko_multiline,
                     commands=diagnostic_commands,
-                    enable=True,
+                    enable=enable,
                     read_timeout=60,
                 )
                 return Result(host=task.host, result=_result.result)

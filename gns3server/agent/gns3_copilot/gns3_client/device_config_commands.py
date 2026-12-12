@@ -42,7 +42,7 @@ from netmiko.exceptions import ReadTimeout
 from nornir import InitNornir
 from nornir.core import Nornir
 from nornir.core.task import AggregatedResult, Result, Task
-from nornir_netmiko.tasks import netmiko_send_config
+from nornir_netmiko.tasks import netmiko_multiline, netmiko_send_config
 
 from gns3server.agent.gns3_copilot.gns3_client import get_gns3_server_host
 
@@ -55,6 +55,9 @@ from gns3server.agent.gns3_copilot.utils.command_filter import (
 )
 from gns3server.agent.gns3_copilot.utils.device_configs import (
     merge_duplicate_device_configs,
+)
+from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
+    NETMIKO_NO_ENABLE_DEVICE_TYPES,
 )
 
 # Explicitly register custom device types to ensure they are available
@@ -242,6 +245,39 @@ class DeviceConfigCommandRunner:
 
         return results
 
+    def _send_config_for_device(self, task: Task, config_commands: list[str], enable: bool, device_type: str) -> str:
+        """
+        Push configuration commands for one device and return the output.
+
+        cisco_xr_telnet needs explicit commit semantics: the pushed lines
+        only land in the candidate config (measured on XRd — the tool
+        reported success while "show configuration" had the lines and the
+        running config did not). The session is therefore kept in config
+        mode (exit_config_mode=False — the stock exit path answers "no"
+        to XR's Uncommitted confirm and stays in config), then "commit"
+        applies the candidate and "end" returns to the exec prompt. Both
+        trailing reads use wait-for-quiet timing (commit is slow over
+        console paths), with a wide read_timeout.
+        """
+        if device_type == "cisco_xr_telnet":
+            _result = task.run(
+                task=netmiko_send_config,
+                config_commands=config_commands,
+                enable=enable,
+                exit_config_mode=False,
+            )
+            commit_result = task.run(
+                task=netmiko_multiline,
+                commands=["commit", "end"],
+                use_timing=True,
+                enable=enable,
+                read_timeout=120,
+            )
+            return f"{_result.result}{commit_result.result}"
+
+        _result = task.run(task=netmiko_send_config, config_commands=config_commands, enable=enable)
+        return _result.result
+
     def _run_all_device_configs_with_single_retry(self, task: Task, device_configs_map: dict[str, list[str]]) -> Result:
         """Execute configuration commands with single retry mechanism."""
         device_name = task.host.name
@@ -250,9 +286,17 @@ class DeviceConfigCommandRunner:
         if not config_commands:
             return Result(host=task.host, result="No configuration commands to execute")
 
+        # Consoles without enable/privileged mode: netmiko's enable()
+        # raises on them, and nornir_netmiko's netmiko_send_config
+        # defaults to enable=True — gate the flag per console type.
+        device_type = (
+            task.host.get("connection_options", {}).get("netmiko", {}).get("extras", {}).get("device_type", "")
+        )
+        enable = device_type not in NETMIKO_NO_ENABLE_DEVICE_TYPES
+
         try:
-            _result = task.run(task=netmiko_send_config, config_commands=config_commands)
-            return Result(host=task.host, result=_result.result)
+            output = self._send_config_for_device(task, config_commands, enable=enable, device_type=device_type)
+            return Result(host=task.host, result=output)
 
         except ReadTimeout as e:
             # Log ReadTimeout exception with full details
@@ -271,8 +315,8 @@ class DeviceConfigCommandRunner:
             # Handle Cisco IOSv L2 where '#' prompt char may be delayed,
             # causing Netmiko failures. Implements retry logic.
             if "netmiko_send_config (failed)" in str(e):
-                _result = task.run(task=netmiko_send_config, config_commands=config_commands)
-                return Result(host=task.host, result=_result.result)
+                output = self._send_config_for_device(task, config_commands, enable=enable, device_type=device_type)
+                return Result(host=task.host, result=output)
 
             # Log any other exceptions with full details
             logger.error(

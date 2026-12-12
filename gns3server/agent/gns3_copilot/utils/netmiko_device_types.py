@@ -117,6 +117,16 @@ NETMIKO_DEVICE_TYPE_ALLOWLIST: tuple[NetmikoConsoleDeviceType, ...] = (
 
 SUPPORTED_NETMIKO_DEVICE_TYPES: frozenset[str] = frozenset(entry.name for entry in NETMIKO_DEVICE_TYPE_ALLOWLIST)
 
+# Console device types with no enable/privileged mode. Netmiko's
+# enable() raises on them (no 'secret' argument, wrong prompt
+# semantics), so the device runners must pass enable=False for these.
+NETMIKO_NO_ENABLE_DEVICE_TYPES: frozenset[str] = frozenset(
+    {
+        "gns3_junos_telnet",  # Junos CLI: '>' operational prompt, no enable concept
+        "gns3_srl_telnet",  # SR Linux sr_cli: no enable concept
+    }
+)
+
 
 def is_supported_netmiko_device_type(device_type: str | None) -> bool:
     """
