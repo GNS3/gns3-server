@@ -10,7 +10,7 @@ See LICENSE file for licensing information.
 
 **Netmiko Version:** 4.6.0
 **Generated:** 2026-03-14 13:10:00
-**Last Updated:** 2026-12-12 (Added Junos Evolved `gns3_junos_telnet` and SR Linux `gns3_srl_telnet` support)
+**Last Updated:** 2026-12-12 (Added Junos Evolved, SR Linux and cEOS telnet console support)
 
 ---
 
