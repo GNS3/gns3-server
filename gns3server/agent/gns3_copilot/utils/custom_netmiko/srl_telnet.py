@@ -266,7 +266,13 @@ class SRLTelnetConnection(NokiaSrlSSH):
     # keeps the channel noisy forever, so a silence loop never sees the
     # quiet moment it needs and burns its whole absolute timer (measured:
     # 120 s ReadTimeout on a live web-console session).
-    COMMIT_REDRAW_PATTERN = r"--\{[^\n]*\}--\nA:[^\n]*#"
+    #
+    # The prompt line is '--{ state }--[ context ]--': the '}--' is
+    # followed by the bracketed browse-context suffix (e.g. }--[  ]-- or
+    # }--[ acl ]--) and never ends at '}--' itself — the first pattern
+    # revision demanded exactly that and never matched once (measured:
+    # 10 s ReadTimeout on every push), so the suffix must be tolerated.
+    COMMIT_REDRAW_PATTERN = r"--\{[^\n]*\}--[^\n]*\nA:[^\n]*#"
 
     def commit(self) -> str:
         """Commit ('commit stay'); return the transcript of the commit.

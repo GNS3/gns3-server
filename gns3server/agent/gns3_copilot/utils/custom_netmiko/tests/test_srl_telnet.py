@@ -445,6 +445,27 @@ class TestSRLTranscriptSlices(unittest.TestCase):
 
         self.assertIn("--{ candidate }", out)
 
+    def test_commit_redraw_pattern_matches_verbatim_console_captures(self):
+        """The redraw pattern must match real sr_cli prompt pairs — the
+        '--{ state }--[ context ]--' line carries a bracketed browse-context
+        suffix after '}--' (never ends at '}--' itself). The first pattern
+        revision demanded exactly that and never matched once (measured:
+        10 s ReadTimeout on every push). Verbatim captures follow."""
+        pattern = self.SRLTelnetConnection.COMMIT_REDRAW_PATTERN
+        captures = [
+            # probe capture, factory node, root context
+            "--{ [FACTORY] + candidate private private-root }--[  ]--\nA:root@srlinux# ",
+            # browsed context (acl tree)
+            "--{ + running }--[ acl ]--\nA:root@srlinux# ",
+            # non-factory candidate
+            "--{ * candidate private private-admin }--\nA:ams01# ",
+        ]
+        for capture in captures:
+            self.assertIsNotNone(re.search(pattern, capture), f"pattern must match: {capture!r}")
+        # ANSI tail after the '#' (same line) must not break the match
+        ansi = "--{ [FACTORY] + running }--[  ]--\nA:root@srlinux#\x1b[15D"
+        self.assertIsNotNone(re.search(pattern, ansi))
+
     def test_no_double_recording_of_retained_bytes(self):
         """The slice must not contain twice bytes that netmiko retained
         in _read_buffer and prepended on the next read: netmiko's
