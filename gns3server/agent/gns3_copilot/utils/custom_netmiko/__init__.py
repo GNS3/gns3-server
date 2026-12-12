@@ -39,6 +39,8 @@ Supported Drivers:
 - srl_telnet: SRLTelnetConnection for Nokia SR Linux devices (netmiko's native
   SR Linux sr_cli semantics; telnet login terminator tolerant of the ANSI
   escapes trailing sr_cli prompts)
+- arista_telnet: GNS3AristaTelnet for Arista cEOS devices (disconnect keeps
+  the shared docker_exec console session alive instead of logging the Cli out)
 
 All drivers use 'gns3_' prefix to clearly distinguish them from Netmiko's
 built-in drivers.
@@ -90,4 +92,9 @@ try:
 except Exception as e:
     logger.warning(f"Failed to import SR Linux driver: {e}", exc_info=True)
 
-__all__ = ["huawei_ce", "junos_telnet", "ruijie_telnet", "srl_telnet", "vpcs_telnet"]
+try:
+    from . import arista_telnet
+except Exception as e:
+    logger.warning(f"Failed to import Arista cEOS driver: {e}", exc_info=True)
+
+__all__ = ["arista_telnet", "huawei_ce", "junos_telnet", "ruijie_telnet", "srl_telnet", "vpcs_telnet"]

@@ -73,12 +73,15 @@ NETMIKO_DEVICE_TYPE_ALLOWLIST: tuple[NetmikoConsoleDeviceType, ...] = (
         ),
     ),
     NetmikoConsoleDeviceType(
-        name="arista_eos_telnet",
+        name="gns3_arista_ceos_telnet",
         note=(
-            "Validated in GNS3 labs: Arista cEOS telnet console (docker_exec). "
-            "The template-native arista_eos type is SSH-only and is correctly rejected "
-            "for console automation; use this telnet variant."
+            "GNS3 custom driver. Validated in GNS3 labs: Arista cEOS docker_exec "
+            "telnet console; disconnect keeps the shared console session alive "
+            "(stock cleanup's logout EOFs the exec and drops all attached "
+            "web-console viewers). The template-native arista_eos type is "
+            "SSH-only, correctly rejected for console automation."
         ),
+        custom=True,
     ),
     NetmikoConsoleDeviceType(
         name="gns3_huawei_telnet_ce",

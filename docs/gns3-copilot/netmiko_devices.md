@@ -10,16 +10,16 @@ See LICENSE file for licensing information.
 
 **Netmiko Version:** 4.6.0
 **Generated:** 2026-03-14 13:10:00
-**Last Updated:** 2026-12-12 (Added Junos Evolved, SR Linux and cEOS telnet console support)
+**Last Updated:** 2026-12-13 (Added cEOS `gns3_arista_ceos_telnet` support)
 
 ---
 
 ## Summary
 
-- **Total Device Types:** 368
+- **Total Device Types:** 369
 - **SSH Devices:** 154
-- **Telnet Devices:** 57
-- **Custom Devices:** 5
+- **Telnet Devices:** 58
+- **Custom Devices:** 6
 
 ## Custom GNS3 Drivers
 
@@ -32,6 +32,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | VPCS | `gns3_vpcs_telnet` | VPCS simulator driver with ANSI code stripping |
 | Juniper Junos | `gns3_junos_telnet` | Junos Evolved telnet serial console driver with state-machine login (bootstrap CLI / getty / mgd cold start) |
 | Nokia SR Linux | `gns3_nokia_srl_telnet` | SR Linux (sr_cli) telnet console driver on netmiko's native SR Linux semantics, with ANSI-tail-tolerant telnet login |
+| Arista cEOS | `gns3_arista_ceos_telnet` | cEOS docker_exec console driver; disconnect keeps the shared console session alive |
 
 ## SSH Supported Devices
 
@@ -199,6 +200,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Adtran | `adtran_os_telnet` | Netmiko |
 | Apresia | `apresia_aeos_telnet` | Netmiko |
 | Arista | `arista_eos_telnet` | Netmiko |
+| Arista cEOS | `gns3_arista_ceos_telnet` | Custom ✨ (GNS3 Console) |
 | Aruba | `aruba_procurve_telnet` | Netmiko |
 | Audiocode | `audiocode_66_telnet` | Netmiko |
 | Audiocode | `audiocode_72_telnet` | Netmiko |
