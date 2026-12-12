@@ -218,6 +218,36 @@ class TestGNS3JuniperTelnetLogin(unittest.TestCase):
 
         self.assertIn("root@re0>", out)
 
+    def test_poll_pacing_fixed_not_delay_factor_scaled(self):
+        """netmiko 4.x normalizes delay_factor (1.0 -> 0.1 internally); the
+        poll cadence must stay at the explicit 0.5s, not 0.5*delay_factor
+        (the 50ms collapse killed cold-idle getty logins)."""
+        instance = self.GNS3JuniperTelnet.__new__(self.GNS3JuniperTelnet)
+        instance.host = "127.0.0.1"
+        instance.username = "root"
+        instance.password = "admin@123"  # noqa: S105 -- dummy lab credential
+        instance.RETURN = "\r\n"
+        instance.global_delay_factor = 1.0
+        instance.fast_cli = False
+        # Normalized value, as netmiko 4.x select_delay_factor returns it
+        instance.select_delay_factor = lambda x: 0.1
+
+        replay = [""] * 5 + ["\r\nroot@re0> ", ""]
+        instance.read_channel = lambda: replay.pop(0) if replay else ""
+        instance.write_channel = Mock()
+
+        sleeps = []
+
+        def _record_sleep(seconds):
+            sleeps.append(seconds)
+
+        with patch(f"{MODULE_PATH}.time.sleep", side_effect=_record_sleep):
+            out = instance.telnet_login()
+
+        self.assertIn("root@re0>", out)
+        self.assertTrue(sleeps, "login loop never slept")
+        self.assertTrue(all(s == 0.5 for s in sleeps), sleeps)
+
 
 class TestGNS3JuniperTelnetSessionPrep(unittest.TestCase):
     """session_preparation config-mode escape tests (mocked channel)."""
