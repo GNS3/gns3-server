@@ -15,7 +15,9 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import asyncio
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -24,6 +26,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gns3server.config import Config
+from gns3server.controller import Controller
 from gns3server.db.models import User
 from gns3server.services import auth_service
 from gns3server.services.authentication import DEFAULT_JWT_SECRET_KEY
@@ -74,6 +77,21 @@ class TestControllerRoutes:
 
         response = await client.get(app.url_path_for("statistics"))
         assert response.status_code == status.HTTP_200_OK
+
+    async def test_statistics_skips_a_stalled_compute(
+        self, app: FastAPI, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+
+        async def stall(path: str) -> None:
+            await asyncio.sleep(30)
+
+        stalled = SimpleNamespace(id="stalled", name="stalled", get=stall)
+        monkeypatch.setattr(Controller.instance(), "_computes", {"stalled": stalled})
+        monkeypatch.setattr("gns3server.api.routes.controller.controller.COMPUTE_STATISTICS_TIMEOUT", 0.1)
+
+        response = await client.get(app.url_path_for("statistics"))
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["computes"] == []
 
     async def test_statistics_denied_without_privilege(
         self, app: FastAPI, client: AsyncClient, db_session: AsyncSession
