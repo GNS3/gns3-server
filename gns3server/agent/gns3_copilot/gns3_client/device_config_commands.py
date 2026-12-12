@@ -56,9 +56,6 @@ from gns3server.agent.gns3_copilot.utils.command_filter import (
 from gns3server.agent.gns3_copilot.utils.device_configs import (
     merge_duplicate_device_configs,
 )
-from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
-    NETMIKO_NO_ENABLE_DEVICE_TYPES,
-)
 
 # Explicitly register custom device types to ensure they are available
 # This is a safety measure in case the auto-registration on import doesn't work
@@ -245,7 +242,7 @@ class DeviceConfigCommandRunner:
 
         return results
 
-    def _send_config_for_device(self, task: Task, config_commands: list[str], enable: bool, device_type: str) -> str:
+    def _send_config_for_device(self, task: Task, config_commands: list[str], device_type: str) -> str:
         """
         Push configuration commands for one device and return the output.
 
@@ -258,24 +255,27 @@ class DeviceConfigCommandRunner:
         applies the candidate and "end" returns to the exec prompt. Both
         trailing reads use wait-for-quiet timing (commit is slow over
         console paths), with a wide read_timeout.
+
+        Enable handling needs no gating here: drivers without enable mode
+        neutralize it via netmiko's NoEnable mixin (Junos, XR, Huawei,
+        SR Linux through this driver's own mixin), so the enable=True
+        defaults are harmless on every console type.
         """
         if device_type == "cisco_xr_telnet":
             _result = task.run(
                 task=netmiko_send_config,
                 config_commands=config_commands,
-                enable=enable,
                 exit_config_mode=False,
             )
             commit_result = task.run(
                 task=netmiko_multiline,
                 commands=["commit", "end"],
                 use_timing=True,
-                enable=enable,
                 read_timeout=120,
             )
             return f"{_result.result}{commit_result.result}"
 
-        _result = task.run(task=netmiko_send_config, config_commands=config_commands, enable=enable)
+        _result = task.run(task=netmiko_send_config, config_commands=config_commands)
         return _result.result
 
     def _run_all_device_configs_with_single_retry(self, task: Task, device_configs_map: dict[str, list[str]]) -> Result:
@@ -286,16 +286,15 @@ class DeviceConfigCommandRunner:
         if not config_commands:
             return Result(host=task.host, result="No configuration commands to execute")
 
-        # Consoles without enable/privileged mode: netmiko's enable()
-        # raises on them, and nornir_netmiko's netmiko_send_config
-        # defaults to enable=True — gate the flag per console type.
-        device_type = (
-            task.host.get("connection_options", {}).get("netmiko", {}).get("extras", {}).get("device_type", "")
-        )
-        enable = device_type not in NETMIKO_NO_ENABLE_DEVICE_TYPES
+        # cisco_xr_telnet needs the explicit commit flow below. Attribute
+        # access is deliberate: after inventory construction the
+        # connection options live on the Host as ConnectionOptions
+        # objects (no dict .get() chain), and extras may be None.
+        netmiko_opts = task.host.connection_options.get("netmiko")
+        device_type = netmiko_opts.extras.get("device_type", "") if netmiko_opts and netmiko_opts.extras else ""
 
         try:
-            output = self._send_config_for_device(task, config_commands, enable=enable, device_type=device_type)
+            output = self._send_config_for_device(task, config_commands, device_type=device_type)
             return Result(host=task.host, result=output)
 
         except ReadTimeout as e:
@@ -315,7 +314,7 @@ class DeviceConfigCommandRunner:
             # Handle Cisco IOSv L2 where '#' prompt char may be delayed,
             # causing Netmiko failures. Implements retry logic.
             if "netmiko_send_config (failed)" in str(e):
-                output = self._send_config_for_device(task, config_commands, enable=enable, device_type=device_type)
+                output = self._send_config_for_device(task, config_commands, device_type=device_type)
                 return Result(host=task.host, result=output)
 
             # Log any other exceptions with full details

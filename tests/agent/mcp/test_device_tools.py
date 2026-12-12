@@ -484,20 +484,28 @@ class TestMergeDuplicateDeviceConfigs:
         assert merged == [{"device_name": "R1", "commands": ["b"]}]
 
 
-class TestEnableFlagPerDeviceType:
+class TestXRConfigCommit:
     """
-    netmiko's enable() raises on consoles without enable/privileged mode
-    (SRL "pass the 'secret' argument"; Junos '>' prompt has no enable
-    concept), so the runners must gate the flag per console device type.
+    XR config pushes only land in the candidate config: the runner must
+    commit and leave config mode explicitly (measured on XRd — the tool
+    reported success while the running config did not have the lines and
+    the console was left at (config-if)#).
+
+    Enable handling needs no runner-side gating: drivers without enable
+    mode neutralize it via netmiko's NoEnable mixin (Junos/XR/Huawei;
+    SR Linux through this driver's own mixin), so the enable=True
+    defaults are harmless.
     """
 
     @staticmethod
     def _fake_task(device_type):
-        """Mocked nornir task whose host carries one console device type."""
-        host = MagicMock()
-        host.name = "D1"
-        host.get = lambda key, default=None: (
-            {"netmiko": {"extras": {"device_type": device_type}}} if key == "connection_options" else default
+        """Real nornir Host carrying one console device type — the exact
+        object shape the runner reads (host.connection_options.extras)."""
+        from nornir.core.inventory import ConnectionOptions, Host
+
+        host = Host(
+            name="D1",
+            connection_options={"netmiko": ConnectionOptions(extras={"device_type": device_type})},
         )
         task = MagicMock()
         task.host = host
@@ -506,63 +514,12 @@ class TestEnableFlagPerDeviceType:
         task.run.return_value = inner
         return task
 
-    def test_show_runner_disables_enable_for_no_enable_consoles(self):
-        from gns3server.agent.gns3_copilot.gns3_client.device_show_commands import (
-            DeviceShowCommandRunner,
-        )
-
-        runner = DeviceShowCommandRunner()
-        for device_type in ("gns3_srl_telnet", "gns3_junos_telnet"):
-            task = self._fake_task(device_type)
-            runner._run_all_device_configs_with_single_retry(task, {"D1": ["show version"]})
-            assert task.run.call_args.kwargs["enable"] is False
-
-    def test_show_runner_keeps_enable_for_other_consoles(self):
-        from gns3server.agent.gns3_copilot.gns3_client.device_show_commands import (
-            DeviceShowCommandRunner,
-        )
-
-        runner = DeviceShowCommandRunner()
-        for device_type in (
-            "cisco_ios_telnet",
-            "cisco_xr_telnet",
-            "arista_eos_telnet",
-            "gns3_huawei_telnet_ce",
-            "gns3_ruijie_telnet",
-            "gns3_vpcs_telnet",
-        ):
-            task = self._fake_task(device_type)
-            runner._run_all_device_configs_with_single_retry(task, {"D1": ["show version"]})
-            assert task.run.call_args.kwargs["enable"] is True
-
-    def test_config_runner_disables_enable_for_no_enable_consoles(self):
-        from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
-            DeviceConfigCommandRunner,
-        )
-
-        runner = DeviceConfigCommandRunner()
-        for device_type in ("gns3_srl_telnet", "gns3_junos_telnet"):
-            task = self._fake_task(device_type)
-            runner._run_all_device_configs_with_single_retry(task, {"D1": ["hostname x"]})
-            # netmiko_send_config defaults to enable=True — explicit False
-            assert task.run.call_args.kwargs["enable"] is False
-            assert task.run.call_count == 1
-
-
-class TestXRConfigCommit:
-    """
-    XR config pushes only land in the candidate config: the runner must
-    commit and leave config mode explicitly (measured on XRd — the tool
-    reported success while the running config did not have the lines and
-    the console was left at (config-if)#).
-    """
-
     def test_xr_push_gets_commit_and_end(self):
         from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
             DeviceConfigCommandRunner,
         )
 
-        task = TestEnableFlagPerDeviceType._fake_task("cisco_xr_telnet")
+        task = self._fake_task("cisco_xr_telnet")
         runner = DeviceConfigCommandRunner()
         runner._run_all_device_configs_with_single_retry(task, {"D1": ["interface lo0", "description x"]})
 
@@ -571,7 +528,6 @@ class TestXRConfigCommit:
         # keep the session in config mode (stock exit answers "no" to the
         # Uncommitted confirm and stays in config)
         assert first.kwargs["exit_config_mode"] is False
-        assert first.kwargs["enable"] is True
         # commit + end via wait-for-quiet timing (commit is slow on consoles)
         assert second.kwargs["commands"] == ["commit", "end"]
         assert second.kwargs["use_timing"] is True
@@ -582,9 +538,24 @@ class TestXRConfigCommit:
             DeviceConfigCommandRunner,
         )
 
-        task = TestEnableFlagPerDeviceType._fake_task("cisco_ios_telnet")
+        task = self._fake_task("cisco_ios_telnet")
         runner = DeviceConfigCommandRunner()
         runner._run_all_device_configs_with_single_retry(task, {"D1": ["int lo0"]})
 
         assert task.run.call_count == 1
         assert "exit_config_mode" not in task.run.call_args.kwargs
+
+    def test_missing_extras_falls_back_to_non_xr_path(self):
+        """ConnectionOptions without extras must not crash the extraction."""
+        from nornir.core.inventory import ConnectionOptions
+
+        from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
+            DeviceConfigCommandRunner,
+        )
+
+        task = self._fake_task("")
+        task.host.connection_options = {"netmiko": ConnectionOptions()}
+        runner = DeviceConfigCommandRunner()
+        runner._run_all_device_configs_with_single_retry(task, {"D1": ["int lo0"]})
+
+        assert task.run.call_count == 1
