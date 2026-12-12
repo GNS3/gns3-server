@@ -74,8 +74,10 @@ class SRLTelnetConnection(NokiaSrlSSH):
 
     Full sr_cli semantics are inherited from NokiaSrlSSH (candidate
     config, commit stay, discard-on-exit, NoEnable, two-line prompt
-    stripping); only ``telnet_login`` is replaced, to substitute an
-    ANSI-tail-tolerant prompt terminator for the telnet login.
+    stripping). ``telnet_login`` substitutes an ANSI-tail-tolerant
+    prompt terminator; ``check_config_mode`` generalizes the context-
+    line detection; ``config_mode`` adds a stale-candidate hygiene step
+    (see the individual docstrings).
     """
 
     def telnet_login(
@@ -96,6 +98,59 @@ class SRLTelnetConnection(NokiaSrlSSH):
             alt_prompt_terminator=alt_prompt_terminator,
             **kwargs,
         )
+
+    # netmiko's check_string enumerates exact context-line shapes
+    # (" " / " * " / " + " / " !+ " / " !* " / " +!* " / " +! " in front
+    # of "candidate") and does not know sr_cli's "[FACTORY]" tag, so a
+    # factory-state node — a fresh GNS3 lab node has never committed a
+    # startup config — never matches and config_mode always raises
+    # "Failed to enter configuration mode". The 'A:' prompt line is
+    # identical in running and candidate mode; the '--{ ... }--' context
+    # line above it is the only mode carrier, so it has to be matched
+    # leniently: any context line containing 'candidate' counts.
+    CANDIDATE_CHECK_STRING = r"\n--{[^\n]*\bcandidate\b"
+
+    def check_config_mode(
+        self,
+        check_string: str = CANDIDATE_CHECK_STRING,
+        pattern: str = "#",
+        force_regex: bool = True,
+    ) -> bool:
+        """
+        Detect candidate mode via the context line, tolerating sr_cli's
+        bracketed state tags (``[FACTORY]``, ...).
+
+        The stock NokiaSrlSSH check_string fails on factory-state nodes
+        (measured on v26.7.1: ``--{ [FACTORY] + candidate private
+        private-root }--`` never matched, so every config push died with
+        "Failed to enter configuration mode" before sending a line).
+        """
+        return super().check_config_mode(
+            check_string=check_string,
+            pattern=pattern,
+            force_regex=force_regex,
+        )
+
+    def config_mode(
+        self,
+        config_command: str = "enter candidate private",
+        pattern: str = "#",
+        re_flags: int = 0,
+    ) -> str:
+        """
+        Enter candidate mode from a clean state.
+
+        The docker_exec console is shared between sessions and may be
+        left sitting in a stale private candidate, possibly holding
+        uncommitted edits. exit_config_mode() first discards those and
+        returns to running (a harmless round-trip when already at
+        running — verified on v26.7.1: "Nothing to discard. Starting
+        new transaction."), so every config push starts from a fresh
+        candidate instead of committing stale lines together with the
+        new ones.
+        """
+        self.exit_config_mode()
+        return super().config_mode(config_command=config_command, pattern=pattern, re_flags=re_flags)
 
 
 # Register the custom device type with Netmiko

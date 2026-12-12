@@ -13,8 +13,9 @@ This script tests:
 1. Device type registration (CLASS_MAPPER / CLASS_MAPPER_BASE /
    telnet platforms, idempotent re-registration)
 2. Inheritance from netmiko's native NokiaSrlSSH (full sr_cli
-   semantics; only telnet_login overridden for the ANSI-tail-tolerant
-   terminator)
+   semantics; telnet_login, check_config_mode and config_mode
+   overridden — ANSI-tail terminator, factory-tag-tolerant mode
+   detection, stale-candidate hygiene)
 3. Terminator regex semantics (ANSI-tailed sr_cli prompts match the
    widened terminator but not the stock line-end anchored one)
 4. telnet_login terminator substitution / passthrough
@@ -66,19 +67,37 @@ class TestSRLTelnetDriver(unittest.TestCase):
 
         self.assertTrue(issubclass(self.SRLTelnetConnection, NokiaSrlSSH))
 
-    def test_minimal_subclass_only_login_overridden(self):
-        """Test that only telnet_login is overridden (rest inherited)."""
+    def test_minimal_subclass_only_three_overrides(self):
+        """telnet_login / check_config_mode / config_mode are ours; the
+        rest stays on the native SR Linux semantics."""
         from netmiko.base_connection import BaseConnection
         from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
         self.assertIsNot(self.SRLTelnetConnection.telnet_login, BaseConnection.telnet_login)
-        # The point of the driver: everything else stays on the native
-        # SR Linux semantics (candidate config, commit stay, NoEnable).
+        self.assertIsNot(self.SRLTelnetConnection.check_config_mode, NokiaSrlSSH.check_config_mode)
+        self.assertIsNot(self.SRLTelnetConnection.config_mode, NokiaSrlSSH.config_mode)
+        # The rest stays stock (candidate config, commit stay, NoEnable).
         self.assertIs(self.SRLTelnetConnection.session_preparation, NokiaSrlSSH.session_preparation)
         self.assertIs(self.SRLTelnetConnection.set_base_prompt, NokiaSrlSSH.set_base_prompt)
-        self.assertIs(self.SRLTelnetConnection.config_mode, NokiaSrlSSH.config_mode)
         self.assertIs(self.SRLTelnetConnection.commit, NokiaSrlSSH.commit)
         self.assertIs(self.SRLTelnetConnection.exit_config_mode, NokiaSrlSSH.exit_config_mode)
+
+    def test_check_string_matches_factory_context_line(self):
+        """The generalized check tolerates sr_cli's bracketed state tags
+        ([FACTORY], ...) that the stock check_string does not know —
+        captured verbatim from the GNS3 console on v26.7.1."""
+        cs = self.SRLTelnetConnection.CANDIDATE_CHECK_STRING
+        candidates = [
+            "\n--{ [FACTORY] + candidate private private-root }--",  # real console capture
+            "\n--{ + candidate }--",
+            "\n--{ * candidate private private-admin }--",
+            "\n--{ candidate }--",
+        ]
+        for line in candidates:
+            self.assertIsNotNone(re.search(cs, line), line)
+        # running mode must NOT match, whatever the tags
+        self.assertIsNone(re.search(cs, "\n--{ [FACTORY] running }--"))
+        self.assertIsNone(re.search(cs, "\n--{ running }--"))
 
     def test_connect_handler_accepts_device_type(self):
         """Test that ConnectHandler accepts gns3_nokia_srl_telnet as telnet type."""
@@ -207,6 +226,54 @@ class TestSRLTelnetLoginTerminators(unittest.TestCase):
         self.assertIn("SRL_PRI_TERMINATOR", source)
 
 
+class TestSRLConfigModeDetection(unittest.TestCase):
+    """check_config_mode / config_mode overrides (factory tag + hygiene)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.SRLTelnetConnection = srl_telnet.SRLTelnetConnection
+
+    def _make_instance(self):
+        return self.SRLTelnetConnection.__new__(self.SRLTelnetConnection)
+
+    def test_check_config_mode_delegates_generalized_check(self):
+        from netmiko.base_connection import BaseConnection
+
+        instance = self._make_instance()
+        instance.RETURN = "\n"  # normally set in BaseConnection.__init__
+        instance.write_channel = Mock()
+        instance.read_until_prompt = Mock(
+            return_value="--{ [FACTORY] + candidate private private-root }--\nA:root@srlinux# "
+        )
+        with patch.object(BaseConnection, "check_config_mode", return_value=True) as check:
+            self.assertTrue(instance.check_config_mode())
+
+        check.assert_called_once_with(
+            check_string=self.SRLTelnetConnection.CANDIDATE_CHECK_STRING,
+            pattern="#",
+            force_regex=True,
+        )
+
+    def test_config_mode_discards_stale_candidate_first(self):
+        from netmiko.nokia.nokia_srl import NokiaSrlSSH
+
+        instance = self._make_instance()
+        calls = []
+
+        def _exit():
+            calls.append("exit")
+            return ""
+
+        instance.exit_config_mode = _exit
+        with patch.object(NokiaSrlSSH, "config_mode", return_value="ok") as parent:
+            out = instance.config_mode()
+
+        self.assertEqual(out, "ok")
+        # hygiene (discard stale candidate / return to running) ran first
+        self.assertEqual(calls, ["exit"])
+        parent.assert_called_once_with(config_command="enter candidate private", pattern="#", re_flags=0)
+
+
 def run_tests():
     """Run all tests and print results."""
     # Create test suite
@@ -217,6 +284,7 @@ def run_tests():
     suite.addTests(loader.loadTestsFromTestCase(TestSRLTelnetDriver))
     suite.addTests(loader.loadTestsFromTestCase(TestSRLTerminatorPatterns))
     suite.addTests(loader.loadTestsFromTestCase(TestSRLTelnetLoginTerminators))
+    suite.addTests(loader.loadTestsFromTestCase(TestSRLConfigModeDetection))
 
     # Run tests
     runner = unittest.TextTestRunner(verbosity=2)
