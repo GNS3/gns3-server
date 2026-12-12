@@ -246,25 +246,25 @@ class DeviceConfigCommandRunner:
         """
         Push configuration commands for one device and return the output.
 
-        cisco_xr_telnet needs explicit commit semantics: the pushed lines
-        only land in the candidate config (measured on XRd — the tool
-        reported success while "show configuration" had the lines and the
-        running config did not). The session is therefore kept in config
-        mode (exit_config_mode=False — the stock exit path answers "no"
-        to XR's Uncommitted confirm and then raises), and nornir_netmiko's
-        native netmiko_commit task applies the config: it drives
-        CiscoXrBase.commit(), which waits for the real prompt (no command
-        echo race), auto-answers the large-config Confirm prompt, turns
-        other-session commits and "Failed to" errors into exceptions, and
+        Commit-required consoles need the explicit commit flow: pushed
+        lines only land in a candidate — cisco_xr_telnet (XR candidate),
+        gns3_junos_telnet (Junos [edit]) and gns3_nokia_srl_telnet (SR
+        Linux private candidate). The session is kept in config mode
+        (exit_config_mode=False — stock exit paths would discard the
+        pending changes or refuse to exit), and nornir_netmiko's native
+        netmiko_commit task applies the config: it dispatches to each
+        driver's own commit() — the XR vendor commit (waits for the real
+        prompt, handles Confirm/other-session/errors), the Junos driver's
+        echo-race-proof timing commit, SR Linux's 'commit stay' — and
         exits config mode back to the exec prompt afterwards.
         read_timeout is wide: commit is slow over console paths.
 
         Enable handling needs no gating here: drivers without enable mode
         neutralize it via netmiko's NoEnable mixin (Junos, XR, Huawei,
-        SR Linux through this driver's own mixin), so the enable=True
+        SR Linux through its native driver), so the enable=True
         defaults are harmless on every console type.
         """
-        if device_type == "cisco_xr_telnet":
+        if device_type in ("cisco_xr_telnet", "gns3_junos_telnet", "gns3_nokia_srl_telnet"):
             _result = task.run(
                 task=netmiko_send_config,
                 config_commands=config_commands,

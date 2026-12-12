@@ -486,17 +486,17 @@ class TestMergeDuplicateDeviceConfigs:
 
 class TestXRConfigCommit:
     """
-    XR config pushes only land in the candidate config: the runner keeps
-    the session in config mode and hands the commit to nornir_netmiko's
-    native netmiko_commit task — CiscoXrBase.commit waits for the real
-    prompt, handles the Confirm/other-session/error prompts, and exits
-    config mode (measured on XRd — the tool reported success while the
-    running config did not have the lines and the console was left at
-    (config-if)#).
+    Commit-required consoles (XR candidate, Junos [edit], SR Linux
+    private candidate) need the runner's commit flow: keep the session
+    in config mode and hand the commit to nornir_netmiko's native
+    netmiko_commit task, which dispatches to each driver's own commit()
+    and exits config mode (measured on XRd — the tool reported success
+    while the running config did not have the lines and the console was
+    left at (config-if)#).
 
     Enable handling needs no runner-side gating: drivers without enable
     mode neutralize it via netmiko's NoEnable mixin (Junos/XR/Huawei;
-    SR Linux through this driver's own mixin), so the enable=True
+    SR Linux through its native driver), so the enable=True
     defaults are harmless.
     """
 
@@ -517,38 +517,40 @@ class TestXRConfigCommit:
         task.run.return_value = inner
         return task
 
-    def test_xr_push_gets_native_commit(self):
+    def test_commit_consoles_get_native_commit(self):
         from nornir_netmiko.tasks import netmiko_commit
 
         from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
             DeviceConfigCommandRunner,
         )
 
-        task = self._fake_task("cisco_xr_telnet")
         runner = DeviceConfigCommandRunner()
-        runner._run_all_device_configs_with_single_retry(task, {"D1": ["interface lo0", "description x"]})
+        for device_type in ("cisco_xr_telnet", "gns3_junos_telnet", "gns3_nokia_srl_telnet"):
+            task = self._fake_task(device_type)
+            runner._run_all_device_configs_with_single_retry(task, {"D1": ["interface lo0", "description x"]})
 
-        assert task.run.call_count == 2
-        first, second = task.run.call_args_list
-        # keep the session in config mode (stock exit answers "no" to the
-        # Uncommitted confirm and then raises)
-        assert first.kwargs["exit_config_mode"] is False
-        # native commit: waits for the real prompt, handles the
-        # Confirm/other-session/error prompts, exits config mode
-        assert second.kwargs["task"] is netmiko_commit
-        assert second.kwargs["read_timeout"] >= 60
+            assert task.run.call_count == 2
+            first, second = task.run.call_args_list
+            # keep the session in config mode (stock exit paths discard the
+            # pending candidate or refuse to exit)
+            assert first.kwargs["exit_config_mode"] is False
+            # native commit dispatches to each driver's own commit() and
+            # exits config mode back to the exec prompt
+            assert second.kwargs["task"] is netmiko_commit
+            assert second.kwargs["read_timeout"] >= 60
 
-    def test_non_xr_push_stays_single_call(self):
+    def test_non_commit_consoles_stay_single_call(self):
         from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
             DeviceConfigCommandRunner,
         )
 
-        task = self._fake_task("cisco_ios_telnet")
         runner = DeviceConfigCommandRunner()
-        runner._run_all_device_configs_with_single_retry(task, {"D1": ["int lo0"]})
+        for device_type in ("cisco_ios_telnet", "arista_eos_telnet", "gns3_huawei_telnet_ce"):
+            task = self._fake_task(device_type)
+            runner._run_all_device_configs_with_single_retry(task, {"D1": ["int lo0"]})
 
-        assert task.run.call_count == 1
-        assert "exit_config_mode" not in task.run.call_args.kwargs
+            assert task.run.call_count == 1
+            assert "exit_config_mode" not in task.run.call_args.kwargs
 
     def test_missing_extras_falls_back_to_non_xr_path(self):
         """ConnectionOptions without extras must not crash the extraction."""
