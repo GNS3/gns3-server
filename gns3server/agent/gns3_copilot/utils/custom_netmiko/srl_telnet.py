@@ -59,8 +59,10 @@ Device Type: gns3_nokia_srl_telnet
 import importlib
 import logging
 import re
+from io import StringIO
 
 from netmiko.nokia.nokia_srl import NokiaSrlSSH
+from netmiko.session_log import SessionLog
 
 logger = logging.getLogger(__name__)
 
@@ -80,9 +82,33 @@ class SRLTelnetConnection(NokiaSrlSSH):
     prompt terminator; ``check_config_mode`` generalizes the context-
     line detection; ``config_mode`` adds a guarded stale-candidate
     hygiene step and keeps its output in the return value;
-    ``_has_uncommitted_changes`` tolerates the [FACTORY] tag (see the
-    individual docstrings).
+    ``_has_uncommitted_changes`` tolerates the [FACTORY] tag.
+
+    Output fidelity (the transcript): netmiko's own assembly drops
+    bytes by design — read_until_pattern retains everything after the
+    pattern match in _read_buffer (base_connection.py:751),
+    check_config_mode probe reads keep only a bool, and
+    command_echo_read discards everything before the command echo
+    (base_connection.py:1510-1515, "Clear this out"). On this shared
+    docker_exec console the resulting window alignment errors made a
+    rejected config line's error text vanish from the tool output
+    entirely (round-4: sr_cli printed "Error: Failed to parse value
+    ..." on the console; the output had no trace). This driver keeps
+    netmiko's own session_log as the source of truth — in memory, at
+    netmiko's own write point (inside read_channel, BEFORE buffered
+    data is prepended, so retained bytes are never recorded twice;
+    base_connection.py:665-669) — and send_config_set()/commit()
+    return slices of it instead of netmiko's assembled window output.
+    Every byte the device sent during the interaction is therefore in
+    the returned output, whatever the read windows did to it.
     """
+
+    def __init__(self, *args, **kwargs):
+        """Attach an in-memory session log (the transcript) unless the
+        caller supplied their own (a file session_log wins — debugging
+        setups keep working)."""
+        kwargs.setdefault("session_log", SessionLog(buffered_io=StringIO()))
+        super().__init__(*args, **kwargs)
 
     def telnet_login(
         self,
@@ -189,6 +215,59 @@ class SRLTelnetConnection(NokiaSrlSSH):
         bracketed state tags (``[FACTORY]``, ...).
         """
         return bool(re.search(self.UNCOMMITTED_CHANGES_PATTERN, prompt))
+
+    # --- Output fidelity: transcript slices ------------------------------
+    # send_config_set()/commit() discard netmiko's assembled window output
+    # and return the transcript slice for the interaction instead. The
+    # slice is cut at the in-memory session log's position at method
+    # entry, so the returned text is exactly what the device emitted
+    # during this call, in order, with nothing lost and nothing twice
+    # (netmiko records each socket byte once, before buffered data is
+    # prepended — base_connection.py:665-669). SessionLog stages bytes
+    # in slog_buffer and flushes them into its sink (the StringIO we
+    # passed as buffered_io, reachable as session_log.session_log), so
+    # the slice helpers flush first, then cut the sink.
+
+    def _transcript_flush(self) -> None:
+        """Push any staged bytes into the in-memory session log sink."""
+        if self.session_log:
+            self.session_log.flush()
+
+    def _transcript_slice(self, start: int) -> str:
+        """Read the in-memory session log from position ``start``."""
+        if not self.session_log or not self.session_log.session_log:
+            return ""
+        return self.session_log.session_log.getvalue()[start:]
+
+    def _transcript_position(self) -> int:
+        """Current write position of the in-memory session log sink."""
+        self._transcript_flush()
+        if not self.session_log or not self.session_log.session_log:
+            return 0
+        return self.session_log.session_log.tell()
+
+    def send_config_set(self, config_commands=None, **kwargs) -> str:
+        """Push config lines; return the transcript of the interaction.
+
+        The stock assembled output drops bytes at window seams (see the
+        class docstring); the transcript slice carries every byte the
+        device sent while the lines were pushed — including error text
+        that the window assembly lost.
+        """
+        start = self._transcript_position()
+        super().send_config_set(config_commands=config_commands, **kwargs)
+        return self._transcript_slice(start)
+
+    def commit(self) -> str:
+        """Commit ('commit stay'); return the transcript of the commit.
+
+        The trailing read_channel_timing captures the post-commit
+        redraw so the slice ends on a fresh prompt, not mid-line.
+        """
+        start = self._transcript_position()
+        super().commit()
+        self.read_channel_timing(last_read=0.3)
+        return self._transcript_slice(start)
 
 
 # Register the custom device type with Netmiko

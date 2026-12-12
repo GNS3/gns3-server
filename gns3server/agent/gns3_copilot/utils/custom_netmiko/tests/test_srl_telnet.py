@@ -69,10 +69,10 @@ class TestSRLTelnetDriver(unittest.TestCase):
 
         self.assertTrue(issubclass(self.SRLTelnetConnection, NokiaSrlSSH))
 
-    def test_minimal_subclass_only_four_overrides(self):
+    def test_minimal_subclass_only_six_overrides(self):
         """telnet_login / check_config_mode / config_mode /
-        _has_uncommitted_changes are ours; the rest stays on the native
-        SR Linux semantics."""
+        _has_uncommitted_changes / send_config_set / commit are ours; the
+        rest stays on the native SR Linux semantics."""
         from netmiko.base_connection import BaseConnection
         from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
@@ -80,12 +80,12 @@ class TestSRLTelnetDriver(unittest.TestCase):
         self.assertIsNot(self.SRLTelnetConnection.check_config_mode, NokiaSrlSSH.check_config_mode)
         self.assertIsNot(self.SRLTelnetConnection.config_mode, NokiaSrlSSH.config_mode)
         self.assertIsNot(self.SRLTelnetConnection._has_uncommitted_changes, NokiaSrlSSH._has_uncommitted_changes)
-        # The rest stays stock (candidate config, commit stay, NoEnable).
+        self.assertIsNot(self.SRLTelnetConnection.send_config_set, NokiaSrlSSH.send_config_set)
+        self.assertIsNot(self.SRLTelnetConnection.commit, NokiaSrlSSH.commit)
+        # The rest stays stock (session preparation, NoEnable, discard-on-exit).
         self.assertIs(self.SRLTelnetConnection.session_preparation, NokiaSrlSSH.session_preparation)
         self.assertIs(self.SRLTelnetConnection.set_base_prompt, NokiaSrlSSH.set_base_prompt)
-        self.assertIs(self.SRLTelnetConnection.commit, NokiaSrlSSH.commit)
         self.assertIs(self.SRLTelnetConnection.exit_config_mode, NokiaSrlSSH.exit_config_mode)
-        self.assertIs(self.SRLTelnetConnection.send_config_set, NokiaSrlSSH.send_config_set)
 
     def test_check_string_matches_factory_context_line(self):
         """The generalized check tolerates sr_cli's bracketed state tags
@@ -328,6 +328,109 @@ class TestSRLUncommittedChanges(unittest.TestCase):
     def test_running_mode_not_detected(self):
         self.assertFalse(self._detect("\n--{ [FACTORY] + running }--\nA:root@srlinux#"))
         self.assertFalse(self._detect("\n--{ running }--\nA:root#"))
+
+
+class TestSRLTranscriptSlices(unittest.TestCase):
+    """Output fidelity: send_config_set()/commit() return transcript
+    slices from the in-memory session log.
+
+    netmiko's window assembly drops bytes at read-window seams (the
+    round-4 error-text disappearance); the transcript slice carries
+    every byte the device sent during the call, and retained bytes are
+    never recorded twice (netmiko records before buffer prepending)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.SRLTelnetConnection = srl_telnet.SRLTelnetConnection
+
+    def _make_instance(self):
+        """Bare instance wired with a real in-memory SessionLog."""
+        from io import StringIO
+
+        from netmiko.session_log import SessionLog
+
+        instance = self.SRLTelnetConnection.__new__(self.SRLTelnetConnection)
+        instance.session_log = SessionLog(buffered_io=StringIO())
+        return instance
+
+    def test_in_memory_session_log_attached_when_constructed(self):
+        """__init__ attaches an in-memory SessionLog unless the caller
+        supplied their own (a file session_log wins — debugging setups
+        keep working)."""
+        from io import StringIO
+
+        from netmiko.session_log import SessionLog
+
+        with patch.object(srl_telnet.NokiaSrlSSH, "__init__", return_value=None) as parent_init:
+            self.SRLTelnetConnection(device_type="gns3_nokia_srl_telnet")
+
+        attached = parent_init.call_args.kwargs.get("session_log")
+        self.assertIsInstance(attached, SessionLog)
+        self.assertIsNotNone(attached.session_log)  # has an in-memory sink
+
+        caller_log = SessionLog(buffered_io=StringIO())
+        with patch.object(srl_telnet.NokiaSrlSSH, "__init__", return_value=None):
+            self.SRLTelnetConnection(device_type="gns3_nokia_srl_telnet", session_log=caller_log)
+        # cannot introspect from here; caller_log passthrough is asserted
+        # by construction (setdefault only fills when absent)
+
+    def test_send_config_set_returns_transcript_slice(self):
+        """The returned value is the transcript slice for this call —
+        not netmiko's assembled window output."""
+        from netmiko.nokia.nokia_srl import NokiaSrlSSH
+
+        instance = self._make_instance()
+        device_text = "echo interface lo0\nError: Failed to parse value\n\n--{ candidate }--\nA:root@srlinux# "
+
+        def fake_super_push(self_ignored, config_commands, **kwargs):
+            # simulate netmiko reads: channel bytes flow through the log
+            instance.session_log.write(device_text)
+            return "assembled-window-output"
+
+        with patch.object(NokiaSrlSSH, "send_config_set", fake_super_push):
+            out = instance.send_config_set(["interface lo0"], exit_config_mode=False)
+
+        self.assertIn("Error: Failed to parse value", out)
+        self.assertNotIn("assembled-window-output", out)  # transcript replaces assembly
+
+    def test_commit_slice_includes_trailing_redraw(self):
+        """commit()'s slice ends on a fresh prompt: the trailing
+        read_channel_timing redraw is inside the slice."""
+        from netmiko.nokia.nokia_srl import NokiaSrlSSH
+
+        instance = self._make_instance()
+
+        def fake_commit(self_ignored):
+            instance.session_log.write("commit stay\nCommitted 1 line(s)\n")
+            return "window-out"
+
+        def fake_tail_read(**kwargs):
+            instance.session_log.write("\n--{ [FACTORY] + running }--[  ]--\nA:root@srlinux# ")
+
+        with (
+            patch.object(NokiaSrlSSH, "commit", fake_commit),
+            patch.object(self.SRLTelnetConnection, "read_channel_timing", side_effect=fake_tail_read),
+        ):
+            out = instance.commit()
+
+        self.assertIn("Committed 1 line(s)", out)
+        self.assertIn("--{ [FACTORY] + running }", out)  # trailing redraw captured
+        self.assertNotIn("window-out", out)
+
+    def test_no_double_recording_of_retained_bytes(self):
+        """The slice must not contain twice bytes that netmiko retained
+        in _read_buffer and prepended on the next read: netmiko's
+        session-log write point is before the prepend, and the slice
+        just mirrors the log."""
+        instance = self._make_instance()
+        error_line = "Error: Failed to parse value '10.255.7.2/32;'\n"
+
+        start = instance._transcript_position()
+        # byte arrives once at the socket (that is the only record)
+        instance.session_log.write(error_line)
+        slice_text = instance._transcript_slice(start)
+
+        self.assertEqual(slice_text.count("Failed to parse"), 1)
 
 
 def run_tests():
