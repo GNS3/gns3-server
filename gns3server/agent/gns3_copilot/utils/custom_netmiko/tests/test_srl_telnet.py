@@ -394,8 +394,8 @@ class TestSRLTranscriptSlices(unittest.TestCase):
         self.assertNotIn("assembled-window-output", out)  # transcript replaces assembly
 
     def test_commit_slice_includes_trailing_redraw(self):
-        """commit()'s slice ends on a fresh prompt: the trailing
-        read_channel_timing redraw is inside the slice."""
+        """commit()'s slice ends on a fresh two-line prompt: the trailing
+        read_until_pattern redraw is inside the slice."""
         from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
         instance = self._make_instance()
@@ -409,13 +409,41 @@ class TestSRLTranscriptSlices(unittest.TestCase):
 
         with (
             patch.object(NokiaSrlSSH, "commit", fake_commit),
-            patch.object(self.SRLTelnetConnection, "read_channel_timing", side_effect=fake_tail_read),
+            patch.object(self.SRLTelnetConnection, "read_until_pattern", side_effect=fake_tail_read),
         ):
             out = instance.commit()
 
         self.assertIn("Committed 1 line(s)", out)
         self.assertIn("--{ [FACTORY] + running }", out)  # trailing redraw captured
         self.assertNotIn("window-out", out)
+
+    def test_commit_waits_for_redraw_not_silence(self):
+        """The post-commit wait must be pattern-driven (read_until_pattern
+        for the two-line prompt), NOT silence-driven (read_channel_timing):
+        the docker_exec console is a shared broadcast — other clients keep
+        the channel noisy forever, so a silence loop never sees the quiet
+        moment it needs and burns its whole absolute timer (measured: 120s
+        ReadTimeout on a live web-console session)."""
+        from netmiko.nokia.nokia_srl import NokiaSrlSSH
+
+        instance = self._make_instance()
+
+        def fake_tail_read(**kwargs):
+            instance.session_log.write("\n--{ candidate }--\nA:root# ")
+            return ""
+
+        with (
+            patch.object(NokiaSrlSSH, "commit", lambda self_ignored: ""),
+            patch.object(
+                self.SRLTelnetConnection,
+                "read_channel_timing",
+                side_effect=AssertionError("commit must not use silence-driven reads on the shared console"),
+            ),
+            patch.object(self.SRLTelnetConnection, "read_until_pattern", side_effect=fake_tail_read),
+        ):
+            out = instance.commit()
+
+        self.assertIn("--{ candidate }", out)
 
     def test_no_double_recording_of_retained_bytes(self):
         """The slice must not contain twice bytes that netmiko retained

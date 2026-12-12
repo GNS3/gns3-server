@@ -258,15 +258,26 @@ class SRLTelnetConnection(NokiaSrlSSH):
         super().send_config_set(config_commands=config_commands, **kwargs)
         return self._transcript_slice(start)
 
+    # The post-commit redraw: the two-line sr_cli prompt. Commit replies
+    # ("Committed ... lines", "Nothing to commit...") are always followed
+    # by this redraw, so waiting for it is a deterministic end-of-commit
+    # marker. It must NOT be read_channel_timing (silence-driven): the
+    # docker_exec console is a shared broadcast, other clients' activity
+    # keeps the channel noisy forever, so a silence loop never sees the
+    # quiet moment it needs and burns its whole absolute timer (measured:
+    # 120 s ReadTimeout on a live web-console session).
+    COMMIT_REDRAW_PATTERN = r"--\{[^\n]*\}--\nA:[^\n]*#"
+
     def commit(self) -> str:
         """Commit ('commit stay'); return the transcript of the commit.
 
-        The trailing read_channel_timing captures the post-commit
-        redraw so the slice ends on a fresh prompt, not mid-line.
+        The trailing read_until_pattern waits for the post-commit
+        redraw so the slice ends on a fresh two-line prompt, not
+        mid-line.
         """
         start = self._transcript_position()
         super().commit()
-        self.read_channel_timing(last_read=0.3)
+        self.read_until_pattern(pattern=self.COMMIT_REDRAW_PATTERN, read_timeout=10)
         return self._transcript_slice(start)
 
 
