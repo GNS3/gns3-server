@@ -535,9 +535,10 @@ class TestXRConfigCommit:
             # pending candidate or refuse to exit)
             assert first.kwargs["exit_config_mode"] is False
             # native commit dispatches to each driver's own commit() and
-            # exits config mode back to the exec prompt
-            assert second.kwargs["task"] is netmiko_commit
-            assert second.kwargs["read_timeout"] >= 60
+            # exits config mode back to the exec prompt; no kwargs — the
+            # drivers' commit() defaults are already wide (120 s), and
+            # NokiaSrlSSH.commit() takes no arguments at all
+            assert second.kwargs == {"task": netmiko_commit}
 
     def test_non_commit_consoles_stay_single_call(self):
         from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (

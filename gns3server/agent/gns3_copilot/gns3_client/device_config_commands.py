@@ -270,7 +270,11 @@ class DeviceConfigCommandRunner:
                 config_commands=config_commands,
                 exit_config_mode=False,
             )
-            commit_result = task.run(task=netmiko_commit, read_timeout=120)
+            # No kwargs: every driver's commit() already defaults to a
+            # wide read_timeout (120 s on XR and Junos), and NokiaSrlSSH
+            # commit() takes no arguments at all (measured: passing
+            # read_timeout raised TypeError on SR Linux).
+            commit_result = task.run(task=netmiko_commit)
             return f"{_result.result}{commit_result.result}"
 
         _result = task.run(task=netmiko_send_config, config_commands=config_commands)
