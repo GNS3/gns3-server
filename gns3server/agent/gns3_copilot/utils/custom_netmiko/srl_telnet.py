@@ -57,6 +57,7 @@ Device Type: gns3_srl_telnet
 import importlib
 import logging
 
+from netmiko.no_enable import NoEnable
 from netmiko.nokia.nokia_sros import NokiaSrosTelnet
 
 logger = logging.getLogger(__name__)
@@ -67,14 +68,18 @@ SRL_PRI_TERMINATOR = r"#[^\n]*$"
 SRL_ALT_TERMINATOR = r">[^\n]*$"
 
 
-class SRLTelnetConnection(NokiaSrosTelnet):
+class SRLTelnetConnection(NoEnable, NokiaSrosTelnet):
     """
     Custom SR Linux device driver for GNS3 telnet consoles.
 
     Minimal subclass of NokiaSrosTelnet: only ``telnet_login`` is
     replaced, to substitute an ANSI-tail-tolerant prompt terminator.
-    All CLI semantics (session preparation, base prompt, config mode)
-    are inherited unchanged.
+    The NoEnable mixin neutralizes the inherited SR OS
+    enable()/enable-admin flow, which does not exist on sr_cli (the
+    stock Nokia enable override raises "Failed to enter enable mode"
+    here; netmiko's dedicated 'nokia_srl' driver carries the same
+    mixin but has no telnet variant). All CLI semantics (session
+    preparation, base prompt, config mode) are inherited unchanged.
     """
 
     def telnet_login(

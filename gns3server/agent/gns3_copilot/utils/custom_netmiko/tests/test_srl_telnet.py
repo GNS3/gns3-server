@@ -74,6 +74,17 @@ class TestSRLTelnetDriver(unittest.TestCase):
         self.assertIs(self.SRLTelnetConnection.session_preparation, NokiaSrosTelnet.session_preparation)
         self.assertIs(self.SRLTelnetConnection.set_base_prompt, NokiaSrosTelnet.set_base_prompt)
 
+    def test_no_enable_mixin_neutralizes_enable(self):
+        """NoEnable in the MRO: enable() is a no-op (the inherited SR OS
+        enable-admin flow does not exist on sr_cli and raises)."""
+        from netmiko.no_enable import NoEnable
+
+        self.assertIn(NoEnable, self.SRLTelnetConnection.__mro__)
+        self.assertIs(self.SRLTelnetConnection.enable, NoEnable.enable)
+        self.assertIs(self.SRLTelnetConnection.check_enable_mode, NoEnable.check_enable_mode)
+        instance = self.SRLTelnetConnection.__new__(self.SRLTelnetConnection)
+        self.assertEqual(instance.enable(), "")
+
     def test_connect_handler_accepts_device_type(self):
         """Test that ConnectHandler accepts gns3_srl_telnet as telnet type."""
         from netmiko.ssh_dispatcher import telnet_platforms, telnet_platforms_str
