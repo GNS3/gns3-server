@@ -31,7 +31,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Ruijie | `gns3_ruijie_telnet` | Ruijie OS enhanced driver with interactive command handling |
 | VPCS | `gns3_vpcs_telnet` | VPCS simulator driver with ANSI code stripping |
 | Juniper Junos | `gns3_junos_telnet` | Junos Evolved telnet serial console driver with state-machine login (bootstrap CLI / getty / mgd cold start) |
-| Nokia SR Linux | `gns3_srl_telnet` | SR Linux telnet console driver with ANSI-tail-tolerant prompt terminator |
+| Nokia SR Linux | `gns3_nokia_srl_telnet` | SR Linux (sr_cli) telnet console driver on netmiko's native SR Linux semantics, with ANSI-tail-tolerant telnet login |
 
 ## SSH Supported Devices
 
@@ -236,7 +236,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Maipu (迈普) | `maipu_telnet` | Netmiko |
 | Nec | `nec_ix_telnet` | Netmiko |
 | Nokia | `nokia_sros_telnet` | Netmiko |
-| Nokia SR Linux | `gns3_srl_telnet` | Custom ✨ (GNS3 Console) |
+| Nokia SR Linux | `gns3_nokia_srl_telnet` | Custom ✨ (GNS3 Console) |
 | Oneaccess | `oneaccess_oneos_telnet` | Netmiko |
 | Optilink | `optilink_eolt11444_telnet` | Netmiko |
 | Optilink | `optilink_eolt9702_telnet` | Netmiko |

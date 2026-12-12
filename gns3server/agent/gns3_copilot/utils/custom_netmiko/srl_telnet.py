@@ -28,37 +28,37 @@
 """
 Custom Netmiko device driver for Nokia SR Linux in GNS3 emulation.
 
-This module provides the device type 'gns3_srl_telnet' for SR Linux nodes
-whose console is a telnet serial console (GNS3 docker_exec console: TCP
-telnet semantics, exec started on first connect, broadcast shared between
-all clients, recreated after the CLI exits). Netmiko's stock
-'nokia_sros_telnet' base connects fine — SR Linux shares the SR OS
-``A:...#`` prompt shape.
+This module provides the device type 'gns3_nokia_srl_telnet' for SR
+Linux nodes whose console is a telnet serial console (GNS3 docker_exec
+console: TCP telnet semantics, exec started on first connect, broadcast
+shared between all clients, recreated after the CLI exits).
 
-The only change is the prompt terminator. BaseConnection.telnet_login
-defaults to ``pri_prompt_terminator = r"#\\s*$"``, a line-end anchored
-regex, while the sr_cli prompt tail ALWAYS carries ANSI escape sequences
+The base is netmiko's native SR Linux class (NokiaSrlSSH): it carries
+the full sr_cli semantics — candidate config mode ('enter candidate
+private'), 'commit stay', discard-on-exit with uncommitted-change
+detection, the two-line '--{ ... }--' prompt handling, NoEnable — and
+none of it is transport-specific. Netmiko ships no 'nokia_srl_telnet'
+device type (that absence is the only gap this driver fills), so the
+telnet login is the one override here.
+
+The login terminator matters: BaseConnection.telnet_login defaults to
+``pri_prompt_terminator = r"#\\s*$"``, a line-end anchored regex,
+while the sr_cli prompt tail ALWAYS carries ANSI escape sequences
 (``A:root@srlinux#\\x1b[15D...``) — the ``#`` is never at end of line,
 so the login loop exhausts its retries and raises
-NetmikoAuthenticationException("Login failed"). This was the root cause
-of a first validation round where 36 nodes x 540s all failed; the
-occasional pass on other nodes was TCP chunking luck (one chunk happened
-to end right after the '#').
+NetmikoAuthenticationException("Login failed"). This was the root
+cause of a first validation round where 36 nodes x 540s all failed.
 
 Fix: widen the terminator to ``r"#[^\\n]*$"`` — ``[^\\n]*`` absorbs the
 same-line ANSI tail and re.M's ``$`` still anchors at the line end.
-Everything else (session_preparation SR OS environment commands — which
-report harmless "Unknown token" noise on sr_cli —, set_base_prompt,
-config mode) is inherited unchanged from NokiaSrosTelnet.
 
-Device Type: gns3_srl_telnet
+Device Type: gns3_nokia_srl_telnet
 """
 
 import importlib
 import logging
 
-from netmiko.no_enable import NoEnable
-from netmiko.nokia.nokia_sros import NokiaSrosTelnet
+from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
 logger = logging.getLogger(__name__)
 
@@ -68,18 +68,14 @@ SRL_PRI_TERMINATOR = r"#[^\n]*$"
 SRL_ALT_TERMINATOR = r">[^\n]*$"
 
 
-class SRLTelnetConnection(NoEnable, NokiaSrosTelnet):
+class SRLTelnetConnection(NokiaSrlSSH):
     """
     Custom SR Linux device driver for GNS3 telnet consoles.
 
-    Minimal subclass of NokiaSrosTelnet: only ``telnet_login`` is
-    replaced, to substitute an ANSI-tail-tolerant prompt terminator.
-    The NoEnable mixin neutralizes the inherited SR OS
-    enable()/enable-admin flow, which does not exist on sr_cli (the
-    stock Nokia enable override raises "Failed to enter enable mode"
-    here; netmiko's dedicated 'nokia_srl' driver carries the same
-    mixin but has no telnet variant). All CLI semantics (session
-    preparation, base prompt, config mode) are inherited unchanged.
+    Full sr_cli semantics are inherited from NokiaSrlSSH (candidate
+    config, commit stay, discard-on-exit, NoEnable, two-line prompt
+    stripping); only ``telnet_login`` is replaced, to substitute an
+    ANSI-tail-tolerant prompt terminator for the telnet login.
     """
 
     def telnet_login(
@@ -91,9 +87,9 @@ class SRLTelnetConnection(NoEnable, NokiaSrosTelnet):
         """
         Telnet login for GNS3 SR Linux consoles.
 
-        Delegates to NokiaSrosTelnet/BaseConnection with the prompt
-        terminator widened so the ANSI escape sequence that always
-        trails sr_cli prompts cannot defeat the line-end anchor.
+        Delegates to BaseConnection with the prompt terminator widened
+        so the ANSI escape sequence that always trails sr_cli prompts
+        cannot defeat the line-end anchor.
         """
         return super().telnet_login(
             pri_prompt_terminator=pri_prompt_terminator or SRL_PRI_TERMINATOR,
@@ -110,7 +106,7 @@ def register_custom_device_type() -> None:
     """
     Register the SRLTelnetConnection device type with Netmiko.
 
-    This function adds 'gns3_srl_telnet' to Netmiko's CLASS_MAPPER
+    This function adds 'gns3_nokia_srl_telnet' to Netmiko's CLASS_MAPPER
     and CLASS_MAPPER_BASE and updates the platforms lists.
 
     Note: This function is idempotent - multiple calls will only
@@ -126,8 +122,8 @@ def register_custom_device_type() -> None:
     sd = importlib.import_module("netmiko.ssh_dispatcher")
 
     # Register in both mappers
-    sd.CLASS_MAPPER_BASE["gns3_srl_telnet"] = SRLTelnetConnection
-    sd.CLASS_MAPPER["gns3_srl_telnet"] = SRLTelnetConnection
+    sd.CLASS_MAPPER_BASE["gns3_nokia_srl_telnet"] = SRLTelnetConnection
+    sd.CLASS_MAPPER["gns3_nokia_srl_telnet"] = SRLTelnetConnection
 
     # Update the static platforms lists (computed at import time)
     sd.platforms = list(sd.CLASS_MAPPER.keys())

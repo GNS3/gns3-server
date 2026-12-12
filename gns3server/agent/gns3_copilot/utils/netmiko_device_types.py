@@ -105,11 +105,12 @@ NETMIKO_DEVICE_TYPE_ALLOWLIST: tuple[NetmikoConsoleDeviceType, ...] = (
         custom=True,
     ),
     NetmikoConsoleDeviceType(
-        name="gns3_srl_telnet",
+        name="gns3_nokia_srl_telnet",
         note=(
             "GNS3 custom driver. Validated in GNS3 labs: Nokia SR Linux docker_exec "
-            "telnet console; prompt terminator tolerates the ANSI escape sequence "
-            "that always trails sr_cli prompts."
+            "telnet console; built on netmiko's native SR Linux semantics (candidate "
+            "config, commit stay), with a telnet login terminator that tolerates the "
+            "ANSI escape trailing sr_cli prompts."
         ),
         custom=True,
     ),

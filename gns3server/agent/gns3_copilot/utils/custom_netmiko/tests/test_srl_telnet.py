@@ -12,8 +12,9 @@ Unit test script for SRLTelnetConnection custom device driver.
 This script tests:
 1. Device type registration (CLASS_MAPPER / CLASS_MAPPER_BASE /
    telnet platforms, idempotent re-registration)
-2. Inheritance from NokiaSrosTelnet (minimal subclass: only
-   telnet_login overridden)
+2. Inheritance from netmiko's native NokiaSrlSSH (full sr_cli
+   semantics; only telnet_login overridden for the ANSI-tail-tolerant
+   terminator)
 3. Terminator regex semantics (ANSI-tailed sr_cli prompts match the
    widened terminator but not the stock line-end anchored one)
 4. telnet_login terminator substitution / passthrough
@@ -24,7 +25,7 @@ Run with: python -m pytest gns3server/agent/gns3_copilot/utils/custom_netmiko/te
 import inspect
 import re
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from gns3server.agent.gns3_copilot.utils.custom_netmiko import srl_telnet
 
@@ -46,59 +47,69 @@ class TestSRLTelnetDriver(unittest.TestCase):
         cls.SRLTelnetConnection = srl_telnet.SRLTelnetConnection
 
     def test_device_type_registered(self):
-        """Test that gns3_srl_telnet is registered in Netmiko."""
+        """Test that gns3_nokia_srl_telnet is registered in Netmiko."""
         from netmiko.ssh_dispatcher import CLASS_MAPPER, CLASS_MAPPER_BASE
 
         # Check CLASS_MAPPER
-        self.assertIn("gns3_srl_telnet", CLASS_MAPPER)
-        registered_class = CLASS_MAPPER["gns3_srl_telnet"]
+        self.assertIn("gns3_nokia_srl_telnet", CLASS_MAPPER)
+        registered_class = CLASS_MAPPER["gns3_nokia_srl_telnet"]
         self.assertEqual(registered_class.__name__, self.SRLTelnetConnection.__name__)
 
         # Check CLASS_MAPPER_BASE
-        self.assertIn("gns3_srl_telnet", CLASS_MAPPER_BASE)
-        registered_class_base = CLASS_MAPPER_BASE["gns3_srl_telnet"]
+        self.assertIn("gns3_nokia_srl_telnet", CLASS_MAPPER_BASE)
+        registered_class_base = CLASS_MAPPER_BASE["gns3_nokia_srl_telnet"]
         self.assertEqual(registered_class_base.__name__, self.SRLTelnetConnection.__name__)
 
-    def test_inheritance_from_nokia_sros(self):
-        """Test that SRLTelnetConnection inherits from NokiaSrosTelnet."""
-        from netmiko.nokia.nokia_sros import NokiaSrosTelnet
+    def test_inheritance_from_nokia_srl(self):
+        """Test that SRLTelnetConnection inherits from netmiko's NokiaSrlSSH."""
+        from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
-        self.assertTrue(issubclass(self.SRLTelnetConnection, NokiaSrosTelnet))
+        self.assertTrue(issubclass(self.SRLTelnetConnection, NokiaSrlSSH))
 
     def test_minimal_subclass_only_login_overridden(self):
         """Test that only telnet_login is overridden (rest inherited)."""
-        from netmiko.nokia.nokia_sros import NokiaSrosTelnet
+        from netmiko.base_connection import BaseConnection
+        from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
-        self.assertIsNot(self.SRLTelnetConnection.telnet_login, NokiaSrosTelnet.telnet_login)
-        # The point of the driver: everything else stays stock.
-        self.assertIs(self.SRLTelnetConnection.session_preparation, NokiaSrosTelnet.session_preparation)
-        self.assertIs(self.SRLTelnetConnection.set_base_prompt, NokiaSrosTelnet.set_base_prompt)
-
-    def test_no_enable_mixin_neutralizes_enable(self):
-        """NoEnable in the MRO: enable() is a no-op (the inherited SR OS
-        enable-admin flow does not exist on sr_cli and raises)."""
-        from netmiko.no_enable import NoEnable
-
-        self.assertIn(NoEnable, self.SRLTelnetConnection.__mro__)
-        self.assertIs(self.SRLTelnetConnection.enable, NoEnable.enable)
-        self.assertIs(self.SRLTelnetConnection.check_enable_mode, NoEnable.check_enable_mode)
-        instance = self.SRLTelnetConnection.__new__(self.SRLTelnetConnection)
-        self.assertEqual(instance.enable(), "")
+        self.assertIsNot(self.SRLTelnetConnection.telnet_login, BaseConnection.telnet_login)
+        # The point of the driver: everything else stays on the native
+        # SR Linux semantics (candidate config, commit stay, NoEnable).
+        self.assertIs(self.SRLTelnetConnection.session_preparation, NokiaSrlSSH.session_preparation)
+        self.assertIs(self.SRLTelnetConnection.set_base_prompt, NokiaSrlSSH.set_base_prompt)
+        self.assertIs(self.SRLTelnetConnection.config_mode, NokiaSrlSSH.config_mode)
+        self.assertIs(self.SRLTelnetConnection.commit, NokiaSrlSSH.commit)
+        self.assertIs(self.SRLTelnetConnection.exit_config_mode, NokiaSrlSSH.exit_config_mode)
 
     def test_connect_handler_accepts_device_type(self):
-        """Test that ConnectHandler accepts gns3_srl_telnet as telnet type."""
+        """Test that ConnectHandler accepts gns3_nokia_srl_telnet as telnet type."""
         from netmiko.ssh_dispatcher import telnet_platforms, telnet_platforms_str
 
-        self.assertIn("gns3_srl_telnet", telnet_platforms)
+        self.assertIn("gns3_nokia_srl_telnet", telnet_platforms)
         # platforms_str mirrors matter for netmiko CLI tooling
-        self.assertIn("gns3_srl_telnet", telnet_platforms_str)
+        self.assertIn("gns3_nokia_srl_telnet", telnet_platforms_str)
 
     def test_registration_idempotent(self):
         """Test that register_custom_device_type() can be called again."""
         from netmiko.ssh_dispatcher import CLASS_MAPPER
 
         self.srl_telnet.register_custom_device_type()
-        self.assertIs(CLASS_MAPPER["gns3_srl_telnet"], self.SRLTelnetConnection)
+        self.assertIs(CLASS_MAPPER["gns3_nokia_srl_telnet"], self.SRLTelnetConnection)
+
+    def test_no_enable_semantics_no_enable_command_sent(self):
+        """enable() must be a no-op that never sends an 'enable' command
+        to the channel (sr_cli has no enable concept; netmiko's own
+        NokiaSrlSSH relies on BaseConnection's no-op-by-default enable
+        with NoEnable in its MRO)."""
+        from netmiko.no_enable import NoEnable
+
+        self.assertIn(NoEnable, self.SRLTelnetConnection.__mro__)
+        instance = self.SRLTelnetConnection.__new__(self.SRLTelnetConnection)
+        instance.RETURN = "\n"  # normally set in BaseConnection.__init__
+        instance.write_channel = Mock()
+        instance.read_until_prompt = Mock(return_value="A:root@srlinux# ")
+        self.assertEqual(instance.enable(), "")
+        sent = "".join(str(c.args[0]) for c in instance.write_channel.call_args_list if c.args)
+        self.assertNotIn("enable", sent)
 
 
 class TestSRLTerminatorPatterns(unittest.TestCase):
@@ -143,11 +154,11 @@ class TestSRLTelnetLoginTerminators(unittest.TestCase):
 
     def test_default_terminators_passed_to_parent(self):
         """No explicit terminators -> widened SRL terminators sent to parent."""
-        from netmiko.nokia.nokia_sros import NokiaSrosTelnet
+        from netmiko.base_connection import BaseConnection
 
         pri, alt = self.terminator_constants
         instance = self._make_instance()
-        with patch.object(NokiaSrosTelnet, "telnet_login", return_value="ok") as parent_login:
+        with patch.object(BaseConnection, "telnet_login", return_value="ok") as parent_login:
             out = instance.telnet_login()
 
         self.assertEqual(out, "ok")
@@ -158,11 +169,11 @@ class TestSRLTelnetLoginTerminators(unittest.TestCase):
 
     def test_explicit_pri_terminator_passthrough(self):
         """An explicit primary terminator is passed through unchanged."""
-        from netmiko.nokia.nokia_sros import NokiaSrosTelnet
+        from netmiko.base_connection import BaseConnection
 
         _, alt = self.terminator_constants
         instance = self._make_instance()
-        with patch.object(NokiaSrosTelnet, "telnet_login", return_value="ok") as parent_login:
+        with patch.object(BaseConnection, "telnet_login", return_value="ok") as parent_login:
             instance.telnet_login(pri_prompt_terminator="custom#\\s*$")
 
         parent_login.assert_called_once_with(
@@ -172,11 +183,11 @@ class TestSRLTelnetLoginTerminators(unittest.TestCase):
 
     def test_kwargs_passthrough(self):
         """Extra kwargs are forwarded to the parent login."""
-        from netmiko.nokia.nokia_sros import NokiaSrosTelnet
+        from netmiko.base_connection import BaseConnection
 
         pri, alt = self.terminator_constants
         instance = self._make_instance()
-        with patch.object(NokiaSrosTelnet, "telnet_login", return_value="ok") as parent_login:
+        with patch.object(BaseConnection, "telnet_login", return_value="ok") as parent_login:
             instance.telnet_login(delay_factor=2.0, max_loops=42)
 
         parent_login.assert_called_once_with(

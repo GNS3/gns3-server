@@ -36,8 +36,9 @@ Supported Drivers:
 - vpcs_telnet: VPCSTelnet for VPCS virtual PC simulator devices (no authentication)
 - junos_telnet: GNS3JuniperTelnet for Junos devices (telnet serial console
   state-machine login: bootstrap CLI / getty / mgd cold start)
-- srl_telnet: SRLTelnetConnection for Nokia SR Linux devices (telnet prompt
-  terminator tolerant of the ANSI escapes trailing sr_cli prompts)
+- srl_telnet: SRLTelnetConnection for Nokia SR Linux devices (netmiko's native
+  SR Linux sr_cli semantics; telnet login terminator tolerant of the ANSI
+  escapes trailing sr_cli prompts)
 
 All drivers use 'gns3_' prefix to clearly distinguish them from Netmiko's
 built-in drivers.
