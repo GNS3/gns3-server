@@ -13,9 +13,11 @@ This script tests:
 1. Device type registration (CLASS_MAPPER / CLASS_MAPPER_BASE /
    telnet platforms, idempotent re-registration)
 2. Inheritance from netmiko's native NokiaSrlSSH (full sr_cli
-   semantics; telnet_login, check_config_mode and config_mode
-   overridden — ANSI-tail terminator, factory-tag-tolerant mode
-   detection, stale-candidate hygiene)
+   semantics; telnet_login, check_config_mode, config_mode and
+   _has_uncommitted_changes overridden — ANSI-tail terminator,
+   factory-tag-tolerant mode detection, guarded stale-candidate
+   hygiene with its output kept in the return value, factory-tolerant
+   uncommitted-changes detection)
 3. Terminator regex semantics (ANSI-tailed sr_cli prompts match the
    widened terminator but not the stock line-end anchored one)
 4. telnet_login terminator substitution / passthrough
@@ -67,20 +69,23 @@ class TestSRLTelnetDriver(unittest.TestCase):
 
         self.assertTrue(issubclass(self.SRLTelnetConnection, NokiaSrlSSH))
 
-    def test_minimal_subclass_only_three_overrides(self):
-        """telnet_login / check_config_mode / config_mode are ours; the
-        rest stays on the native SR Linux semantics."""
+    def test_minimal_subclass_only_four_overrides(self):
+        """telnet_login / check_config_mode / config_mode /
+        _has_uncommitted_changes are ours; the rest stays on the native
+        SR Linux semantics."""
         from netmiko.base_connection import BaseConnection
         from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
         self.assertIsNot(self.SRLTelnetConnection.telnet_login, BaseConnection.telnet_login)
         self.assertIsNot(self.SRLTelnetConnection.check_config_mode, NokiaSrlSSH.check_config_mode)
         self.assertIsNot(self.SRLTelnetConnection.config_mode, NokiaSrlSSH.config_mode)
+        self.assertIsNot(self.SRLTelnetConnection._has_uncommitted_changes, NokiaSrlSSH._has_uncommitted_changes)
         # The rest stays stock (candidate config, commit stay, NoEnable).
         self.assertIs(self.SRLTelnetConnection.session_preparation, NokiaSrlSSH.session_preparation)
         self.assertIs(self.SRLTelnetConnection.set_base_prompt, NokiaSrlSSH.set_base_prompt)
         self.assertIs(self.SRLTelnetConnection.commit, NokiaSrlSSH.commit)
         self.assertIs(self.SRLTelnetConnection.exit_config_mode, NokiaSrlSSH.exit_config_mode)
+        self.assertIs(self.SRLTelnetConnection.send_config_set, NokiaSrlSSH.send_config_set)
 
     def test_check_string_matches_factory_context_line(self):
         """The generalized check tolerates sr_cli's bracketed state tags
@@ -258,20 +263,71 @@ class TestSRLConfigModeDetection(unittest.TestCase):
         from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
         instance = self._make_instance()
-        calls = []
+        instance.check_config_mode = Mock(return_value=True)  # sitting in a candidate
+        instance.exit_config_mode = Mock(return_value="hygiene-out")
+        with patch.object(NokiaSrlSSH, "config_mode", return_value="ok") as parent:
+            out = instance.config_mode()
 
-        def _exit():
-            calls.append("exit")
-            return ""
+        # hygiene output is KEPT in the return value: send_config_set
+        # concatenates it into the command output the tool surface sees.
+        # Dropping it is exactly how the hygiene interaction vanished
+        # from every reported output while visible on the raw console.
+        self.assertEqual(out, "hygiene-outok")
+        instance.exit_config_mode.assert_called_once_with()
+        parent.assert_called_once_with(config_command="enter candidate private", pattern="#", re_flags=0)
 
-        instance.exit_config_mode = _exit
+    def test_config_mode_skips_hygiene_from_running_mode(self):
+        """From running mode the hygiene step must NOT run: netmiko's
+        NokiaSrlSSH.exit_config_mode() has no base-class guard and
+        unconditionally sends 'enter running', which sr_cli rejects with
+        'Parsing error: Unknown token 'running'' (measured in the
+        round-4 web console on every fresh push)."""
+        from netmiko.nokia.nokia_srl import NokiaSrlSSH
+
+        instance = self._make_instance()
+        instance.check_config_mode = Mock(return_value=False)  # fresh running-mode session
+        instance.exit_config_mode = Mock(return_value="hygiene-out")
         with patch.object(NokiaSrlSSH, "config_mode", return_value="ok") as parent:
             out = instance.config_mode()
 
         self.assertEqual(out, "ok")
-        # hygiene (discard stale candidate / return to running) ran first
-        self.assertEqual(calls, ["exit"])
+        instance.exit_config_mode.assert_not_called()
         parent.assert_called_once_with(config_command="enter candidate private", pattern="#", re_flags=0)
+
+
+class TestSRLUncommittedChanges(unittest.TestCase):
+    """_has_uncommitted_changes override: [FACTORY]-tag tolerance.
+
+    The stock regex enumerates exact context-line shapes and never
+    matches a factory-state node, so the '*' uncommitted-changes marker
+    is invisible there and exit_config_mode() skips the discard — stale
+    edits survive into the next push."""
+
+    SRLTelnetConnection = srl_telnet.SRLTelnetConnection
+
+    def _detect(self, prompt: str) -> bool:
+        instance = self.SRLTelnetConnection.__new__(self.SRLTelnetConnection)
+        return instance._has_uncommitted_changes(prompt)
+
+    def test_factory_starred_candidate_detected(self):
+        """[FACTORY] + '*' -> uncommitted edits, must be detected."""
+        self.assertTrue(self._detect("\n--{ [FACTORY] * candidate private private-root }--\nA:root@srlinux#"))
+
+    def test_plain_starred_candidate_detected(self):
+        """The stock shape (' * candidate') still matches."""
+        self.assertTrue(self._detect("\n--{ * candidate private private-admin }--\nA:root#"))
+
+    def test_plus_star_candidate_detected(self):
+        """'+*' (running differs from startup AND uncommitted edits)."""
+        self.assertTrue(self._detect("\n--{ [FACTORY] +* candidate private private-root }--\nA:root#"))
+
+    def test_plus_only_candidate_not_detected(self):
+        """'+' means running != startup, NOT uncommitted edits."""
+        self.assertFalse(self._detect("\n--{ [FACTORY] + candidate private private-root }--\nA:root@srlinux#"))
+
+    def test_running_mode_not_detected(self):
+        self.assertFalse(self._detect("\n--{ [FACTORY] + running }--\nA:root@srlinux#"))
+        self.assertFalse(self._detect("\n--{ running }--\nA:root#"))
 
 
 def run_tests():
@@ -285,6 +341,7 @@ def run_tests():
     suite.addTests(loader.loadTestsFromTestCase(TestSRLTerminatorPatterns))
     suite.addTests(loader.loadTestsFromTestCase(TestSRLTelnetLoginTerminators))
     suite.addTests(loader.loadTestsFromTestCase(TestSRLConfigModeDetection))
+    suite.addTests(loader.loadTestsFromTestCase(TestSRLUncommittedChanges))
 
     # Run tests
     runner = unittest.TextTestRunner(verbosity=2)

@@ -38,8 +38,9 @@ the full sr_cli semantics — candidate config mode ('enter candidate
 private'), 'commit stay', discard-on-exit with uncommitted-change
 detection, the two-line '--{ ... }--' prompt handling, NoEnable — and
 none of it is transport-specific. Netmiko ships no 'nokia_srl_telnet'
-device type (that absence is the only gap this driver fills), so the
-telnet login is the one override here.
+device type; that absence is the gap this driver fills, with a handful
+of targeted overrides (telnet login, factory-tag-tolerant mode
+detection, guarded candidate hygiene).
 
 The login terminator matters: BaseConnection.telnet_login defaults to
 ``pri_prompt_terminator = r"#\\s*$"``, a line-end anchored regex,
@@ -57,6 +58,7 @@ Device Type: gns3_nokia_srl_telnet
 
 import importlib
 import logging
+import re
 
 from netmiko.nokia.nokia_srl import NokiaSrlSSH
 
@@ -76,8 +78,10 @@ class SRLTelnetConnection(NokiaSrlSSH):
     config, commit stay, discard-on-exit, NoEnable, two-line prompt
     stripping). ``telnet_login`` substitutes an ANSI-tail-tolerant
     prompt terminator; ``check_config_mode`` generalizes the context-
-    line detection; ``config_mode`` adds a stale-candidate hygiene step
-    (see the individual docstrings).
+    line detection; ``config_mode`` adds a guarded stale-candidate
+    hygiene step and keeps its output in the return value;
+    ``_has_uncommitted_changes`` tolerates the [FACTORY] tag (see the
+    individual docstrings).
     """
 
     def telnet_login(
@@ -142,15 +146,49 @@ class SRLTelnetConnection(NokiaSrlSSH):
 
         The docker_exec console is shared between sessions and may be
         left sitting in a stale private candidate, possibly holding
-        uncommitted edits. exit_config_mode() first discards those and
-        returns to running (a harmless round-trip when already at
-        running — verified on v26.7.1: "Nothing to discard. Starting
-        new transaction."), so every config push starts from a fresh
-        candidate instead of committing stale lines together with the
-        new ones.
+        uncommitted edits. When the session IS in a candidate,
+        exit_config_mode() first discards those and returns to running,
+        so every config push starts from a fresh candidate instead of
+        committing stale lines together with the new ones.
+
+        The guard matters: netmiko's NokiaSrlSSH.exit_config_mode()
+        drops the base class's ``if check_config_mode()`` protection and
+        unconditionally ends with ``enter running`` — which is an
+        INVALID token from running mode itself ("Parsing error: Unknown
+        token 'running'", measured in the round-4 web console on every
+        push from a fresh running-mode session). Only exit when a
+        candidate is actually active.
+
+        The hygiene output is kept in the return value: the caller
+        (netmiko's send_config_set) concatenates it into the command
+        output, so the tool surface sees what the hygiene step actually
+        did — discarding it here is exactly how that interaction
+        vanished from every reported output while remaining visible on
+        the raw console.
         """
-        self.exit_config_mode()
-        return super().config_mode(config_command=config_command, pattern=pattern, re_flags=re_flags)
+        output = ""
+        if self.check_config_mode():
+            output += self.exit_config_mode()
+        output += super().config_mode(config_command=config_command, pattern=pattern, re_flags=re_flags)
+        return output
+
+    # Same [FACTORY] blindness as the stock check_config_mode, in a
+    # second copy of the stock regex: _has_uncommitted_changes() only
+    # knows the ' / * / + / !+ / !* / +!* / +! ' context-line shapes, so
+    # on a factory-state node it never sees the '*' uncommitted-changes
+    # marker — exit_config_mode() then skips the discard and the stale
+    # edits survive into the next push (the stale-candidate hygiene's
+    # core purpose, defeated exactly where it matters). Lenient form:
+    # any '--{ ... }--' context line that mentions 'candidate' AND
+    # carries a '*' anywhere in the line.
+    UNCOMMITTED_CHANGES_PATTERN = r"\n--{(?=[^\n]*\bcandidate\b)[^\n]*\*"
+
+    def _has_uncommitted_changes(self, prompt: str) -> bool:
+        """
+        Detect uncommitted candidate edits, tolerating sr_cli's
+        bracketed state tags (``[FACTORY]``, ...).
+        """
+        return bool(re.search(self.UNCOMMITTED_CHANGES_PATTERN, prompt))
 
 
 # Register the custom device type with Netmiko
