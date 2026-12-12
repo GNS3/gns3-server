@@ -87,6 +87,15 @@ NETMIKO_DEVICE_TYPE_ALLOWLIST: tuple[NetmikoConsoleDeviceType, ...] = (
         note="GNS3 custom driver. Validated in GNS3 labs: VPCS telnet console.",
         custom=True,
     ),
+    NetmikoConsoleDeviceType(
+        name="gns3_junos_telnet",
+        note=(
+            "GNS3 custom driver. Validated in GNS3 labs: Juniper Junos (cJunosEvolved) "
+            "docker_exec serial console; state-machine login handles the bootstrap CLI, "
+            "the getty login prompt and the mgd cold-start silence."
+        ),
+        custom=True,
+    ),
 )
 
 SUPPORTED_NETMIKO_DEVICE_TYPES: frozenset[str] = frozenset(entry.name for entry in NETMIKO_DEVICE_TYPE_ALLOWLIST)

@@ -10,16 +10,16 @@ See LICENSE file for licensing information.
 
 **Netmiko Version:** 4.6.0
 **Generated:** 2026-03-14 13:10:00
-**Last Updated:** 2026-03-14 (Added VPCS support)
+**Last Updated:** 2026-12-12 (Added Junos Evolved `gns3_junos_telnet` support)
 
 ---
 
 ## Summary
 
-- **Total Device Types:** 366
+- **Total Device Types:** 367
 - **SSH Devices:** 154
-- **Telnet Devices:** 55
-- **Custom Devices:** 3
+- **Telnet Devices:** 56
+- **Custom Devices:** 4
 
 ## Custom GNS3 Drivers
 
@@ -30,6 +30,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Huawei CE | `gns3_huawei_telnet_ce` | Huawei CloudEngine driver with no authentication |
 | Ruijie | `gns3_ruijie_telnet` | Ruijie OS enhanced driver with interactive command handling |
 | VPCS | `gns3_vpcs_telnet` | VPCS simulator driver with ANSI code stripping |
+| Juniper Junos | `gns3_junos_telnet` | Junos Evolved telnet serial console driver with state-machine login (bootstrap CLI / getty / mgd cold start) |
 
 ## SSH Supported Devices
 
@@ -230,6 +231,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Infinera | `infinera_packet_telnet` | Netmiko |
 | Ipinfusion | `ipinfusion_ocnos_telnet` | Netmiko |
 | Juniper | `juniper_junos_telnet` | Netmiko |
+| Juniper Junos | `gns3_junos_telnet` | Custom ✨ (GNS3 Evolved Console) |
 | Maipu (迈普) | `maipu_telnet` | Netmiko |
 | Nec | `nec_ix_telnet` | Netmiko |
 | Nokia | `nokia_sros_telnet` | Netmiko |

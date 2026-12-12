@@ -34,6 +34,8 @@ Supported Drivers:
 - huawei_ce: GNS3HuaweiTelnetCE for CloudEngine devices (no authentication)
 - ruijie_telnet: RuijieTelnetEnhanced for Ruijie devices (interactive prompt handling)
 - vpcs_telnet: VPCSTelnet for VPCS virtual PC simulator devices (no authentication)
+- junos_telnet: GNS3JuniperTelnet for Junos devices (telnet serial console
+  state-machine login: bootstrap CLI / getty / mgd cold start)
 
 All drivers use 'gns3_' prefix to clearly distinguish them from Netmiko's
 built-in drivers.
@@ -75,4 +77,9 @@ try:
 except Exception as e:
     logger.warning(f"Failed to import VPCS driver: {e}", exc_info=True)
 
-__all__ = ["huawei_ce", "ruijie_telnet", "vpcs_telnet"]
+try:
+    from . import junos_telnet
+except Exception as e:
+    logger.warning(f"Failed to import Junos driver: {e}", exc_info=True)
+
+__all__ = ["huawei_ce", "junos_telnet", "ruijie_telnet", "vpcs_telnet"]
