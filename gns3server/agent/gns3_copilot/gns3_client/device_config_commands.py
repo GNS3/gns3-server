@@ -42,7 +42,7 @@ from netmiko.exceptions import ReadTimeout
 from nornir import InitNornir
 from nornir.core import Nornir
 from nornir.core.task import AggregatedResult, Result, Task
-from nornir_netmiko.tasks import netmiko_multiline, netmiko_send_config
+from nornir_netmiko.tasks import netmiko_commit, netmiko_send_config
 
 from gns3server.agent.gns3_copilot.gns3_client import get_gns3_server_host
 
@@ -251,10 +251,13 @@ class DeviceConfigCommandRunner:
         reported success while "show configuration" had the lines and the
         running config did not). The session is therefore kept in config
         mode (exit_config_mode=False — the stock exit path answers "no"
-        to XR's Uncommitted confirm and stays in config), then "commit"
-        applies the candidate and "end" returns to the exec prompt. Both
-        trailing reads use wait-for-quiet timing (commit is slow over
-        console paths), with a wide read_timeout.
+        to XR's Uncommitted confirm and then raises), and nornir_netmiko's
+        native netmiko_commit task applies the config: it drives
+        CiscoXrBase.commit(), which waits for the real prompt (no command
+        echo race), auto-answers the large-config Confirm prompt, turns
+        other-session commits and "Failed to" errors into exceptions, and
+        exits config mode back to the exec prompt afterwards.
+        read_timeout is wide: commit is slow over console paths.
 
         Enable handling needs no gating here: drivers without enable mode
         neutralize it via netmiko's NoEnable mixin (Junos, XR, Huawei,
@@ -267,12 +270,7 @@ class DeviceConfigCommandRunner:
                 config_commands=config_commands,
                 exit_config_mode=False,
             )
-            commit_result = task.run(
-                task=netmiko_multiline,
-                commands=["commit", "end"],
-                use_timing=True,
-                read_timeout=120,
-            )
+            commit_result = task.run(task=netmiko_commit, read_timeout=120)
             return f"{_result.result}{commit_result.result}"
 
         _result = task.run(task=netmiko_send_config, config_commands=config_commands)

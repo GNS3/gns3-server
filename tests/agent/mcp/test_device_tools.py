@@ -486,10 +486,13 @@ class TestMergeDuplicateDeviceConfigs:
 
 class TestXRConfigCommit:
     """
-    XR config pushes only land in the candidate config: the runner must
-    commit and leave config mode explicitly (measured on XRd — the tool
-    reported success while the running config did not have the lines and
-    the console was left at (config-if)#).
+    XR config pushes only land in the candidate config: the runner keeps
+    the session in config mode and hands the commit to nornir_netmiko's
+    native netmiko_commit task — CiscoXrBase.commit waits for the real
+    prompt, handles the Confirm/other-session/error prompts, and exits
+    config mode (measured on XRd — the tool reported success while the
+    running config did not have the lines and the console was left at
+    (config-if)#).
 
     Enable handling needs no runner-side gating: drivers without enable
     mode neutralize it via netmiko's NoEnable mixin (Junos/XR/Huawei;
@@ -514,7 +517,9 @@ class TestXRConfigCommit:
         task.run.return_value = inner
         return task
 
-    def test_xr_push_gets_commit_and_end(self):
+    def test_xr_push_gets_native_commit(self):
+        from nornir_netmiko.tasks import netmiko_commit
+
         from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
             DeviceConfigCommandRunner,
         )
@@ -526,11 +531,11 @@ class TestXRConfigCommit:
         assert task.run.call_count == 2
         first, second = task.run.call_args_list
         # keep the session in config mode (stock exit answers "no" to the
-        # Uncommitted confirm and stays in config)
+        # Uncommitted confirm and then raises)
         assert first.kwargs["exit_config_mode"] is False
-        # commit + end via wait-for-quiet timing (commit is slow on consoles)
-        assert second.kwargs["commands"] == ["commit", "end"]
-        assert second.kwargs["use_timing"] is True
+        # native commit: waits for the real prompt, handles the
+        # Confirm/other-session/error prompts, exits config mode
+        assert second.kwargs["task"] is netmiko_commit
         assert second.kwargs["read_timeout"] >= 60
 
     def test_non_xr_push_stays_single_call(self):
