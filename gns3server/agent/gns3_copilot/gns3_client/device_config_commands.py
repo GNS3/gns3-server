@@ -197,18 +197,26 @@ class DeviceConfigCommandRunner:
             logger.error("Failed to prepare device hosts data: %s", e)
             return [{"status": "failed", "error": str(e)}]
 
-        # Check if any devices have errors (e.g., missing netmiko_device_type)
+        # Devices with preparation errors (e.g., missing netmiko_device_type)
+        # fail their OWN entry; the rest of the batch still runs — the tool
+        # contract is one result entry per device, not a whole-batch abort
+        # (a single unconfigured FRR node used to swallow the results of
+        # every healthy device in the same batch). Error hosts are excluded
+        # from the Nornir run: they carry no connection_options, and
+        # inventory construction reads device_type from every host.
+        healthy_hosts_data = {name: data for name, data in hosts_data.items() if "error" not in data}
         error_devices = {name: data for name, data in hosts_data.items() if "error" in data}
         if error_devices:
             logger.error("Devices with configuration errors: %s", list(error_devices.keys()))
-            return [
-                {"device_name": name, "status": "failed", "error": data["error"]}
-                for name, data in error_devices.items()
-            ]
+            if not healthy_hosts_data:
+                return [
+                    {"device_name": name, "status": "failed", "error": data["error"]}
+                    for name, data in error_devices.items()
+                ]
 
         # Initialize Nornir
         try:
-            dynamic_nr = self._initialize_nornir(hosts_data)
+            dynamic_nr = self._initialize_nornir(healthy_hosts_data)
         except ValueError as e:
             logger.error("Failed to initialize Nornir: %s", e)
             return [{"status": "failed", "error": str(e)}]
@@ -627,6 +635,22 @@ class DeviceConfigCommandRunner:
             device_name = device_config["device_name"]
             config_commands = device_config["config_commands"]
             blocked_commands_info = blocked_commands_map.get(device_name, {})
+
+            # Preparation errors (e.g., missing netmiko_device_type): this
+            # device never ran — the rest of the batch did. Emit its own
+            # failed entry with the real error.
+            host_data = hosts_data.get(device_name)
+            if isinstance(host_data, dict) and "error" in host_data:
+                device_result = {
+                    "device_name": device_name,
+                    "status": "failed",
+                    "error": host_data["error"],
+                }
+                if blocked_commands_info:
+                    device_result["blocked_commands"] = list(blocked_commands_info.keys())
+                    device_result["blocked_info"] = blocked_commands_info
+                results.append(device_result)
+                continue
 
             # Check if device is in topology
             if device_name not in hosts_data:
