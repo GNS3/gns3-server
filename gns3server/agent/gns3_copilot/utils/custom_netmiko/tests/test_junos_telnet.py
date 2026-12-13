@@ -167,6 +167,34 @@ class TestGNS3JuniperTelnetLogin(unittest.TestCase):
         self.assertIn("root\r\n", sent_data)
         self.assertIn("admin@123\r\n", sent_data)
 
+    def test_login_console_closed_raises_connection_error(self):
+        """Console bridge gone (node booting/recycling): the poke write hits
+        BrokenPipeError on the half-closed socket and must surface as a
+        NetmikoConnectionError with the node-state hint, not a raw errno."""
+        from netmiko.exceptions import NetmikoConnectionError
+
+        # reads replay nothing: the dead console looks "silent"
+        instance = self._make_instance([])
+        instance.write_channel = Mock(side_effect=BrokenPipeError(32, "Broken pipe"))
+
+        with patch(f"{MODULE_PATH}.time.sleep"):
+            with self.assertRaises(NetmikoConnectionError) as ctx:
+                instance.telnet_login(max_loops=5)
+
+        self.assertIn("closed during login", str(ctx.exception))
+        self.assertIn("node running", str(ctx.exception))
+
+    def test_login_read_eof_raises_connection_error(self):
+        """telnetlib raises EOFError once the connection is closed; the
+        login loop must not swallow it as silence."""
+        from netmiko.exceptions import NetmikoConnectionError
+
+        instance = self._make_instance([])
+        instance.read_channel = Mock(side_effect=EOFError)
+
+        with self.assertRaises(NetmikoConnectionError):
+            instance.telnet_login(max_loops=5)
+
     def test_login_auth_failure_raises(self):
         """Two 'Login incorrect' cycles raise NetmikoAuthenticationException."""
         from netmiko.exceptions import NetmikoAuthenticationException

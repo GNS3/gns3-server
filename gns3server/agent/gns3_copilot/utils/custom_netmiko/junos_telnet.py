@@ -66,7 +66,7 @@ import logging
 import re
 import time
 
-from netmiko.exceptions import NetmikoAuthenticationException
+from netmiko.exceptions import NetmikoAuthenticationException, NetmikoConnectionError
 from netmiko.juniper.juniper import JuniperBase
 
 logger = logging.getLogger(__name__)
@@ -200,6 +200,24 @@ class GNS3JuniperTelnet(JuniperBase):
             raise ValueError(f"Commit failed with the following errors:\n\n{output}")
         return output
 
+    def _login_write(self, data: str) -> None:
+        """
+        write_channel with a legible failure when the console is gone.
+
+        A closed docker_exec console bridge keeps answering reads with
+        EOF / empty data, but the first write raises BrokenPipeError.
+        Without this guard the login loop reads the dead console as
+        "silent", pokes it, and dies with a raw ``[Errno 32]`` that says
+        nothing about the actual condition (node booting, restarting, or
+        the console exec process gone).
+        """
+        try:
+            self.write_channel(data)
+        except OSError as e:
+            raise NetmikoConnectionError(
+                f"GNS3 Junos console closed during login: {self.host} (is the node running and fully booted?)"
+            ) from e
+
     def telnet_login(
         self,
         pri_prompt_terminator: str = PROMPT_PATTERN,
@@ -271,6 +289,13 @@ class GNS3JuniperTelnet(JuniperBase):
                 break
             try:
                 new_data = self.read_channel()
+            except EOFError:
+                # telnetlib raises EOFError once the connection is closed:
+                # the docker_exec console bridge is gone. Swallowing it
+                # would masquerade connection death as "console silent".
+                raise NetmikoConnectionError(
+                    f"GNS3 Junos console closed during login: {self.host} (is the node running and fully booted?)"
+                ) from None
             except Exception:
                 new_data = ""
             if new_data:
@@ -298,16 +323,16 @@ class GNS3JuniperTelnet(JuniperBase):
                         f"Console at getty login prompt but no username configured: {self.host}"
                     )
                 logger.debug("GNS3 Junos: sending username")
-                self.write_channel(self.username + self.RETURN)
+                self._login_write(self.username + self.RETURN)
                 # The next Password: prompt belongs to this attempt.
                 password_sent = False
             elif re.search(pwd_pattern, recent) and not password_sent:
                 logger.debug("GNS3 Junos: sending password")
-                self.write_channel((self.password or "") + self.RETURN)
+                self._login_write((self.password or "") + self.RETURN)
                 password_sent = True
             else:
                 # Poke the console so a quiet bootstrap prompt shows up.
-                self.write_channel(self.RETURN)
+                self._login_write(self.RETURN)
 
             time.sleep(poll_interval)
 
