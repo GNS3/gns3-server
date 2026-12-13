@@ -2363,9 +2363,11 @@ async def device_config_send(
 
     Devices must be started first (use node_start or node_start_all).
     Device type is read from the 'netmiko_device_type' field of each node's
-    template or node. Supported types: cisco_ios_telnet, cisco_xr_telnet,
-    gns3_huawei_telnet_ce, gns3_ruijie_telnet, gns3_vpcs_telnet
-    (see GET /v3/netmiko/device_types). Nodes also need console_type 'telnet'
+    template or node. Supported types: cisco_ios_telnet, cisco_xr_telnet and
+    the 'gns3_' custom drivers (gns3_arista_ceos_telnet, gns3_huawei_telnet_ce,
+    gns3_junos_telnet, gns3_nokia_srl_telnet, gns3_ruijie_telnet,
+    gns3_vpcs_telnet); see GET /v3/netmiko/device_types for the full list.
+    Nodes also need console_type 'telnet'
     or 'docker_exec' (a docker_exec console is a real telnet endpoint on the
     wire).
 
@@ -2402,7 +2404,9 @@ async def device_show_run(
     """Run read-only diagnostic (show) commands on network devices via console.
 
     Two modes:
-      1. Direct commands: each device has commands=[...] (read-only show/display/ping/traceroute only)
+      1. Direct commands: each device has commands=[...] (read-only show/display/ping only;
+         traceroute/tracepath/tracert, debug, test and 'ping -f' are blocked by the
+         command filter and reported back in 'blocked_commands' / 'blocked_info')
       2. Jinja2 template: provide template + vars per device
 
     Use this to inspect device status, view configurations, or verify changes.

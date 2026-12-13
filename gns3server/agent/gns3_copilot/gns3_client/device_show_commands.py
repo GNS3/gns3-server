@@ -124,9 +124,17 @@ class DeviceShowCommandRunner:
 
     **Allowed Command Types:**
     - Display commands: show, display (Cisco/Huawei)
-    - Debug commands: debug ip routing, debug ospf events
-    - Verification commands: ping, traceroute, telnet
+    - Verification commands: ping, telnet
     - Status commands: show version, show running-config, show ip route
+
+    **Blocked by the command filter** (utils/command_filter.py, loaded from
+    the GNS3-Skills forbidden_commands list):
+    - traceroute / tracepath / tracert - may run longer than the tool timeout
+    - debug - may destabilize devices
+    - test - may affect device stability
+    - ping -f - packet flood
+    Blocked commands are reported back in 'blocked_commands' / 'blocked_info',
+    never silently dropped.
 
     **Strictly Prohibited:**
     - Configuration mode: configure terminal, config t
