@@ -1372,6 +1372,9 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         # init.sh runs -- heavy NOS containers such as Cisco XRd (which skips
         # init.sh via the vendor/docker_exec path) rely on them. Only injected
         # when set, so ordinary nodes keep the default Docker behaviour.
+        # GNS3_SYSCTLS (parsed below) follows the same native-HostConfig-key
+        # pattern: entries collected here, applied once after the loop.
+        sysctls = {}
         if self._environment:
             for line in self._environment.splitlines():
                 # Strip a trailing comma like the vendor-class parser does, so
@@ -1421,6 +1424,23 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                                     "ReadOnly": True,
                                 }
                             )
+                elif line.startswith("GNS3_SYSCTLS="):
+                    # Comma/semicolon-separated key=value list (FRR needs e.g.
+                    # "net.ipv4.ip_forward=1,net.ipv6.conf.all.forwarding=1").
+                    # Native HostConfig.Sysctls: the runtime applies namespaced
+                    # sysctls host-side when the netns is created, so they land
+                    # even where the container cannot write /proc/sys (Docker
+                    # mounts it read-only for non-privileged containers, and
+                    # LSMs block the write regardless of capabilities) -- no
+                    # privileged flag, works on every capability tier.
+                    # Entries without '=', or with an empty key or value, are
+                    # skipped; the daemon rejects non-namespaced keys at
+                    # create, which keeps this inside the netns.
+                    for item in line.split("=", 1)[1].replace(";", ",").split(","):
+                        key, sep, value = item.strip().partition("=")
+                        key, value = key.strip(), value.strip()
+                        if sep and key and value:
+                            sysctls[key] = value
 
         # Overlapping bind targets (GNS3_MASK_UDEV together with a
         # GNS3_MASK_SYSTEMD entry for the same unit, an extra_configs target
@@ -1434,6 +1454,9 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 seen_targets.add(mount["Target"])
                 deduped_mounts.append(mount)
         params["HostConfig"]["Mounts"] = deduped_mounts
+
+        if sysctls:
+            params["HostConfig"]["Sysctls"] = sysctls
 
         if params["Entrypoint"] is None:
             params["Entrypoint"] = []

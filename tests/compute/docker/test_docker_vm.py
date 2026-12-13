@@ -319,6 +319,42 @@ async def test_create_applies_env_host_config(compute_project, manager):
 
 
 @pytest.mark.asyncio
+async def test_create_applies_env_sysctls(compute_project, manager):
+    """
+    GNS3_SYSCTLS entries are applied as native Docker HostConfig Sysctls at
+    create time: the runtime sets namespaced sysctls host-side when the netns
+    is created, so forwarding works even where the container cannot write
+    /proc/sys (read-only mount, LSM) and no privileged flag is needed.
+    Multiple lines merge; malformed entries are dropped; the knob is never
+    forwarded as a container env var.
+    """
+
+    environment = (
+        "GNS3_SYSCTLS=net.ipv4.ip_forward=1, net.ipv6.conf.all.forwarding=1;\n"
+        "GNS3_SYSCTLS=net.ipv4.conf.all.rp_filter=0\n"
+        "GNS3_SYSCTLS=net.ipv4.ip_forward\n"  # no '=' -> dropped
+        "GNS3_SYSCTLS=kernel.something=1\n"  # non-namespaced key passes the parser; the daemon rejects it at create
+        "GNS3_EVIL=should-be-dropped"  # normal GNS3_ drop still applies
+    )
+    response = {"Id": "e90e34656806", "Warnings": []}
+
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu", environment=environment)
+            await vm.create()
+            data = mock.call_args[1]["data"]
+            assert data["HostConfig"]["Sysctls"] == {
+                "net.ipv4.ip_forward": "1",
+                "net.ipv6.conf.all.forwarding": "1",
+                "net.ipv4.conf.all.rp_filter": "0",
+                "kernel.something": "1",
+            }
+            assert not any(e.startswith("GNS3_SYSCTLS=") for e in data["Env"]), (
+                "GNS3_ user vars must not leak into the container environment"
+            )
+
+
+@pytest.mark.asyncio
 async def test_create_masks_systemd_units(compute_project, manager):
     """
     GNS3_MASK_UDEV=1 binds /dev/null over the udev units, and GNS3_MASK_SYSTEMD
