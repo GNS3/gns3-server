@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..config import (
     BuiltinSymbolTheme,
     ControllerSettings,
+    DockerSettings,
     DynamipsSettings,
     IOUSettings,
     LDAPSettings,
@@ -97,6 +98,7 @@ class SettingsResponse(BaseModel):
     Dynamips: DynamipsSettings
     IOU: IOUSettingsResponse
     Qemu: QemuSettings
+    Docker: DockerSettings
     WebWireshark: WebWiresharkSettings
 
 
@@ -207,6 +209,15 @@ class QemuSettingsUpdate(BaseModel):
     aavmf_firmware_dir: Optional[str] = None
 
 
+class DockerSettingsUpdate(BaseModel):
+    # root paths are validated when the merged settings are checked against
+    # DockerSettings in update_config (absolute paths, no ".." segments)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    allow_host_binds: Optional[bool] = None
+    host_bind_roots: Optional[List[str]] = None
+
+
 class WebWiresharkSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -251,6 +262,7 @@ class SettingsUpdate(BaseModel):
     Dynamips: Optional[DynamipsSettingsUpdate] = None
     IOU: Optional[IOUSettingsUpdate] = None
     Qemu: Optional[QemuSettingsUpdate] = None
+    Docker: Optional[DockerSettingsUpdate] = None
     WebWireshark: Optional[WebWiresharkSettingsUpdate] = None
 
 
