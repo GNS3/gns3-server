@@ -26,6 +26,7 @@ import os
 from .compute import ComputeConflict, ComputeError
 from .ports.port_factory import PortFactory, StandardPortFactory, DynamipsPortFactory
 from ..utils.images import images_directories
+from ..utils.path import is_safe_path
 from ..utils import macaddress_to_int, int_to_macaddress
 from ..config import Config
 
@@ -186,8 +187,11 @@ class Node:
         self._properties = val
 
     def _base_config_file_content(self, path):
-        if not os.path.isabs(path):
-            path = os.path.join(self.project.controller.configs_path(), path)
+        configs_path = self.project.controller.configs_path()
+        if not is_safe_path(path, configs_path):
+            log.warning("Base config file '{}' is outside the configs directory '{}'".format(path, configs_path))
+            return None
+        path = os.path.join(configs_path, path)
         try:
             with open(path, encoding="utf-8", errors="ignore") as f:
                 return f.read()
