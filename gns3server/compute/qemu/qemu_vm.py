@@ -3022,7 +3022,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                     disk = disk_image
                 if not os.path.exists(disk):
                     continue
-                output = await subprocess_check_output(qemu_img_path, "info", "--output=json", disk)
+                output = await subprocess_check_output(qemu_img_path, "info", "--force-share", "--output=json", disk)
                 if output:
                     try:
                         json_data = json.loads(output)
