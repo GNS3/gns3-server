@@ -44,8 +44,8 @@ def pytest_configure(config):
     """
 
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    # Set soft limit to hard limit, or a safe high number like 4096
-    new_soft = min(4096, hard)
+    # Set soft limit to hard limit, or a safe high number like 8092
+    new_soft = min(8092, hard)
     if soft < new_soft:
         resource.setrlimit(resource.RLIMIT_NOFILE, (new_soft, hard))
 
