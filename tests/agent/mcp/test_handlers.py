@@ -829,6 +829,19 @@ class TestTemplate:
             result = list_templates_handler({"fields": ["does_not_exist"]}, ctx)
             assert "error" in result
 
+    def test_fields_whitelist_matches_template_base_schema(self):
+        # VALID_TEMPLATE_FIELDS is the projection contract of the template
+        # tools. Every TemplateBase field must be listed (subset, not
+        # equality: 'builtin'/'created_at'/'updated_at' are controller-added
+        # keys with no schema counterpart, and type-specific fields are
+        # intentionally not projected — template_get returns the full dict).
+        # netmiko_device_type sat in TemplateBase for months while missing
+        # here, exactly like the node-projection drift #3301 fixed.
+        from gns3server.agent.mcp.templates import VALID_TEMPLATE_FIELDS
+        from gns3server.schemas.controller.templates import TemplateBase
+
+        assert set(TemplateBase.model_fields) <= VALID_TEMPLATE_FIELDS
+
     def test_get(self, ctx):
         from gns3server.agent.mcp.templates import get_template_handler
 

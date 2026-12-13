@@ -168,6 +168,8 @@ from .snapshots import (
     restore_snapshot_handler,
 )
 from .templates import (
+    TEMPLATE_DEFAULT_FIELDS,
+    TEMPLATE_FIELDS_HELP,
     create_template_handler,
     delete_template_handler,
     get_template_handler,
@@ -1206,9 +1208,8 @@ async def template_list(
     fields: Annotated[
         list[str] | None,
         Field(
-            description="Response fields to include (default: [template_id, name, template_type, category, default_name_format]). "
-            "Available: template_id, name, version, category, default_name_format, symbol, "
-            "template_type, compute_id, usage, tags, builtin, created_at, updated_at"
+            description=f"Response fields to include (default: {', '.join(TEMPLATE_DEFAULT_FIELDS)}). "
+            f"Available: {TEMPLATE_FIELDS_HELP}"
         ),
     ] = None,
 ) -> list[dict[str, Any]]:
