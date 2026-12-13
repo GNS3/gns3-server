@@ -910,6 +910,25 @@ async def test_build_command_without_display(vm):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ("", ["-display", "none"]),
+        ("-display gtk", []),
+        ("-nographic", []),
+        ("-curses", []),
+        ("-sdl", []),
+        ("-spice port=5900", []),
+        ("-vnc 0.0.0.0:0", []),
+    ],
+)
+async def test_disable_graphics(vm, options, expected):
+
+    vm.options = options
+    assert await vm._disable_graphics() == expected
+
+
+@pytest.mark.asyncio
 async def test_build_command_two_adapters(vm, fake_qemu_binary):
 
     vm.manager.get_qemu_version = AsyncioMagicMock(return_value="6.2.0")

@@ -2893,7 +2893,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         Disable graphics for Qemu if no graphics options are specified.
         """
 
-        if any(opt in self._options for opt in ["-display", "-nographic", "-curses", "-sdl-spice", "-vnc", "-spice"]):
+        if any(opt in self._options for opt in ["-display", "-nographic", "-curses", "-sdl", "spice", "-vnc"]):
             return []
         return ["-display", "none"]
 
