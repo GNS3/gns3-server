@@ -31,6 +31,7 @@ from ..config import Config
 from ..utils import int_to_macaddress, macaddress_to_int
 from ..utils.application_id import is_iol_runner_environment
 from ..utils.images import images_directories
+from ..utils.path import is_safe_path
 from ..utils.vxlan import vxlan_device_name
 from .controller_error import (
     ComputeConflictError,
@@ -351,8 +352,11 @@ class Node:
         self._tags = val
 
     def _base_config_file_content(self, path):
-        if not os.path.isabs(path):
-            path = os.path.join(self.project.controller.configs_path(), path)
+        configs_path = self.project.controller.configs_path()
+        if not is_safe_path(path, configs_path):
+            log.warning(f"Base config file '{path}' is outside the configs directory '{configs_path}'")
+            return None
+        path = os.path.join(configs_path, path)
         try:
             with open(path, encoding="utf-8", errors="ignore") as f:
                 return f.read()
