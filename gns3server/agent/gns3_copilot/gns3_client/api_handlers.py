@@ -66,6 +66,12 @@ BATCH_MAX_WORKERS = 100
 # Larger files are truncated with a truncated=True flag.
 MAX_NODE_FILE_BYTES = 50 * 1024  # 50 KiB
 
+# Projection whitelist for the node tools' 'fields' parameter. Kept in
+# lockstep with the controller Node response schema; the agent MCP tests
+# assert set equality against schemas.Node.model_fields, so a schema field
+# addition turns the CI red until it also lands here (the node tools would
+# otherwise reject the field with 'Unknown fields' — that is how the
+# controller-only fields added in August 2026 went missing for months).
 VALID_NODE_FIELDS = {
     # NodeBase
     "compute_id",
@@ -75,6 +81,9 @@ VALID_NODE_FIELDS = {
     "console",
     "console_type",
     "console_auto_start",
+    "netmiko_device_type",
+    "default_username",
+    "default_password",
     "aux",
     "aux_type",
     "properties",
@@ -99,6 +108,8 @@ VALID_NODE_FIELDS = {
     "height",
     "ports",
     "console_host",
+    "missing_image",
+    "missing_images",
 }
 
 VALID_LINK_FIELDS = {

@@ -145,6 +145,78 @@ class TestNode:
             result = get_nodes_handler({"project_id": "p1", "fields": "not-a-list"}, ctx)
             assert "error" in result
 
+    def test_list_controller_only_fields(self, ctx):
+        # netmiko_device_type / default_username / default_password /
+        # missing_image(s) are controller-side Node schema fields. They were
+        # missing from VALID_NODE_FIELDS, so the fields projection rejected
+        # them with 'Unknown fields' and the MCP node tools could not
+        # return them at all.
+        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import get_nodes_handler
+
+        fields = ["netmiko_device_type", "default_username", "default_password", "missing_image", "missing_images"]
+        with patch(f"{AH}._get_connector") as m:
+            m.return_value = _mock_conn(
+                [
+                    {
+                        "node_id": "n1",
+                        "netmiko_device_type": "cisco_ios_telnet",
+                        "default_username": "admin",
+                        "default_password": "admin",
+                        "missing_image": True,
+                        "missing_images": [{"image": "c7200-adventerprisek9-mz.bin", "image_type": "ios"}],
+                    },
+                ]
+            )
+            result = get_nodes_handler({"project_id": "p1", "fields": fields}, ctx)
+            assert result == {
+                "nodes": [
+                    {
+                        "netmiko_device_type": "cisco_ios_telnet",
+                        "default_username": "admin",
+                        "default_password": "admin",
+                        "missing_image": True,
+                        "missing_images": [{"image": "c7200-adventerprisek9-mz.bin", "image_type": "ios"}],
+                    }
+                ],
+                "count": 1,
+            }
+
+    def test_get_controller_only_fields(self, ctx):
+        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import get_node_handler
+
+        with patch(f"{AH}._get_connector") as m:
+            m.return_value = _mock_conn(
+                {
+                    "node_id": "n1",
+                    "netmiko_device_type": "cisco_xr_telnet",
+                    "default_username": "admin",
+                    "default_password": "cisco",
+                }
+            )
+            result = get_node_handler(
+                {
+                    "project_id": "p1",
+                    "node_id": "n1",
+                    "fields": ["netmiko_device_type", "default_username", "default_password"],
+                },
+                ctx,
+            )
+            assert result == {
+                "netmiko_device_type": "cisco_xr_telnet",
+                "default_username": "admin",
+                "default_password": "cisco",
+            }
+
+    def test_fields_whitelist_matches_node_schema(self):
+        # VALID_NODE_FIELDS is the projection contract of the node tools.
+        # Bind it to the controller Node response schema so a new schema
+        # field cannot silently vanish from the fields projection — the
+        # controller-only fields added in August 2026 did exactly that.
+        from gns3server.agent.gns3_copilot.gns3_client.api_handlers import VALID_NODE_FIELDS
+        from gns3server.schemas.controller.nodes import Node
+
+        assert VALID_NODE_FIELDS == set(Node.model_fields)
+
     def test_get(self, ctx):
         from gns3server.agent.gns3_copilot.gns3_client.api_handlers import get_node_handler
 

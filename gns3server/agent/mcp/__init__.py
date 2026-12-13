@@ -47,6 +47,7 @@ from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gns3server.agent.gns3_copilot.gns3_client.api_handlers import (
+    VALID_NODE_FIELDS,
     available_filters_handler,
     create_ellipse_drawing_handler,
     create_link_handler,
@@ -742,6 +743,11 @@ async def project_share_delete(
 
 # ── Node tools ────────────────────────────────────────────────────────
 
+# Field list advertised in the node tools' 'fields' parameter descriptions,
+# derived from the projection whitelist so the descriptions can never drift
+# from what node_list / node_get actually accept.
+_NODE_FIELDS = ", ".join(sorted(VALID_NODE_FIELDS))
+
 
 @mcp.tool()
 async def node_list(
@@ -749,7 +755,7 @@ async def node_list(
     fields: Annotated[
         list[str] | None,
         Field(
-            description='Optional: return only these fields per node. e.g. ["name","status"]. Available: name, status, node_type, console, console_type, console_host, node_id, project_id, compute_id, symbol, x, y, z, locked, ports, properties, command_line, node_directory, label, tags, template_id, width, height, aux, aux_type'
+            description=f'Optional: return only these fields per node. e.g. ["name","status"]. Available: {_NODE_FIELDS}'
         ),
     ] = None,
 ) -> list[dict[str, Any]]:
@@ -763,9 +769,7 @@ async def node_get(
     node_id: Annotated[str, Field(description="Node name or UUID")],
     fields: Annotated[
         list[str] | None,
-        Field(
-            description='Optional: return only these fields. e.g. ["name","status"]. Available: name, status, node_type, console, console_type, console_host, node_id, project_id, compute_id, symbol, x, y, z, locked, ports, properties, command_line, node_directory, label, tags, template_id, width, height, aux, aux_type'
-        ),
+        Field(description=f'Optional: return only these fields. e.g. ["name","status"]. Available: {_NODE_FIELDS}'),
     ] = None,
 ) -> list[dict[str, Any]]:
     """Get detailed information about a specific node. Use fields=[] to return only what you need."""
@@ -850,11 +854,7 @@ async def node_create(
         list[str] | None,
         Field(
             description="Response fields to include (default: [node_id, name, node_type, status, console]). "
-            "Available: compute_id, name, node_type, node_id, console, console_type, "
-            "console_auto_start, aux, aux_type, properties, label, symbol, x, y, z, "
-            "locked, port_name_format, port_segment_size, first_port_name, "
-            "custom_adapters, tags, template_id, project_id, node_directory, "
-            "status, command_line, width, height, ports, console_host"
+            f"Available: {_NODE_FIELDS}",
         ),
     ] = None,
 ) -> list[dict[str, Any]]:
