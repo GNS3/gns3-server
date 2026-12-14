@@ -16,7 +16,7 @@
 # along with GNS3. If not, see <https://www.gnu.org/licenses/>.
 #
 
-"""Tests for the executor module registry and the cisco_ios_telnet builtin module."""
+"""Tests for the executor module registry and the builtin modules."""
 
 import types
 from unittest.mock import MagicMock
@@ -24,7 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gns3server.agent.gns3_copilot.executors import base
-from gns3server.agent.gns3_copilot.executors.builtin import cisco_ios_telnet
+from gns3server.agent.gns3_copilot.executors.builtin import cisco_ios_telnet, gns3_vpcs_telnet
 from gns3server.agent.gns3_copilot.executors.common import run_devices
 from gns3server.agent.gns3_copilot.executors.registry import (
     CapabilityNotSupportedError,
@@ -135,9 +135,65 @@ class TestExecutorRegistry:
         with pytest.raises(CapabilityNotSupportedError, match="does not support"):
             registry.executor_for("cisco_ios_telnet", "execute_config")
 
-    def test_load_builtins_registers_cisco_ios(self):
+    def test_load_builtins_registers_builtins(self):
         registry = load_builtins()
         assert "cisco_ios_telnet" in registry.supported_device_types()
+        assert "gns3_vpcs_telnet" in registry.supported_device_types()
+
+
+class TestVpcsTelnetModule:
+    def _device(self) -> base.DeviceTarget:
+        return base.DeviceTarget(
+            device_name="PC1",
+            console_host="127.0.0.1",
+            console_port=5000,
+            device_type="gns3_vpcs_telnet",
+        )
+
+    def test_execute_config_success_forwards_session_options(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_multiline.return_value = "PC1> ip 10.0.0.1/24"
+        seen = {}
+        monkeypatch.setattr(base, "connect", lambda device, **extra: seen.setdefault("kw", extra) or conn)
+
+        entry = gns3_vpcs_telnet.execute_config(self._device(), ["ip 10.0.0.1/24 10.0.0.254"])
+
+        assert entry == {"device_name": "PC1", "status": "success", "result": "PC1> ip 10.0.0.1/24"}
+        assert seen["kw"] == {"pcname": "PC1", "fast_cli": False, "global_delay_factor": 2.0}
+        conn.send_multiline.assert_called_once_with(["ip 10.0.0.1/24 10.0.0.254"], read_timeout=30)
+        conn.disconnect.assert_called_once()
+
+    def test_execute_show_shares_the_same_semantics(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_multiline.return_value = "PC1> show ip"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_vpcs_telnet.execute_show(self._device(), ["show ip"])
+
+        assert entry["status"] == "success"
+        conn.send_multiline.assert_called_once_with(["show ip"], read_timeout=30)
+
+    def test_read_timeout_fails_without_retry(self, monkeypatch):
+        from netmiko.exceptions import ReadTimeout
+
+        conn = MagicMock()
+        conn.send_multiline.side_effect = ReadTimeout()
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_vpcs_telnet.execute_config(self._device(), ["ip 10.0.0.1/24"])
+
+        assert entry["status"] == "failed"
+        assert conn.send_multiline.call_count == 1
+
+    def test_transient_error_retries_once(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_multiline.side_effect = [OSError("transient"), "PC1> ok"]
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_vpcs_telnet.execute_config(self._device(), ["show ip"])
+
+        assert entry == {"device_name": "PC1", "status": "success", "result": "PC1> ok"}
+        assert conn.send_multiline.call_count == 2
 
 
 class TestCiscoIosTelnetModule:

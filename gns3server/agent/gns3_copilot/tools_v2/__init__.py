@@ -40,10 +40,10 @@ MCP counterparts lack:
 - packet_analysis_tool: server-side tshark pcap analysis ("packet_analysis";
   no MCP counterpart by design)
 
-The Nornir/Netmiko device command runners live in the shared layer as
-plain classes (gns3_client/device_config_commands.py, device_show_commands.py,
-vpcs_commands.py) behind the MCP device_config_send / device_show_run /
-vpcs_config_set tools, which the copilot uses through the bridge.
+The Netmiko device command runners live in the shared layer as
+plain classes (gns3_client/device_config_commands.py, device_show_commands.py)
+behind the MCP device_config_send / device_show_run tools, which the
+copilot uses through the bridge.
 
 Author: Yue Guobin (岳国宾)
 """

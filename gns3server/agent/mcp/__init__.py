@@ -115,7 +115,6 @@ from .console_exec import DEFAULT_TIMEOUT_S, DIRECT_LINES, FULL_LINES, MAX_TIMEO
 from .device_config import (
     device_config_send_handler,
     device_show_run_handler,
-    vpcs_config_set_handler,
 )
 from .drawings import (
     delete_drawing_handler,
@@ -2365,9 +2364,10 @@ async def device_config_send(
     Devices must be started first (use node_start or node_start_all).
     Device type is read from the 'netmiko_device_type' field of each node's
     template or node. Executor modules are landing per device type:
-    currently only 'cisco_ios_telnet' is executable; other types fail with
-    a per-device error until their modules are added (see
-    GET /v3/netmiko/device_types for the current list).
+    currently 'cisco_ios_telnet' (IOS/IOL) and 'gns3_vpcs_telnet' (VPCS)
+    are executable; other types fail with a per-device error until their
+    modules are added (see GET /v3/netmiko/device_types for the current
+    list).
     Nodes also need console_type 'telnet'
     or 'docker_exec' (a docker_exec console is a real telnet endpoint on the
     wire).
@@ -2418,9 +2418,10 @@ async def device_show_run(
     - Each node's template or node must have a supported 'netmiko_device_type'
       set (e.g. 'cisco_ios_telnet'; see GET /v3/netmiko/device_types).
       Nodes without it fail with a per-device error listing the supported types.
-      Executor modules are landing per device type: currently only
-      'cisco_ios_telnet' is executable; other types fail with a per-device
-      error until their modules are added.
+      Executor modules are landing per device type: currently
+      'cisco_ios_telnet' (IOS/IOL) and 'gns3_vpcs_telnet' (VPCS) are
+      executable; other types fail with a per-device error until their
+      modules are added.
     - Console type must be 'telnet' or 'docker_exec' (a docker_exec console
       is a real telnet endpoint on the wire — vendor NOS Docker nodes work).
       The GNS3 'ssh' console type is not a real SSH endpoint, and vnc/spice/
@@ -2435,42 +2436,6 @@ async def device_show_run(
     if template is not None:
         params["template"] = template
     return await asyncio.to_thread(_run_handler_sync, device_show_run_handler, params)
-
-
-@mcp.tool()
-async def vpcs_config_set(
-    project_id: Annotated[str, Field(description="Project name or UUID")],
-    device_configs: Annotated[
-        list[dict[str, Any]],
-        Field(
-            description=(
-                "List of VPCS config objects. Each entry MUST be an object like "
-                '{"device_name": "PC1", "commands": ["ip 10.0.0.1/24 10.0.0.254", "save"]}; '
-                "never pass plain device-name strings"
-            )
-        ),
-    ],
-) -> list[dict[str, Any]]:
-    """Configure VPCS devices (set IP addresses, gateway, etc.).
-
-    Only VPCS nodes are accepted: any other node type in device_configs fails
-    with a per-device error instead of typing VPCS syntax into its CLI.
-    Every failure is reported in-band as an entry with status "failed"
-    and an "error" message.
-
-    VPCS-specific configuration commands:
-      - ip <address>/<mask> <gateway>   Set IP and gateway
-      - save                            Save config to startup.vpc
-      - ping <target>                   Test connectivity
-    """
-    return await asyncio.to_thread(
-        _run_handler_sync,
-        vpcs_config_set_handler,
-        {
-            "project_id": project_id,
-            "device_configs": device_configs,
-        },
-    )
 
 
 @mcp.tool()

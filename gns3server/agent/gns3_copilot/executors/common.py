@@ -264,10 +264,10 @@ def run_devices(
         registry: the executor module registry (single admission source).
         device_configs_list: the validated, merged, filtered entries.
         device_configs_map: device name → command list (per-device invocation payload).
-        hosts_data: the topology funnel's per-device map. Currently still in
-            the nornir-inventory shape (connection_options wrapper) because
-            the vpcs runner shares the funnel; the wrapper keys are read
-            here and the shape disappears when vpcs is rewritten.
+        hosts_data: the topology funnel's per-device map. Still in the
+            nornir-inventory shape (connection_options wrapper) produced by
+            get_device_ports_from_topology; only the wrapper keys are read
+            here — flattening the shape is a possible follow-up.
         blocked_commands_map: per-device blocked command info from the filter.
         capability: "execute_config" or "execute_show".
         echo_field: result key echoing the command list

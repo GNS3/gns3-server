@@ -144,12 +144,6 @@ class ExecutorRegistry:
         return sorted(self._modules)
 
 
-# Device types reserved for tools outside the executor registry: valid on
-# templates/nodes (and therefore accepted by the template validation gate),
-# but with no executor module — their standalone tools do their own
-# execution. Currently only the independent vpcs_config_set tool.
-RESERVED_DEVICE_TYPES = frozenset({"gns3_vpcs_telnet"})
-
 _default_registry: ExecutorRegistry | None = None
 
 

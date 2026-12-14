@@ -158,7 +158,6 @@ TOOL_SPECS: dict[str, FrozenSet[str]] = {
     # device configuration: netmiko over the console port, topology read over the API
     "device_config_send": frozenset({"Node.Audit"}),
     "device_show_run": frozenset({"Node.Audit"}),
-    "vpcs_config_set": frozenset({"Node.Audit"}),
     # local skill documentation, no endpoint
     "device_skill_get": frozenset(),
     "injection_skill_get": frozenset(),

@@ -519,8 +519,7 @@ gns3server/agent/gns3_copilot/tools_v2/
 ├── gns3_wait.py            # Native wait_seconds (boot wait timer)
 ├── packet_analysis_tool.py # Native packet_analysis (tshark)
 ├── device_config_commands.py  # Shared runner behind MCP device_config_send
-├── device_show_commands.py   # Shared runner behind MCP device_show_run
-└── vpcs_commands.py          # Shared runner behind MCP vpcs_config_set
+└── device_show_commands.py   # Shared runner behind MCP device_show_run
 ```
 
 ### API Integration
@@ -650,8 +649,7 @@ Note: These special node types are filtered out by template_list and won't appea
 - `link_list` - Inspect links (carries each link's packet filters and suspend state)
 - `drawing_create_*` - Canvas annotations (text, rectangle, ellipse)
 - `device_show_run` - Execute show/display/debug commands (READ-ONLY)
-- `device_config_send` - Execute configuration commands (Jinja2 templates supported)
-- `vpcs_config_set` - Execute VPCS commands using Netmiko
+- `device_config_send` - Execute configuration commands (Jinja2 templates supported; VPCS nodes via the gns3_vpcs_telnet module)
 - `device_skill_get` - Get device-specific skills and command knowledge
 - `snapshot_list` / `snapshot_create` / `snapshot_delete` / `snapshot_restore` - Project snapshots
 - `wait_seconds` - Boot wait timer

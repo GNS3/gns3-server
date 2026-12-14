@@ -1,32 +1,24 @@
 """
 Device config tool tests with mocked topology and executor-module layers.
 
-Covers the VPCS node-type guard, the error contract shared by
-device_config_send / device_show_run / vpcs_config_set, and the
-same-device entry merging that keeps duplicate entries from
+Covers the error contract shared by device_config_send / device_show_run,
+and the same-device entry merging that keeps duplicate entries from
 overwriting each other's commands and outputs.
 """
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-from netmiko.exceptions import ReadTimeout
 
 from gns3server.agent.gns3_copilot.utils.device_configs import (
     merge_duplicate_device_configs,
 )
 
-VPCS_MOD = "gns3server.agent.gns3_copilot.gns3_client.vpcs_commands"
 DISPLAY_MOD = "gns3server.agent.gns3_copilot.gns3_client.device_show_commands"
 CONFIG_MOD = "gns3server.agent.gns3_copilot.gns3_client.device_config_commands"
 
 PROJECT_ID = "0c0fde25-6ead-4413-a283-ea8fd2324291"
-
-
-def _topology_ports(node_type):
-    """Mocked get_device_ports_from_topology return value for one device."""
-    return {"PC1": {"port": 5000, "node_type": node_type}}
 
 
 def _wrapped_topology(names=("R1", "R2"), device_type="cisco_ios_telnet", port_base=5000):
@@ -55,136 +47,11 @@ class FakeRegistry:
         return executor
 
 
-class TestVPCSNodeTypeGuard:
-    def test_non_vpcs_node_is_rejected(self):
-        from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
-
-        with patch(f"{VPCS_MOD}.get_device_ports_from_topology", return_value=_topology_ports("iou")) as topo:
-            result = VpcsCommandRunner().run(
-                json.dumps(
-                    {
-                        "project_id": "0c0fde25-6ead-4413-a283-ea8fd2324291",
-                        "device_configs": [{"device_name": "PC1", "commands": ["ip 10.0.0.1/24"]}],
-                    }
-                )
-            )
-            assert topo.called
-        assert len(result) == 1
-        assert result[0]["device_name"] == "PC1"
-        assert result[0]["status"] == "failed"
-        assert "not a VPCS node" in result[0]["error"]
-
-    def test_missing_node_type_is_rejected(self):
-        from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
-
-        with patch(f"{VPCS_MOD}.get_device_ports_from_topology", return_value={"PC1": {"port": 5000}}):
-            result = VpcsCommandRunner().run(
-                json.dumps(
-                    {
-                        "project_id": "0c0fde25-6ead-4413-a283-ea8fd2324291",
-                        "device_configs": [{"device_name": "PC1", "commands": ["ip 10.0.0.1/24"]}],
-                    }
-                )
-            )
-        assert result[0]["status"] == "failed"
-        assert "unknown-type" in result[0]["error"]
-
-    def test_vpcs_node_passes_the_guard(self):
-        from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
-
-        tool = VpcsCommandRunner()
-        conn = MagicMock()
-        conn.send_multiline.return_value = "OK"
-        with (
-            patch(f"{VPCS_MOD}.get_device_ports_from_topology", return_value=_topology_ports("vpcs")),
-            patch("gns3server.agent.gns3_copilot.executors.base.connect", return_value=conn),
-        ):
-            result = tool.run(
-                json.dumps(
-                    {
-                        "project_id": "0c0fde25-6ead-4413-a283-ea8fd2324291",
-                        "device_configs": [{"device_name": "PC1", "commands": ["ip 10.0.0.1/24"]}],
-                    }
-                )
-            )
-        assert result[0]["status"] == "success"
-        assert result[0]["output"] == "OK"
-
-    def test_execution_failure_reports_failed_with_error(self):
-        from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
-
-        tool = VpcsCommandRunner()
-        conn = MagicMock()
-        conn.send_multiline.side_effect = ReadTimeout("Command failed (ReadTimeout)")
-        with (
-            patch(f"{VPCS_MOD}.get_device_ports_from_topology", return_value=_topology_ports("vpcs")),
-            patch("gns3server.agent.gns3_copilot.executors.base.connect", return_value=conn),
-        ):
-            result = tool.run(
-                json.dumps(
-                    {
-                        "project_id": "0c0fde25-6ead-4413-a283-ea8fd2324291",
-                        "device_configs": [{"device_name": "PC1", "commands": ["ip 10.0.0.1/24"]}],
-                    }
-                )
-            )
-        assert result[0]["status"] == "failed"
-        assert "Command failed (ReadTimeout)" in result[0]["error"]
-        assert "output" not in result[0]
-
-
-class TestVPCSConsoleHostPropagation:
-    """
-    The per-node console hostname resolved by get_device_ports_from_topology
-    must be carried into the DeviceTarget instead of silently falling back
-    to the controller host.
-    """
-
-    def test_remote_compute_hostname_reaches_the_device_target(self):
-        from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
-
-        with (
-            patch(
-                f"{VPCS_MOD}.get_device_ports_from_topology",
-                return_value={
-                    "PC1": {"port": 5000, "node_type": "vpcs", "hostname": "192.168.122.10"},
-                    "PC2": {"port": 5001, "node_type": "vpcs"},
-                },
-            ),
-            patch(f"{VPCS_MOD}.get_gns3_server_host", return_value="192.168.1.3"),
-        ):
-            targets = VpcsCommandRunner()._prepare_device_targets(
-                [
-                    {"device_name": "PC1", "commands": ["ip 10.0.0.1/24"]},
-                    {"device_name": "PC2", "commands": ["ip 10.0.0.2/24"]},
-                ],
-                PROJECT_ID,
-            )
-        # remote-compute console hostname lands on the device target
-        assert targets["PC1"].console_host == "192.168.122.10"
-        # local-compute entries fall back to the controller host
-        assert targets["PC2"].console_host == "192.168.1.3"
-
-
 class TestDeviceToolErrorContract:
     """
     Every in-band error entry carries status "failed" plus an "error"
     message, whether it is topology-level (no device) or per-device.
     """
-
-    def test_topology_level_error_has_status(self):
-        from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
-
-        with patch(f"{VPCS_MOD}.get_device_ports_from_topology", side_effect=ValueError("topology unreachable")):
-            result = VpcsCommandRunner().run(
-                json.dumps(
-                    {
-                        "project_id": "0c0fde25-6ead-4413-a283-ea8fd2324291",
-                        "device_configs": [{"device_name": "PC1", "commands": ["ip 10.0.0.1/24"]}],
-                    }
-                )
-            )
-        assert result == [{"status": "failed", "error": "topology unreachable"}]
 
     def test_config_tool_topology_level_error_has_status(self):
         from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
@@ -209,10 +76,9 @@ class TestDeviceToolErrorContract:
         from gns3server.agent.mcp.device_config import (
             device_config_send_handler,
             device_show_run_handler,
-            vpcs_config_set_handler,
         )
 
-        for handler in (device_config_send_handler, device_show_run_handler, vpcs_config_set_handler):
+        for handler in (device_config_send_handler, device_show_run_handler):
             result = handler({}, {"server_url": "http://x", "jwt_token": "t"})
             assert result == [
                 {
@@ -372,40 +238,6 @@ class TestDuplicateDeviceMerging:
         assert len(result) == 1
         assert result[0]["status"] == "success"
         assert result[0]["config_commands"] == ["int lo0", "ip address 1.1.1.1 255.255.255.255", "exit"]
-
-    def test_vpcs_merges_same_device_entries(self):
-        from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
-
-        conn = MagicMock()
-        conn.send_multiline.return_value = "OK"
-        calls = []
-
-        def fake_connect(device, **kwargs):
-            calls.append((device, kwargs))
-            return conn
-
-        with (
-            patch(f"{VPCS_MOD}.get_device_ports_from_topology", return_value=_topology_ports("vpcs")),
-            patch("gns3server.agent.gns3_copilot.executors.base.connect", side_effect=fake_connect),
-        ):
-            result = VpcsCommandRunner().run(
-                json.dumps(
-                    {
-                        "project_id": PROJECT_ID,
-                        "device_configs": [
-                            {"device_name": "PC1", "commands": ["ip 10.0.0.1/24"]},
-                            {"device_name": "PC1", "commands": ["save"]},
-                        ],
-                    }
-                )
-            )
-
-        assert len(result) == 1
-        assert result[0]["status"] == "success"
-        # every command reached the execution layer, in order
-        assert result[0]["commands"] == ["ip 10.0.0.1/24", "save"]
-        # the VPCS driver session options ride on the ConnectHandler call
-        assert calls[0][1] == {"pcname": "PC1", "fast_cli": False, "global_delay_factor": 2.0}
 
     def test_blocked_commands_accumulate_across_duplicate_entries(self):
         """Blocked-command info must not last-win between same-device entries."""

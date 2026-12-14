@@ -190,7 +190,6 @@ TOOL_ENDPOINTS: dict[str, list[tuple[str, str]]] = {
     # topology read that resolves devices goes through the nodes endpoint
     "device_config_send": [("GET", "/projects/{project_id}/nodes")],
     "device_show_run": [("GET", "/projects/{project_id}/nodes")],
-    "vpcs_config_set": [("GET", "/projects/{project_id}/nodes")],
     # local skill documentation, no endpoint
     "device_skill_get": [],
     "injection_skill_get": [],
