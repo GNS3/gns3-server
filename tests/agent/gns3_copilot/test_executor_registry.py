@@ -154,7 +154,12 @@ class TestVpcsTelnetModule:
         conn = MagicMock()
         conn.send_multiline.return_value = "PC1> ip 10.0.0.1/24"
         seen = {}
-        monkeypatch.setattr(base, "connect", lambda device, **extra: seen.setdefault("kw", extra) or conn)
+
+        def fake_connect(device, **extra):
+            seen["kw"] = extra
+            return conn
+
+        monkeypatch.setattr(base, "connect", fake_connect)
 
         entry = gns3_vpcs_telnet.execute_config(self._device(), ["ip 10.0.0.1/24 10.0.0.254"])
 
@@ -201,7 +206,12 @@ class TestCiscoIosTelnetModule:
         conn = MagicMock()
         conn.send_config_set.return_value = "config out"
         seen = {}
-        monkeypatch.setattr(base, "connect", lambda device: seen.setdefault("device", device) or conn)
+
+        def fake_connect(device, **extra):
+            seen["device"] = device
+            return conn
+
+        monkeypatch.setattr(base, "connect", fake_connect)
 
         entry = cisco_ios_telnet.execute_config(_device(), ["int lo0"])
 

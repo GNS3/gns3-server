@@ -234,6 +234,7 @@ class TestConsoleDeathGuard(unittest.TestCase):
         instance.host = "127.0.0.1"
         instance.RETURN = "\r\n"
         instance.global_delay_factor = 1.0
+        instance.fast_cli = False  # netmiko's select_delay_factor reads this
         instance.read_channel = lambda: ""
         instance.write_channel = Mock(side_effect=BrokenPipeError(32, "Broken pipe"))
 
