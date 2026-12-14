@@ -25,6 +25,7 @@ import pytest
 
 from gns3server.agent.gns3_copilot.executors import base
 from gns3server.agent.gns3_copilot.executors.builtin import cisco_ios_telnet
+from gns3server.agent.gns3_copilot.executors.common import run_devices
 from gns3server.agent.gns3_copilot.executors.registry import (
     CapabilityNotSupportedError,
     ExecutorNotFoundError,
@@ -176,3 +177,122 @@ class TestCiscoIosTelnetModule:
         assert entry["status"] == "failed"
         assert "device did not respond" in entry["error"]
         conn.disconnect.assert_called_once()  # connection released even on failure
+
+
+class TestRunDevices:
+    """The serial dispatch loop: one module invocation per device, entries
+    assembled in the MCP tools' per-device error contract."""
+
+    def _registry_with_stub(self):
+        registry = ExecutorRegistry()
+        calls = []
+
+        m = types.ModuleType("stub")
+        m.DEVICE_TYPES = ["cisco_ios_telnet"]
+        m.DESCRIPTION = "stub"
+
+        def execute_config(device, commands):
+            calls.append((device, commands))
+            return {"device_name": device.device_name, "status": "success", "result": "out"}
+
+        m.execute_config = execute_config
+        registry.register(m)
+        return registry, calls
+
+    @staticmethod
+    def _hosts(names, device_type="cisco_ios_telnet"):
+        return {
+            name: {
+                "port": 5000,
+                "hostname": f"10.0.0.{index + 1}",
+                "connection_options": {"netmiko": {"extras": {"device_type": device_type}}},
+            }
+            for index, name in enumerate(names)
+        }
+
+    def _entries(self, *names):
+        return [{"device_name": name, "config_commands": [f"cmd {name}"]} for name in names]
+
+    def _run(self, registry, entries, hosts, blocked=None):
+        device_configs_map = {entry["device_name"]: entry["config_commands"] for entry in entries}
+        return run_devices(
+            registry=registry,
+            device_configs_list=entries,
+            device_configs_map=device_configs_map,
+            hosts_data=hosts,
+            blocked_commands_map=blocked or {},
+            capability="execute_config",
+            echo_field="config_commands",
+            console_host_default="192.168.1.3",
+        )
+
+    def test_success_entry_shape_and_target(self):
+        registry, calls = self._registry_with_stub()
+        hosts = self._hosts(["R1"])
+        hosts["R1"]["username"] = "admin"
+        hosts["R1"]["password"] = "pw"
+
+        results = self._run(registry, self._entries("R1"), hosts)
+
+        assert results == [{"device_name": "R1", "status": "success", "output": "out", "config_commands": ["cmd R1"]}]
+        target, commands = calls[0]
+        assert (target.device_name, target.console_host, target.console_port) == ("R1", "10.0.0.1", 5000)
+        assert (target.device_type, target.username, target.password) == ("cisco_ios_telnet", "admin", "pw")
+        assert commands == ["cmd R1"]
+
+    def test_console_host_falls_back_to_default(self):
+        registry, calls = self._registry_with_stub()
+        hosts = self._hosts(["R1"])
+        del hosts["R1"]["hostname"]  # unpinned node: group default applies
+
+        self._run(registry, self._entries("R1"), hosts)
+
+        assert calls[0][0].console_host == "192.168.1.3"
+
+    def test_dispatch_miss_is_clean_per_device_error(self):
+        registry, calls = self._registry_with_stub()
+        hosts = self._hosts(["R1"], device_type="gns3_nokia_srl_telnet")  # no module registered
+
+        results = self._run(registry, self._entries("R1"), hosts)
+
+        assert results[0]["status"] == "failed"
+        assert "no executor module registered for device type 'gns3_nokia_srl_telnet'" in results[0]["error"]
+        assert calls == []
+
+    def test_preparation_error_entry(self):
+        registry, calls = self._registry_with_stub()
+        hosts = {"R1": {"error": "no device type found"}}
+
+        results = self._run(registry, self._entries("R1"), hosts)
+
+        assert results == [{"device_name": "R1", "status": "failed", "error": "no device type found"}]
+        assert calls == []
+
+    def test_missing_in_topology_entry(self):
+        registry, calls = self._registry_with_stub()
+
+        results = self._run(registry, self._entries("R9"), {})
+
+        assert results[0]["status"] == "failed"
+        assert "not found in topology or missing console_port" in results[0]["error"]
+        assert calls == []
+
+    def test_missing_device_type_entry(self):
+        registry, calls = self._registry_with_stub()
+        hosts = {"R1": {"port": 5000}}  # funnel can no longer resolve a type
+
+        results = self._run(registry, self._entries("R1"), hosts)
+
+        assert results[0]["status"] == "failed"
+        assert "no device type found" in results[0]["error"]
+        assert calls == []
+
+    def test_partial_success_when_commands_were_blocked(self):
+        registry, calls = self._registry_with_stub()
+        blocked = {"R1": {"debug all": "matched forbidden pattern"}}
+
+        results = self._run(registry, self._entries("R1"), self._hosts(["R1"]), blocked=blocked)
+
+        assert results[0]["status"] == "partial_success"
+        assert results[0]["blocked_commands"] == ["debug all"]
+        assert results[0]["blocked_info"] == blocked["R1"]

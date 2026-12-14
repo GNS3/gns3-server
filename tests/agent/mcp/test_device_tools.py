@@ -28,24 +28,30 @@ def _topology_ports(node_type):
     return {"PC1": {"port": 5000, "node_type": node_type}}
 
 
-def _topology_two_devices():
-    """Mocked topology with two console-reachable devices."""
+def _wrapped_topology(names=("R1", "R2"), device_type="cisco_ios_telnet", port_base=5000):
+    """Console-reachable topology in the funnel's per-device shape, carrying
+    the netmiko device type the dispatch loop reads."""
     return {
-        "R1": {"port": 5000, "node_type": "iou"},
-        "R2": {"port": 5001, "node_type": "iou"},
+        name: {
+            "port": port_base + offset,
+            "connection_options": {"netmiko": {"extras": {"device_type": device_type}}},
+        }
+        for offset, name in enumerate(names)
     }
 
 
-def _aggregated_result(output_by_device):
-    """Real AggregatedResult: device -> MultiResult with one successful Result."""
-    from nornir.core.task import AggregatedResult, MultiResult, Result
+class FakeRegistry:
+    """Registry stand-in: hands out one recording executor, output is 'ok'."""
 
-    aggregated = AggregatedResult("task")
-    for name, output in output_by_device.items():
-        multi = MultiResult("task")
-        multi.append(Result(host=None, result=output, failed=False))
-        aggregated[name] = multi
-    return aggregated
+    def __init__(self):
+        self.calls = []
+
+    def executor_for(self, device_type, capability):
+        def executor(target, commands):
+            self.calls.append((target.device_name, commands))
+            return {"device_name": target.device_name, "status": "success", "result": "ok"}
+
+        return executor
 
 
 class TestVPCSNodeTypeGuard:
@@ -244,14 +250,10 @@ class TestDeviceToolErrorContract:
             DeviceConfigCommandRunner,
         )
 
-        nornir = MagicMock()
-        nornir.run.return_value = _aggregated_result({"R1": "ok", "R2": "ok"})
+        fake_registry = FakeRegistry()
         with (
-            patch(
-                f"{CONFIG_MOD}.get_device_ports_from_topology",
-                return_value={"R1": {"port": 5000, "node_type": "iou"}, "R2": {"port": 5001, "node_type": "iou"}},
-            ),
-            patch.object(DeviceConfigCommandRunner, "_initialize_nornir", return_value=nornir),
+            patch(f"{CONFIG_MOD}.get_device_ports_from_topology", return_value=_wrapped_topology()),
+            patch(f"{CONFIG_MOD}.get_default_registry", return_value=fake_registry),
         ):
             result = DeviceConfigCommandRunner().run(
                 {
@@ -264,11 +266,14 @@ class TestDeviceToolErrorContract:
                 }
             )
 
-        assert nornir.run.call_args.kwargs["device_configs_map"] == {
-            "R1": ["interface lo0", "ip address 1.1.1.1 255.255.255.255"],
-            "R2": ["interface lo1", "ip address 2.2.2.2 255.255.255.255"],
-        }
+        # every command reached the execution layer, rendered per device
+        assert [commands for _, commands in fake_registry.calls] == [
+            ["interface lo0", "ip address 1.1.1.1 255.255.255.255"],
+            ["interface lo1", "ip address 2.2.2.2 255.255.255.255"],
+        ]
+        # one truthful row per device
         assert [row["device_name"] for row in result] == ["R1", "R2"]
+        assert all(row["status"] == "success" for row in result)
 
 
 class TestDuplicateDeviceMerging:
@@ -286,11 +291,10 @@ class TestDuplicateDeviceMerging:
             DeviceShowCommandRunner,
         )
 
-        nornir = MagicMock()
-        nornir.run.return_value = _aggregated_result({"R1": "merged output", "R2": "r2 output"})
+        fake_registry = FakeRegistry()
         with (
-            patch(f"{DISPLAY_MOD}.get_device_ports_from_topology", return_value=_topology_two_devices()),
-            patch.object(DeviceShowCommandRunner, "_initialize_nornir", return_value=nornir),
+            patch(f"{DISPLAY_MOD}.get_device_ports_from_topology", return_value=_wrapped_topology()),
+            patch(f"{DISPLAY_MOD}.get_default_registry", return_value=fake_registry),
         ):
             result = DeviceShowCommandRunner().run(
                 json.dumps(
@@ -306,14 +310,13 @@ class TestDuplicateDeviceMerging:
             )
 
         # every command reached the execution layer, in order
-        assert nornir.run.call_args.kwargs["device_configs_map"] == {
+        assert dict(fake_registry.calls) == {
             "R1": ["show ip route", "show ip interface brief"],
             "R2": ["show version"],
         }
         # one truthful row per device
         assert [row["device_name"] for row in result] == ["R1", "R2"]
         assert result[0]["status"] == "success"
-        assert result[0]["output"] == "merged output"
         assert result[0]["diagnostic_commands"] == ["show ip route", "show ip interface brief"]
 
     def test_config_send_merges_same_device_entries(self):
@@ -321,13 +324,10 @@ class TestDuplicateDeviceMerging:
             DeviceConfigCommandRunner,
         )
 
-        nornir = MagicMock()
-        nornir.run.return_value = _aggregated_result({"R1": "merged output"})
+        fake_registry = FakeRegistry()
         with (
-            patch(
-                f"{CONFIG_MOD}.get_device_ports_from_topology", return_value={"R1": {"port": 5000, "node_type": "iou"}}
-            ),
-            patch.object(DeviceConfigCommandRunner, "_initialize_nornir", return_value=nornir),
+            patch(f"{CONFIG_MOD}.get_device_ports_from_topology", return_value=_wrapped_topology(names=("R1",))),
+            patch(f"{CONFIG_MOD}.get_default_registry", return_value=fake_registry),
         ):
             result = DeviceConfigCommandRunner().run(
                 json.dumps(
@@ -341,7 +341,7 @@ class TestDuplicateDeviceMerging:
                 )
             )
 
-        assert nornir.run.call_args.kwargs["device_configs_map"] == {
+        assert dict(fake_registry.calls) == {
             "R1": ["int lo0", "ip address 1.1.1.1 255.255.255.255", "exit"],
         }
         assert len(result) == 1
@@ -387,14 +387,11 @@ class TestDuplicateDeviceMerging:
             allowed = [c for c in commands if not c.startswith("debug")]
             return allowed, blocked
 
-        nornir = MagicMock()
-        nornir.run.return_value = _aggregated_result({"R1": "ok"})
+        fake_registry = FakeRegistry()
         with (
-            patch(
-                f"{DISPLAY_MOD}.get_device_ports_from_topology", return_value={"R1": {"port": 5000, "node_type": "iou"}}
-            ),
-            patch.object(DeviceShowCommandRunner, "_initialize_nornir", return_value=nornir),
-            patch(f"{DISPLAY_MOD}.filter_forbidden_commands", side_effect=fake_filter),
+            patch(f"{DISPLAY_MOD}.get_device_ports_from_topology", return_value=_wrapped_topology(names=("R1",))),
+            patch(f"{DISPLAY_MOD}.get_default_registry", return_value=fake_registry),
+            patch("gns3server.agent.gns3_copilot.executors.common.filter_forbidden_commands", side_effect=fake_filter),
         ):
             result = DeviceShowCommandRunner().run(
                 json.dumps(
@@ -408,7 +405,7 @@ class TestDuplicateDeviceMerging:
                 )
             )
 
-        assert nornir.run.call_args.kwargs["device_configs_map"] == {"R1": ["show version", "show clock"]}
+        assert dict(fake_registry.calls) == {"R1": ["show version", "show clock"]}
         assert result[0]["status"] == "partial_success"
         assert set(result[0]["blocked_commands"]) == {"debug ip routing", "debug ospf events"}
 
@@ -482,88 +479,3 @@ class TestMergeDuplicateDeviceConfigs:
             commands_field="commands",
         )
         assert merged == [{"device_name": "R1", "commands": ["b"]}]
-
-
-class TestXRConfigCommit:
-    """
-    Commit-required consoles (XR candidate, Junos [edit], SR Linux
-    private candidate) need the runner's commit flow: keep the session
-    in config mode and hand the commit to nornir_netmiko's native
-    netmiko_commit task, which dispatches to each driver's own commit()
-    and exits config mode (measured on XRd — the tool reported success
-    while the running config did not have the lines and the console was
-    left at (config-if)#).
-
-    Enable handling needs no runner-side gating: drivers without enable
-    mode neutralize it via netmiko's NoEnable mixin (Junos/XR/Huawei;
-    SR Linux through its native driver), so the enable=True
-    defaults are harmless.
-    """
-
-    @staticmethod
-    def _fake_task(device_type):
-        """Real nornir Host carrying one console device type — the exact
-        object shape the runner reads (host.connection_options.extras)."""
-        from nornir.core.inventory import ConnectionOptions, Host
-
-        host = Host(
-            name="D1",
-            connection_options={"netmiko": ConnectionOptions(extras={"device_type": device_type})},
-        )
-        task = MagicMock()
-        task.host = host
-        inner = MagicMock(failed=False)
-        inner.result = "out"
-        task.run.return_value = inner
-        return task
-
-    def test_commit_consoles_get_native_commit(self):
-        from nornir_netmiko.tasks import netmiko_commit
-
-        from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
-            DeviceConfigCommandRunner,
-        )
-
-        runner = DeviceConfigCommandRunner()
-        for device_type in ("cisco_xr_telnet", "gns3_junos_telnet", "gns3_nokia_srl_telnet"):
-            task = self._fake_task(device_type)
-            runner._run_all_device_configs_with_single_retry(task, {"D1": ["interface lo0", "description x"]})
-
-            assert task.run.call_count == 2
-            first, second = task.run.call_args_list
-            # keep the session in config mode (stock exit paths discard the
-            # pending candidate or refuse to exit)
-            assert first.kwargs["exit_config_mode"] is False
-            # native commit dispatches to each driver's own commit() and
-            # exits config mode back to the exec prompt; no kwargs — the
-            # drivers' commit() defaults are already wide (120 s), and
-            # NokiaSrlSSH.commit() takes no arguments at all
-            assert second.kwargs == {"task": netmiko_commit}
-
-    def test_non_commit_consoles_stay_single_call(self):
-        from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
-            DeviceConfigCommandRunner,
-        )
-
-        runner = DeviceConfigCommandRunner()
-        for device_type in ("cisco_ios_telnet", "arista_eos_telnet", "gns3_huawei_telnet_ce"):
-            task = self._fake_task(device_type)
-            runner._run_all_device_configs_with_single_retry(task, {"D1": ["int lo0"]})
-
-            assert task.run.call_count == 1
-            assert "exit_config_mode" not in task.run.call_args.kwargs
-
-    def test_missing_extras_falls_back_to_non_xr_path(self):
-        """ConnectionOptions without extras must not crash the extraction."""
-        from nornir.core.inventory import ConnectionOptions
-
-        from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
-            DeviceConfigCommandRunner,
-        )
-
-        task = self._fake_task("")
-        task.host.connection_options = {"netmiko": ConnectionOptions()}
-        runner = DeviceConfigCommandRunner()
-        runner._run_all_device_configs_with_single_retry(task, {"D1": ["int lo0"]})
-
-        assert task.run.call_count == 1

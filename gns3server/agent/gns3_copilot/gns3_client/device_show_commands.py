@@ -37,18 +37,14 @@ import json
 import logging
 from typing import Any
 
-from netmiko.exceptions import ReadTimeout
-from nornir import InitNornir
-from nornir.core import Nornir
-from nornir.core.task import AggregatedResult, Result, Task
-from nornir_netmiko.tasks import netmiko_multiline
-
 from gns3server.agent.gns3_copilot.executors.common import (
     build_configs_map,
     filter_forbidden_from_entries,
+    run_devices,
     validate_project_id,
     validate_tool_input,
 )
+from gns3server.agent.gns3_copilot.executors.registry import get_default_registry
 from gns3server.agent.gns3_copilot.gns3_client import get_gns3_server_host
 
 # Import custom Netmiko device types for GNS3 emulation
@@ -59,60 +55,11 @@ from gns3server.agent.gns3_copilot.utils.device_configs import (
     merge_duplicate_device_configs,
 )
 
-# Explicitly register custom device types to ensure they are available
-# This is a safety measure in case the auto-registration on import doesn't work
-try:
-    from gns3server.agent.gns3_copilot.utils.custom_netmiko import huawei_ce
-    from gns3server.agent.gns3_copilot.utils.custom_netmiko.ruijie_telnet import (
-        register_custom_device_type as register_ruijie_device_type,
-    )
-
-    # Re-register to ensure device types are available
-    huawei_ce.register_custom_device_type()
-    register_ruijie_device_type()
-
-    # CRITICAL: Update netmiko.ssh_dispatcher platforms lists
-    # The platforms variable is calculated at module import time in ssh_dispatcher
-    # We need to update it after registering custom device types.
-    # NOTE: netmiko.ssh_dispatcher is aliased to ConnectHandler function,
-    # so we use importlib to get the actual module
-    import importlib
-
-    sd: Any = importlib.import_module("netmiko.ssh_dispatcher")
-
-    # Recalculate platforms lists to include custom device types
-    sd.platforms = list(sd.CLASS_MAPPER.keys())
-    sd.platforms.sort()
-
-    sd.platforms_base = list(sd.CLASS_MAPPER_BASE.keys())
-    sd.platforms_base.sort()
-
-    sd.telnet_platforms = [x for x in sd.platforms if "telnet" in x]
-
-    # Update platform strings used in error messages
-    sd.platforms_str = "\n" + "\n".join(sd.platforms_base)
-    sd.telnet_platforms_str = "\n" + "\n".join(sd.telnet_platforms)
-except Exception:
-    # Fail silently - the import-time registration should have worked
-    pass
-
 # config log
 logger = logging.getLogger(__name__)
 
-# Suppress nornir INFO logs in console (reduce verbosity)
-# The logging={"enabled": False} in InitNornir only disables plugin
-# internal logs, but nornir.core still logs task execution at INFO level.
-# Set to WARNING to suppress these.
-logging.getLogger("nornir.core").setLevel(logging.WARNING)
-logging.getLogger("nornir").setLevel(logging.WARNING)
-
 
 # Local Nornir configuration functions for network devices
-def _get_nornir_defaults() -> dict[str, Any]:
-    """Get Nornir default configuration."""
-    return {"data": {"location": "gns3"}}
-
-
 class DeviceShowCommandRunner:
     """
     A READ-ONLY diagnostic runner for viewing network device configurations.
@@ -211,51 +158,19 @@ class DeviceShowCommandRunner:
             logger.error("Failed to prepare device hosts data: %s", e)
             return [{"status": "failed", "error": str(e)}]
 
-        # Devices with preparation errors (e.g., missing netmiko_device_type)
-        # fail their OWN entry; the rest of the batch still runs — the tool
-        # contract is one result entry per device, not a whole-batch abort
-        # (a single unconfigured FRR node used to swallow the results of
-        # every healthy device in the same batch). Error hosts are excluded
-        # from the Nornir run: they carry no connection_options, and
-        # inventory construction reads device_type from every host.
-        healthy_hosts_data = {name: data for name, data in hosts_data.items() if "error" not in data}
-        error_devices = {name: data for name, data in hosts_data.items() if "error" in data}
-        if error_devices:
-            logger.error("Devices with configuration errors: %s", list(error_devices.keys()))
-            if not healthy_hosts_data:
-                return [
-                    {"device_name": name, "status": "failed", "error": data["error"]}
-                    for name, data in error_devices.items()
-                ]
-
-        # Initialize Nornir
-        try:
-            dynamic_nr = self._initialize_nornir(healthy_hosts_data)
-        except ValueError as e:
-            logger.error("Failed to initialize Nornir: %s", e)
-            return [{"status": "failed", "error": str(e)}]
-
-        results = []
-
-        # Execute all devices concurrently in a single run
-        try:
-            task_result = dynamic_nr.run(
-                task=self._run_all_device_configs_with_single_retry,
-                device_configs_map=device_configs_map,
-            )
-
-            # Process results for all devices
-            results = self._process_task_results(
-                device_configs_list,
-                hosts_data,
-                task_result,
-                blocked_commands_map,
-            )
-
-        except Exception as e:
-            # Overall execution failed
-            logger.error("Error executing display on all devices: %s", e)
-            return [{"status": "failed", "error": f"Execution error: {e!s}"}]
+        # Execute: dispatch every device to its executor module (one
+        # invocation per device, serially). No default executor: an
+        # unregistered device type fails its own entry with a clean error.
+        results = run_devices(
+            registry=get_default_registry(),
+            device_configs_list=device_configs_list,
+            device_configs_map=device_configs_map,
+            hosts_data=hosts_data,
+            blocked_commands_map=blocked_commands_map,
+            capability="execute_show",
+            echo_field="diagnostic_commands",
+            console_host_default=get_gns3_server_host(),
+        )
 
         logger.debug(
             "Multiple device display execution completed. Results: %s",
@@ -263,61 +178,6 @@ class DeviceShowCommandRunner:
         )
 
         return results
-
-    def _run_all_device_configs_with_single_retry(self, task: Task, device_configs_map: dict[str, list[str]]) -> Result:
-        """Execute READ-ONLY diagnostic commands with single retry."""
-        device_name = task.host.name
-        diagnostic_commands = device_configs_map.get(device_name, [])
-
-        if not diagnostic_commands:
-            return Result(host=task.host, result="No diagnostic commands to execute")
-
-        try:
-            _result = task.run(
-                task=netmiko_multiline,
-                commands=diagnostic_commands,
-                enable=True,
-                read_timeout=60,
-            )
-            return Result(host=task.host, result=_result.result)
-
-        except ReadTimeout as e:
-            # Log ReadTimeout exception with full details
-            logger.error(
-                "ReadTimeout occurred for device %s: %s",
-                device_name,
-                str(e),
-            )
-            return Result(
-                host=task.host,
-                result=f"diagnostic command failed (ReadTimeout): {e!s}",
-                failed=True,
-            )
-
-        except Exception as e:
-            # Handle Cisco IOSv L2 where '#' prompt char may be delayed,
-            # causing Netmiko failures. Implements retry logic.
-            if "netmiko_multiline (failed)" in str(e):
-                _result = task.run(
-                    task=netmiko_multiline,
-                    commands=diagnostic_commands,
-                    enable=True,
-                    read_timeout=60,
-                )
-                return Result(host=task.host, result=_result.result)
-
-            # Log any other exceptions with full details
-            logger.error(
-                "diagnostic command failed for device %s: %s (Exception: %s)",
-                device_name,
-                str(e),
-                type(e).__name__,
-            )
-            return Result(
-                host=task.host,
-                result=f"diagnostic command failed (Unhandled): {e!s}",
-                failed=True,
-            )
 
     def _validate_tool_input(
         self, tool_input: str | bytes | list[Any] | dict[str, Any]
@@ -367,145 +227,6 @@ class DeviceShowCommandRunner:
             )
 
         return hosts_data
-
-    def _initialize_nornir(self, hosts_data: dict[str, dict[str, Any]]) -> Nornir:
-        """
-        Initialize Nornir with the provided hosts data.
-
-        Each host now has its own connection_options (device_type), so we only
-        need a single generic group for shared configuration (hostname, timeout, etc.).
-        This is the Nornir best practice for multi-vendor environments.
-        """
-        try:
-            defaults = _get_nornir_defaults()
-            gns3_host = get_gns3_server_host()
-
-            # Create a single generic group for shared configuration
-            # Individual device types are handled at host level via connection_options
-            groups_data = {
-                "network_devices": {
-                    "hostname": gns3_host,
-                    "timeout": 120,
-                    "username": "",
-                    "password": "",
-                }
-            }
-
-            # Log device types being configured
-            device_types = [
-                host["connection_options"]["netmiko"]["extras"]["device_type"] for host in hosts_data.values()
-            ]
-            logger.info(
-                "Initializing Nornir: host=%s, device_types=%s, hosts=%d",
-                gns3_host,
-                list(set(device_types)),
-                len(hosts_data),
-            )
-
-            return InitNornir(
-                inventory={
-                    "plugin": "DictInventory",
-                    "options": {
-                        "hosts": hosts_data,
-                        "groups": groups_data,
-                        "defaults": defaults,
-                    },
-                },
-                runner={
-                    "plugin": "threaded",
-                    "options": {"num_workers": 10},
-                },
-                logging={"enabled": False},
-            )
-        except Exception as e:
-            logger.error("Failed to initialize Nornir: %s", e)
-            raise ValueError(f"Failed to initialize Nornir: {e}") from e
-
-    def _process_task_results(
-        self,
-        device_configs_list: list[dict[str, Any]],
-        hosts_data: dict[str, dict[str, Any]],
-        task_result: AggregatedResult,
-        blocked_commands_map: dict[str, dict[str, str]],
-    ) -> list[dict[str, Any]]:
-        """Process the task results and format them for return."""
-        results = []
-
-        for device_config in device_configs_list:
-            device_name = device_config["device_name"]
-            diagnostic_commands = device_config["commands"]
-            blocked_commands_info = blocked_commands_map.get(device_name, {})
-
-            # Preparation errors (e.g., missing netmiko_device_type): this
-            # device never ran — the rest of the batch did. Emit its own
-            # failed entry with the real error.
-            host_data = hosts_data.get(device_name)
-            if isinstance(host_data, dict) and "error" in host_data:
-                device_result = {
-                    "device_name": device_name,
-                    "status": "failed",
-                    "error": host_data["error"],
-                }
-                if blocked_commands_info:
-                    device_result["blocked_commands"] = list(blocked_commands_info.keys())
-                    device_result["blocked_info"] = blocked_commands_info
-                results.append(device_result)
-                continue
-
-            # Check if device is in topology
-            if device_name not in hosts_data:
-                device_result = {
-                    "device_name": device_name,
-                    "status": "failed",
-                    "error": (f"Device '{device_name}' not found in topology or missing console_port"),
-                }
-                # Add blocked commands info if any
-                if blocked_commands_info:
-                    device_result["blocked_commands"] = list(blocked_commands_info.keys())
-                    device_result["blocked_info"] = blocked_commands_info
-                results.append(device_result)
-                continue
-
-            # Check if device has execution results
-            if device_name not in task_result:
-                device_result = {
-                    "device_name": device_name,
-                    "status": "failed",
-                    "error": (f"Device '{device_name}' not found in task results"),
-                }
-                # Add blocked commands info if any
-                if blocked_commands_info:
-                    device_result["blocked_commands"] = list(blocked_commands_info.keys())
-                    device_result["blocked_info"] = blocked_commands_info
-                results.append(device_result)
-                continue
-
-            # Process execution results
-            multi_result = task_result[device_name]
-            device_result = {"device_name": device_name}
-
-            if multi_result[0].failed:
-                # Execution failed
-                device_result["status"] = "failed"
-                device_result["error"] = f"Diagnostic command failed: {multi_result[0].result}"
-                device_result["output"] = multi_result[0].result
-            else:
-                # Execution successful
-                device_result["status"] = "success"
-                device_result["output"] = multi_result[0].result
-                device_result["diagnostic_commands"] = diagnostic_commands
-
-            # Add blocked commands info if any
-            if blocked_commands_info:
-                device_result["blocked_commands"] = list(blocked_commands_info.keys())
-                device_result["blocked_info"] = blocked_commands_info
-                # Update status if some commands were blocked but succeeded
-                if device_result["status"] == "success":
-                    device_result["status"] = "partial_success"
-
-            results.append(device_result)
-
-        return results
 
 
 if __name__ == "__main__":

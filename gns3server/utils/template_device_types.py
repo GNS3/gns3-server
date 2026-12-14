@@ -1,15 +1,40 @@
 """Device types that can be stored on templates for export or console automation."""
 
-from gns3server.agent.gns3_copilot.utils.netmiko_device_types import SUPPORTED_NETMIKO_DEVICE_TYPES
+from gns3server.agent.gns3_copilot.executors.registry import RESERVED_DEVICE_TYPES, get_default_registry
 from gns3server.schemas.configurations import CONSOLE_DEVICE_TYPES, normalize_device_type
 
 
 def unsupported_template_device_type_error(device_type: str | None) -> str:
-    if not device_type or device_type in SUPPORTED_NETMIKO_DEVICE_TYPES:
+    """
+    Admission for the template's netmiko_device_type field.
+
+    Single admission source: the executor-module registry — a type is
+    valid when a module backs it (execution supported), or when it is
+    reserved for a standalone tool (currently gns3_vpcs_telnet for the
+    independent vpcs_config_set tool), or when it belongs to the
+    configuration-export console types.
+
+    Deliberately dependency-tolerant: on deployments without Netmiko (the
+    ai-features extra) the registry cannot load, so validation stays
+    permissive — a device type without execution support fails cleanly
+    at run time instead.
+    """
+
+    if not device_type:
+        return ""
+    if device_type in RESERVED_DEVICE_TYPES:
         return ""
     if normalize_device_type(device_type) in CONSOLE_DEVICE_TYPES:
         return ""
-    supported = ", ".join(sorted(SUPPORTED_NETMIKO_DEVICE_TYPES | CONSOLE_DEVICE_TYPES))
+    try:
+        registry = get_default_registry()
+    except ImportError:
+        return ""
+    if device_type in registry.supported_device_types():
+        return ""
+    supported = ", ".join(
+        sorted(set(registry.supported_device_types()) | CONSOLE_DEVICE_TYPES | set(RESERVED_DEVICE_TYPES))
+    )
     return (
         f"Device type '{device_type}' is unsupported for configuration export and GNS3 console automation. "
         f"Supported device types: {supported}."

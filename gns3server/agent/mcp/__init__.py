@@ -2364,10 +2364,10 @@ async def device_config_send(
 
     Devices must be started first (use node_start or node_start_all).
     Device type is read from the 'netmiko_device_type' field of each node's
-    template or node. Supported types: cisco_ios_telnet, cisco_xr_telnet and
-    the 'gns3_' custom drivers (gns3_arista_ceos_telnet, gns3_huawei_telnet_ce,
-    gns3_junos_telnet, gns3_nokia_srl_telnet, gns3_ruijie_telnet,
-    gns3_vpcs_telnet); see GET /v3/netmiko/device_types for the full list.
+    template or node. Executor modules are landing per device type:
+    currently only 'cisco_ios_telnet' is executable; other types fail with
+    a per-device error until their modules are added (see
+    GET /v3/netmiko/device_types for the current list).
     Nodes also need console_type 'telnet'
     or 'docker_exec' (a docker_exec console is a real telnet endpoint on the
     wire).
@@ -2418,6 +2418,9 @@ async def device_show_run(
     - Each node's template or node must have a supported 'netmiko_device_type'
       set (e.g. 'cisco_ios_telnet'; see GET /v3/netmiko/device_types).
       Nodes without it fail with a per-device error listing the supported types.
+      Executor modules are landing per device type: currently only
+      'cisco_ios_telnet' is executable; other types fail with a per-device
+      error until their modules are added.
     - Console type must be 'telnet' or 'docker_exec' (a docker_exec console
       is a real telnet endpoint on the wire — vendor NOS Docker nodes work).
       The GNS3 'ssh' console type is not a real SSH endpoint, and vnc/spice/

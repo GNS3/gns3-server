@@ -144,6 +144,35 @@ class ExecutorRegistry:
         return sorted(self._modules)
 
 
+# Device types reserved for tools outside the executor registry: valid on
+# templates/nodes (and therefore accepted by the template validation gate),
+# but with no executor module — their standalone tools do their own
+# execution. Currently only the independent vpcs_config_set tool.
+RESERVED_DEVICE_TYPES = frozenset({"gns3_vpcs_telnet"})
+
+_default_registry: ExecutorRegistry | None = None
+
+
+def get_default_registry() -> ExecutorRegistry:
+    """
+    Process-wide registry. Startup-scan semantics: the builtin scan runs on
+    first use; new modules are picked up by restarting the server.
+    """
+
+    global _default_registry
+    if _default_registry is None:
+        _default_registry = load_builtins()
+    return _default_registry
+
+
+def supported_device_types_help(registry: ExecutorRegistry | None = None) -> str:
+    """Comma-separated list of module-backed device types, for error messages."""
+
+    r = registry if registry is not None else get_default_registry()
+    device_types = r.supported_device_types()
+    return ", ".join(device_types) if device_types else "(no executor modules loaded)"
+
+
 def load_builtins() -> ExecutorRegistry:
     """
     Scan the builtin subpackage and register every well-formed module.

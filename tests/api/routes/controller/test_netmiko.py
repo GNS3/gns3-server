@@ -28,7 +28,7 @@ class TestNetmikoRoutes:
     async def test_device_types(self, app: FastAPI, client: AsyncClient) -> None:
         """
         Test listing the device types usable over GNS3 console paths: the
-        curated allowlist intersected with the installed Netmiko library.
+        executor-module registry (only module-backed types are exposed).
         """
 
         pytest.importorskip("netmiko", reason="netmiko is not installed")
@@ -46,7 +46,7 @@ class TestNetmikoRoutes:
         names = [entry["name"] for entry in device_types]
         assert names == sorted(names)
 
-        # only allowlisted types are exposed, each with a validation note
+        # only module-backed types are exposed, each with the module's description
         assert set(names) <= SUPPORTED_NETMIKO_DEVICE_TYPES
         assert all(entry["note"] for entry in device_types)
 

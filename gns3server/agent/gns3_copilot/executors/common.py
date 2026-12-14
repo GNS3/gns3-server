@@ -19,12 +19,13 @@
 """
 Shared, nornir-free primitives for the device command runners.
 
-Extracted verbatim from the runner classes (device config / device show);
-the runners delegate here so the executor-module refactor has a single
-behavioural source. Pure functions only: no connection state, no module
-dispatch, no nornir. The `commands_field` parameter selects the entry key
+Extracted from the runner classes (device config / device show); the
+runners delegate here so the executor-module refactor has a single
+behavioural source. The `commands_field` parameter selects the entry key
 holding the command list ("config_commands" for configuration pushes,
-"commands" for show/diagnostic runs).
+"commands" for show/diagnostic runs). `run_devices` is the serial
+dispatch loop: one executor-module invocation per device, entries
+assembled in the MCP tools' per-device error contract.
 """
 
 import json
@@ -32,6 +33,12 @@ import logging
 import re
 from typing import Any
 
+from gns3server.agent.gns3_copilot.executors.base import DeviceTarget
+from gns3server.agent.gns3_copilot.executors.registry import (
+    CapabilityNotSupportedError,
+    ExecutorNotFoundError,
+    ExecutorRegistry,
+)
 from gns3server.agent.gns3_copilot.utils.command_filter import filter_forbidden_commands
 
 logger = logging.getLogger(__name__)
@@ -220,3 +227,119 @@ def build_configs_map(
     """
 
     return {entry["device_name"]: entry[commands_field] for entry in device_config_list}
+
+
+def _failed_entry(device_name: str, blocked_info: dict[str, str], error: str) -> dict[str, Any]:
+    """Build a per-device failed entry, carrying blocked-command info if any."""
+
+    entry: dict[str, Any] = {"device_name": device_name, "status": "failed", "error": error}
+    if blocked_info:
+        entry["blocked_commands"] = list(blocked_info.keys())
+        entry["blocked_info"] = blocked_info
+    return entry
+
+
+def run_devices(
+    registry: ExecutorRegistry,
+    device_configs_list: list[dict[str, Any]],
+    device_configs_map: dict[str, list[str]],
+    hosts_data: dict[str, dict[str, Any]],
+    blocked_commands_map: dict[str, dict[str, str]],
+    capability: str,
+    echo_field: str,
+    console_host_default: str,
+) -> list[dict[str, Any]]:
+    """
+    Dispatch every device entry to its executor module and assemble the
+    MCP tools' per-device result entries.
+
+    One module invocation per device (modules are stateless and
+    re-entrant); devices run independently of each other; the aggregate
+    result is returned once all of them complete. There is deliberately
+    no default executor: a device type without a registered module fails
+    its own entry with a clean error pointing contributors at the plugin
+    directory.
+
+    Args:
+        registry: the executor module registry (single admission source).
+        device_configs_list: the validated, merged, filtered entries.
+        device_configs_map: device name → command list (per-device invocation payload).
+        hosts_data: the topology funnel's per-device map. Currently still in
+            the nornir-inventory shape (connection_options wrapper) because
+            the vpcs runner shares the funnel; the wrapper keys are read
+            here and the shape disappears when vpcs is rewritten.
+        blocked_commands_map: per-device blocked command info from the filter.
+        capability: "execute_config" or "execute_show".
+        echo_field: result key echoing the command list
+            ("config_commands" / "diagnostic_commands").
+        console_host_default: console host used when the topology does not
+            pin one per node (remote computes pin their own host).
+    """
+
+    results = []
+
+    for device_config in device_configs_list:
+        device_name = device_config["device_name"]
+        commands = device_configs_map.get(device_name, [])
+        blocked_info = blocked_commands_map.get(device_name, {})
+
+        # Preparation errors (unsupported console type, missing device type, ...):
+        # this device never runs — the rest of the batch still does.
+        host_data = hosts_data.get(device_name)
+        if isinstance(host_data, dict) and "error" in host_data:
+            results.append(_failed_entry(device_name, blocked_info, host_data["error"]))
+            continue
+        if not isinstance(host_data, dict):
+            results.append(
+                _failed_entry(
+                    device_name, blocked_info, f"Device '{device_name}' not found in topology or missing console_port"
+                )
+            )
+            continue
+
+        device_type = host_data.get("connection_options", {}).get("netmiko", {}).get("extras", {}).get("device_type")
+        if not device_type:
+            results.append(
+                _failed_entry(
+                    device_name,
+                    blocked_info,
+                    f"Device '{device_name}': no device type found. Set the template/node 'netmiko_device_type' field.",
+                )
+            )
+            continue
+
+        target = DeviceTarget(
+            device_name=device_name,
+            console_host=host_data.get("hostname") or console_host_default,
+            console_port=host_data["port"],
+            device_type=device_type,
+            username=host_data.get("username"),
+            password=host_data.get("password"),
+        )
+
+        try:
+            executor = registry.executor_for(device_type, capability)
+        except (ExecutorNotFoundError, CapabilityNotSupportedError) as e:
+            results.append(_failed_entry(device_name, blocked_info, f"{e}"))
+            continue
+
+        module_entry = executor(target, commands)
+        device_result: dict[str, Any] = {"device_name": device_name}
+        if module_entry.get("status") == "success":
+            device_result["status"] = "success"
+            device_result["output"] = module_entry.get("result")
+            device_result[echo_field] = commands
+        else:
+            device_result["status"] = "failed"
+            device_result["error"] = module_entry.get("error", "execution failed")
+
+        if blocked_info:
+            device_result["blocked_commands"] = list(blocked_info.keys())
+            device_result["blocked_info"] = blocked_info
+            # Some commands were blocked but the rest succeeded
+            if device_result["status"] == "success":
+                device_result["status"] = "partial_success"
+
+        results.append(device_result)
+
+    return results
