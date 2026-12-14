@@ -188,6 +188,15 @@ class LLMModelConfigsRepository(BaseRepository):
 
     async def set_user_default_config(self, user_id: UUID, config_id: UUID) -> bool:
         """Set a user's default LLM model configuration."""
+        # Check the target first: a stale id must not clear the current default
+        target = await self._db_session.execute(
+            select(models.LLMModelConfig.config_id).where(
+                and_(models.LLMModelConfig.config_id == config_id, models.LLMModelConfig.user_id == user_id)
+            )
+        )
+        if target.scalar_one_or_none() is None:
+            return False
+
         now = datetime.utcnow()
         # First, unset current default
         await self._db_session.execute(
@@ -347,6 +356,15 @@ class LLMModelConfigsRepository(BaseRepository):
 
     async def set_group_default_config(self, group_id: UUID, config_id: UUID) -> bool:
         """Set a group's default LLM model configuration."""
+        # Check the target first: a stale id must not clear the current default
+        target = await self._db_session.execute(
+            select(models.LLMModelConfig.config_id).where(
+                and_(models.LLMModelConfig.config_id == config_id, models.LLMModelConfig.group_id == group_id)
+            )
+        )
+        if target.scalar_one_or_none() is None:
+            return False
+
         now = datetime.utcnow()
         # First, unset current default
         await self._db_session.execute(
