@@ -13,9 +13,9 @@ name: "CodeQL"
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [ "3.1" ]
   pull_request:
-    branches: [ "master" ]
+    branches: [ "3.1" ]
   schedule:
     - cron: '21 12 * * 4'
 
