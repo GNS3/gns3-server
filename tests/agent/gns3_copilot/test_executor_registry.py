@@ -28,6 +28,7 @@ from gns3server.agent.gns3_copilot.executors.builtin import (
     cisco_ios_telnet,
     cisco_xr_telnet,
     gns3_arista_ceos_telnet,
+    gns3_nokia_srl_telnet,
     gns3_vpcs_telnet,
 )
 from gns3server.agent.gns3_copilot.executors.common import run_devices
@@ -284,6 +285,58 @@ class TestAristaCeosTelnetModule:
         assert entry == {"device_name": "cEOS1", "status": "success", "result": "show out"}
         conn.enable.assert_called_once()
         conn.send_multiline.assert_called_once_with(["show version"], read_timeout=60)
+        conn.disconnect.assert_called_once()
+
+
+class TestNokiaSrlTelnetModule:
+    """The runner's three-step commit flow on top of the driver's
+    candidate/commit-stay/transcript machinery."""
+
+    def _device(self) -> base.DeviceTarget:
+        return base.DeviceTarget(
+            device_name="SRL1",
+            console_host="127.0.0.1",
+            console_port=5000,
+            device_type="gns3_nokia_srl_telnet",
+        )
+
+    def test_execute_config_pushes_commits_and_returns_to_running(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_config_set.return_value = "push out"
+        conn.commit.return_value = "commit stay out"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_nokia_srl_telnet.execute_config(self._device(), ["interface ethernet-1/1"])
+
+        # candidate push + commit stay concatenated, then running mode
+        assert entry == {"device_name": "SRL1", "status": "success", "result": "push outcommit stay out"}
+        conn.send_config_set.assert_called_once_with(config_commands=["interface ethernet-1/1"], exit_config_mode=False)
+        conn.commit.assert_called_once_with()
+        conn.exit_config_mode.assert_called_once()  # running mode for the next invocation
+        conn.enable.assert_not_called()  # NoEnable: SR Linux has no enable mode
+        conn.disconnect.assert_called_once()
+
+    def test_execute_show_success_without_enable(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_multiline.return_value = "show out"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_nokia_srl_telnet.execute_show(self._device(), ["show version"])
+
+        assert entry == {"device_name": "SRL1", "status": "success", "result": "show out"}
+        conn.send_multiline.assert_called_once_with(["show version"], read_timeout=60)
+        conn.enable.assert_not_called()
+        conn.disconnect.assert_called_once()
+
+    def test_push_failure_becomes_failed_entry(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_config_set.side_effect = OSError("console gone")
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_nokia_srl_telnet.execute_config(self._device(), ["interface ethernet-1/1"])
+
+        assert entry["status"] == "failed"
+        assert "console gone" in entry["error"]
         conn.disconnect.assert_called_once()
 
 

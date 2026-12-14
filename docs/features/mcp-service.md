@@ -303,7 +303,7 @@ they require a vision-capable model to be genuinely useful. Revisit later.
 
 | Tool | Description |
 |------|-------------|
-| `device_config_send` | Push config commands to devices via console, dispatched to per-device-type executor modules (currently `cisco_ios_telnet`, `gns3_vpcs_telnet`, `cisco_xr_telnet`, `gns3_arista_ceos_telnet`). Supports Jinja2 `template` + `vars` |
+| `device_config_send` | Push config commands to devices via console, dispatched to per-device-type executor modules (currently `cisco_ios_telnet`, `gns3_vpcs_telnet`, `cisco_xr_telnet`, `gns3_arista_ceos_telnet`, `gns3_nokia_srl_telnet`). Supports Jinja2 `template` + `vars` |
 | `device_show_run` | Run read-only show commands on devices (forbidden-command filter from the skills repository), dispatched to executor modules. Supports Jinja2 `template` + `vars` |
 | `device_skill_get` | Read device knowledge from the GNS3-Skills repository (list → topic index → single topic; same access protocol as the copilot's `device_skills` tool) |
 | `injection_skill_get` | Read fault-injection knowledge from the GNS3-Skills repository (topology context → fault category → single fault; same protocol as the copilot's `injection_skills` tool) |
@@ -324,7 +324,7 @@ The device tools connect to each node's console with Netmiko over Telnet semanti
 
 #### Executor Modules
 
-Execution is dispatched by the node's `netmiko_device_type` to an **executor module**: a Python file that knows how to drive that device type over its console. Connection/login/config-mode semantics stay in the Netmiko driver layer; the module adds the vendor's execution policy (enable, config mode, commit/save semantics, error patterns). The module registry is the single admission source — there is deliberately no generic fallback executor, so a device type without a registered module fails its own per-device entry with a clean error pointing at the plugin directory. (Currently the builtin `cisco_ios_telnet`, `gns3_vpcs_telnet`, `cisco_xr_telnet` and `gns3_arista_ceos_telnet` modules are registered; other types fail until their modules land.)
+Execution is dispatched by the node's `netmiko_device_type` to an **executor module**: a Python file that knows how to drive that device type over its console. Connection/login/config-mode semantics stay in the Netmiko driver layer; the module adds the vendor's execution policy (enable, config mode, commit/save semantics, error patterns). The module registry is the single admission source — there is deliberately no generic fallback executor, so a device type without a registered module fails its own per-device entry with a clean error pointing at the plugin directory. (Currently the builtin `cisco_ios_telnet`, `gns3_vpcs_telnet`, `cisco_xr_telnet`, `gns3_arista_ceos_telnet` and `gns3_nokia_srl_telnet` modules are registered; other types fail until their modules land.)
 
 - Builtin modules live in `gns3server/agent/gns3_copilot/executors/builtin/`; community modules are dropped into `<resources_path>/device_executors/`. The scan runs at server startup — a new module needs a server restart, and a broken module is skipped with a warning (its types simply stay unregistered).
 - Module contract: one file per module declaring `DEVICE_TYPES` (dispatch keys, each must exist in the installed Netmiko), `DESCRIPTION` (the text `GET /v3/netmiko/device_types` shows for the type), and optional `execute_config(device, commands)` / `execute_show(device, commands)` returning `{device_name, status, result|error}` per invocation.
