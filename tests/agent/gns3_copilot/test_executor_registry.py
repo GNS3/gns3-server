@@ -24,7 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gns3server.agent.gns3_copilot.executors import base
-from gns3server.agent.gns3_copilot.executors.builtin import cisco_ios_telnet, gns3_vpcs_telnet
+from gns3server.agent.gns3_copilot.executors.builtin import cisco_ios_telnet, cisco_xr_telnet, gns3_vpcs_telnet
 from gns3server.agent.gns3_copilot.executors.common import run_devices
 from gns3server.agent.gns3_copilot.executors.registry import (
     CapabilityNotSupportedError,
@@ -156,6 +156,75 @@ class TestInstalledDeviceTypes:
         installed = installed_device_types()
         assert "vyos_ssh" not in installed
         assert "cisco_ios" not in installed
+
+
+class TestCiscoXrTelnetModule:
+    def _device(self) -> base.DeviceTarget:
+        return base.DeviceTarget(
+            device_name="XR1",
+            console_host="127.0.0.1",
+            console_port=5000,
+            device_type="cisco_xr_telnet",
+        )
+
+    def test_execute_config_pushes_commits_and_exits(self, monkeypatch):
+        conn = MagicMock()
+        conn.check_config_mode.return_value = False
+        conn.send_config_set.return_value = "config out"
+        conn.commit.return_value = "commit out"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = cisco_xr_telnet.execute_config(self._device(), ["router ospf 1"])
+
+        # the candidate output and the commit output are one block, exactly
+        # like the old runner's send_config_set + commit concatenation
+        assert entry == {"device_name": "XR1", "status": "success", "result": "config outcommit out"}
+        conn.send_config_set.assert_called_once_with(config_commands=["router ospf 1"], exit_config_mode=False)
+        conn.commit.assert_called_once_with()
+        conn.exit_config_mode.assert_called_once()  # exec prompt for the next invocation
+        conn.disconnect.assert_called_once()
+
+    def test_commit_failure_becomes_failed_entry(self, monkeypatch):
+        conn = MagicMock()
+        conn.check_config_mode.return_value = False
+        conn.commit.side_effect = ValueError("Commit failed with the following errors:\n\n% Failed to commit")
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = cisco_xr_telnet.execute_config(self._device(), ["router ospf 1"])
+
+        assert entry["status"] == "failed"
+        assert "Commit failed" in entry["error"]
+        conn.exit_config_mode.assert_not_called()  # base.run bailed out at the raise
+        conn.disconnect.assert_called_once()
+
+    def test_leftover_config_mode_is_escaped_first(self, monkeypatch):
+        """A previous session that died mid-configuration leaves the shared
+        console in XR config mode; the module must discard that candidate
+        before pushing its own commands."""
+        conn = MagicMock()
+        conn.check_config_mode.return_value = True
+        conn.send_config_set.return_value = ""
+        conn.commit.return_value = ""
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        cisco_xr_telnet.execute_config(self._device(), ["router ospf 1"])
+
+        order = [call[0] for call in conn.mock_calls]
+        assert order.index("exit_config_mode") < order.index("send_config_set")
+
+    def test_execute_show_success_without_enable(self, monkeypatch):
+        """XR has no enable mode (NoEnable mixin) — the module must not call it."""
+        conn = MagicMock()
+        conn.check_config_mode.return_value = False
+        conn.send_multiline.return_value = "show out"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = cisco_xr_telnet.execute_show(self._device(), ["show version"])
+
+        assert entry == {"device_name": "XR1", "status": "success", "result": "show out"}
+        conn.send_multiline.assert_called_once_with(["show version"], read_timeout=60)
+        conn.enable.assert_not_called()
+        conn.disconnect.assert_called_once()
 
 
 class TestVpcsTelnetModule:
