@@ -2015,6 +2015,7 @@ async def delete_distribution_copies(
         await copy_project.delete()
         controller.remove_project(copy_project)
         await rbac_repo.delete_all_ace_starting_with_path(f"/projects/{copy_project.id}")
+        await ResourcePoolsRepository(db_session).delete_resource(UUID(copy_project.id))
 
     # the per-recipient results keep their history: which copies existed and
     # were deleted is visible through the project_exists flags
