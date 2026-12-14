@@ -1,0 +1,178 @@
+#
+# Copyright (C) 2026 GNS3 Technologies Inc.
+# Author: Yue Guobin
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with GNS3. If not, see <https://www.gnu.org/licenses/>.
+#
+
+"""Tests for the executor module registry and the cisco_ios_telnet builtin module."""
+
+import types
+from unittest.mock import MagicMock
+
+import pytest
+
+from gns3server.agent.gns3_copilot.executors import base
+from gns3server.agent.gns3_copilot.executors.builtin import cisco_ios_telnet
+from gns3server.agent.gns3_copilot.executors.registry import (
+    CapabilityNotSupportedError,
+    ExecutorNotFoundError,
+    ExecutorRegistry,
+    load_builtins,
+    validate_module,
+)
+
+UUID = "123e4567-e89b-12d3-a456-426614174000"
+
+
+def _module(name: str = "fake_module", device_type: str = "cisco_ios_telnet", **attrs) -> types.ModuleType:
+    """Build a contract-conforming fake module (overridable per test)."""
+    m = types.ModuleType(name)
+    m.DEVICE_TYPES = [device_type]
+    m.DESCRIPTION = "test module"
+    m.execute_config = lambda device, commands: {}
+    m.execute_show = lambda device, commands: {}
+    for key, value in attrs.items():
+        if value is None:
+            delattr(m, key)
+        else:
+            setattr(m, key, value)
+    return m
+
+
+def _device() -> base.DeviceTarget:
+    return base.DeviceTarget(
+        device_name="R1",
+        console_host="127.0.0.1",
+        console_port=5000,
+        device_type="cisco_ios_telnet",
+        username="admin",
+        password="cisco",
+    )
+
+
+class TestValidateModule:
+    def test_accepts_well_formed_module(self):
+        validate_module(_module())  # no raise
+
+    def test_accepts_single_capability_module(self):
+        m = _module()
+        del m.execute_config
+        validate_module(m)  # no raise
+
+    def test_rejects_empty_device_types(self):
+        with pytest.raises(ValueError, match="non-empty"):
+            validate_module(_module(device_type=None, DEVICE_TYPES=[]))
+
+    def test_rejects_missing_device_types(self):
+        m = _module()
+        del m.DEVICE_TYPES
+        with pytest.raises(ValueError, match="DEVICE_TYPES"):
+            validate_module(m)
+
+    def test_rejects_invalid_device_type_name(self):
+        with pytest.raises(ValueError, match="invalid device type name"):
+            validate_module(_module(device_type="Bad-Type"))
+
+    def test_rejects_type_missing_from_class_mapper(self):
+        with pytest.raises(ValueError, match="not provided by the installed Netmiko"):
+            validate_module(_module(device_type="no_such_vendor_telnet"))
+
+    def test_rejects_missing_description(self):
+        with pytest.raises(ValueError, match="DESCRIPTION"):
+            validate_module(_module(DESCRIPTION=None))
+
+    def test_rejects_module_without_capabilities(self):
+        m = _module()
+        del m.execute_config
+        del m.execute_show
+        with pytest.raises(ValueError, match="at least one"):
+            validate_module(m)
+
+    def test_rejects_non_callable_capability(self):
+        with pytest.raises(ValueError, match="must be callable"):
+            validate_module(_module(execute_show="not callable"))
+
+
+class TestExecutorRegistry:
+    def test_register_and_lookup(self):
+        registry = ExecutorRegistry()
+        m = _module()
+        registry.register(m)
+        assert registry.supported_device_types() == ["cisco_ios_telnet"]
+        assert registry.module_for("cisco_ios_telnet") is m
+
+    def test_duplicate_registration_first_wins(self):
+        registry = ExecutorRegistry()
+        first = _module(name="first")
+        second = _module(name="second")
+        registry.register(first)
+        registry.register(second)  # same device type: ignored with a warning
+        assert registry.module_for("cisco_ios_telnet") is first
+
+    def test_dispatch_miss_raises_clean_error(self):
+        registry = ExecutorRegistry()
+        with pytest.raises(ExecutorNotFoundError, match="no executor module registered"):
+            registry.executor_for("gns3_nokia_srl_telnet", "execute_config")
+
+    def test_missing_capability_raises_clean_error(self):
+        registry = ExecutorRegistry()
+        m = _module()
+        del m.execute_config
+        registry.register(m)
+        with pytest.raises(CapabilityNotSupportedError, match="does not support"):
+            registry.executor_for("cisco_ios_telnet", "execute_config")
+
+    def test_load_builtins_registers_cisco_ios(self):
+        registry = load_builtins()
+        assert "cisco_ios_telnet" in registry.supported_device_types()
+
+
+class TestCiscoIosTelnetModule:
+    def test_execute_config_success(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_config_set.return_value = "config out"
+        seen = {}
+        monkeypatch.setattr(base, "connect", lambda device: seen.setdefault("device", device) or conn)
+
+        entry = cisco_ios_telnet.execute_config(_device(), ["int lo0"])
+
+        assert entry == {"device_name": "R1", "status": "success", "result": "config out"}
+        conn.enable.assert_called_once()
+        conn.send_config_set.assert_called_once_with(config_commands=["int lo0"])
+        assert seen["device"] == _device()
+        conn.disconnect.assert_called_once()
+
+    def test_execute_show_success(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_multiline.return_value = "show out"
+        monkeypatch.setattr(base, "connect", lambda device: conn)
+
+        entry = cisco_ios_telnet.execute_show(_device(), ["show version"])
+
+        assert entry == {"device_name": "R1", "status": "success", "result": "show out"}
+        conn.enable.assert_called_once()
+        conn.send_multiline.assert_called_once_with(["show version"], read_timeout=60)
+        conn.disconnect.assert_called_once()
+
+    def test_failure_becomes_failed_entry(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_config_set.side_effect = TimeoutError("device did not respond")
+        monkeypatch.setattr(base, "connect", lambda device: conn)
+
+        entry = cisco_ios_telnet.execute_config(_device(), ["int lo0"])
+
+        assert entry["status"] == "failed"
+        assert "device did not respond" in entry["error"]
+        conn.disconnect.assert_called_once()  # connection released even on failure
