@@ -28,7 +28,7 @@ a secret leak at worst.
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..config import (
     BuiltinSymbolTheme,
@@ -216,6 +216,15 @@ class DockerSettingsUpdate(BaseModel):
 
     allow_host_binds: Optional[bool] = None
     host_bind_roots: Optional[List[str]] = None
+
+    @field_validator("host_bind_roots", mode="before")
+    @classmethod
+    def split_host_bind_roots(cls, v):
+        # the configuration file (and API consumers) use the semicolon-
+        # separated form; DockerSettings applies the same convention
+        if v and isinstance(v, str):
+            return v.split(";")
+        return v
 
 
 class WebWiresharkSettingsUpdate(BaseModel):

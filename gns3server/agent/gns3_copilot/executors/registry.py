@@ -70,6 +70,18 @@ def _class_mapper() -> dict:
     return sd.CLASS_MAPPER
 
 
+def installed_device_types() -> set[str]:
+    """
+    Device types the installed Netmiko can connect to over a telnet-style
+    GNS3 console: every ``*_telnet`` CLASS_MAPPER key plus the gns3_*
+    custom drivers (importing the package registers them). CAN-CONNECT —
+    contrast with :meth:`ExecutorRegistry.supported_device_types`,
+    which is CAN-EXECUTE.
+    """
+
+    return {t for t in _class_mapper() if t.endswith("_telnet") or t.startswith("gns3_")}
+
+
 def validate_module(module: ModuleType) -> None:
     """
     Enforce the executor-module contract.

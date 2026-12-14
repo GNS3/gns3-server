@@ -30,6 +30,7 @@ from gns3server.agent.gns3_copilot.executors.registry import (
     CapabilityNotSupportedError,
     ExecutorNotFoundError,
     ExecutorRegistry,
+    installed_device_types,
     load_builtins,
     validate_module,
 )
@@ -139,6 +140,22 @@ class TestExecutorRegistry:
         registry = load_builtins()
         assert "cisco_ios_telnet" in registry.supported_device_types()
         assert "gns3_vpcs_telnet" in registry.supported_device_types()
+
+
+class TestInstalledDeviceTypes:
+    """CAN-CONNECT set: telnet-style types the installed Netmiko provides."""
+
+    def test_includes_stock_telnet_and_gns3_customs(self):
+        installed = installed_device_types()
+        assert "cisco_ios_telnet" in installed  # stock telnet type
+        assert "gns3_ruijie_telnet" in installed  # custom, _telnet suffix
+        assert "gns3_huawei_telnet_ce" in installed  # custom, non-suffix name
+
+    def test_excludes_ssh_only_types(self):
+        """SSH-only types cannot drive a telnet console — not admissible."""
+        installed = installed_device_types()
+        assert "vyos_ssh" not in installed
+        assert "cisco_ios" not in installed
 
 
 class TestVpcsTelnetModule:
