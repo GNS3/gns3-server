@@ -145,7 +145,7 @@ Changes (privileges granted or revoked, whitelist edited, group membership) reac
 
 ## Available Tools
 
-**91 tools** across 13 categories:
+**90 tools** across 13 categories:
 
 ### Project (15)
 
@@ -299,13 +299,12 @@ they require a vision-capable model to be genuinely useful. Revisit later.
 | `user_privileges` | List YOUR effective privileges, flattened across all resource paths (the global view; per-project: `project_privileges`) |
 | `user_quotas` | Get YOUR node quota limits and current usage (check before creating many nodes) |
 
-### Device Config & Skills (5)
+### Device Config & Skills (4)
 
 | Tool | Description |
 |------|-------------|
-| `device_config_send` | Push config commands to devices via console (Nornir + Netmiko), batch and parallel. Supports Jinja2 `template` + `vars` |
-| `device_show_run` | Run read-only show commands on devices (whitelist-enforced). Supports Jinja2 `template` + `vars` |
-| `vpcs_config_set` | Configure VPCS devices in batch (Nornir + Netmiko, parallel, VPCS command syntax validated) — the VPCS counterpart of `device_config_send` |
+| `device_config_send` | Push config commands to devices via console, dispatched to per-device-type executor modules (currently `cisco_ios_telnet`, `gns3_vpcs_telnet`). Supports Jinja2 `template` + `vars` |
+| `device_show_run` | Run read-only show commands on devices (forbidden-command filter from the skills repository), dispatched to executor modules. Supports Jinja2 `template` + `vars` |
 | `device_skill_get` | Read device knowledge from the GNS3-Skills repository (list → topic index → single topic; same access protocol as the copilot's `device_skills` tool) |
 | `injection_skill_get` | Read fault-injection knowledge from the GNS3-Skills repository (topology context → fault category → single fault; same protocol as the copilot's `injection_skills` tool) |
 
@@ -313,19 +312,28 @@ they require a vision-capable model to be genuinely useful. Revisit later.
 
 | Scenario | Use |
 |---|---|
-| Push the same-shaped config to many network devices, one call | `device_config_send` (Jinja2 template + parallel fan-out) |
-| Configure many VPCS PCs in one call | `vpcs_config_set` (parallel, VPCS syntax validated) |
-| Inspect many devices read-only, one call | `device_show_run` (command whitelist — safe for AI) |
-| Network OS console, any interaction | `device_config_send` / `device_show_run` (batch drivers manage config mode themselves) |
+| Push the same-shaped config to many network devices, one call | `device_config_send` (Jinja2 template, one call) |
+| Configure many VPCS PCs in one call | `device_config_send` (the `gns3_vpcs_telnet` module executes VPCS syntax) |
+| Inspect many devices read-only, one call | `device_show_run` (forbidden-command filter — safe for AI) |
+| Network OS or VPCS console, any interaction | `device_config_send` / `device_show_run` (executor modules manage config mode themselves) |
 | Unfamiliar device: read its quirks before driving the console | `device_skill_get` (list first, then fetch by key) |
 | Practise troubleshooting: inject a realistic fault | `injection_skill_get` (list with the topology's protocols, then one fault) + `device_config_send` |
-| Any console interaction outside those drivers (nodes without a `netmiko_device_type`, or one-off interactive commands) | `node_console_exec` (one call = one session, plain-text output) |
+| Any console interaction outside those tools (nodes whose `netmiko_device_type` has no executor module, or one-off interactive commands) | `node_console_exec` (one call = one session, plain-text output) |
 
-The device tools connect to each node's console with Netmiko over Telnet semantics. Both `telnet` and `docker_exec` console types are supported — a `docker_exec` console (vendor NOS Docker nodes such as Cisco XRd) is a real telnet endpoint on the wire. Nodes must be in the `started` state (use `node_start` or `node_start_all`). Device type is read from the `netmiko_device_type` field of the node's template or the node itself (see [netmiko device types](../gns3-copilot/netmiko_devices.md)); nodes without it fail with a per-device error.
+The device tools connect to each node's console with Netmiko over Telnet semantics. Both `telnet` and `docker_exec` console types are supported — a `docker_exec` console (vendor NOS Docker nodes such as Cisco XRd) is a real telnet endpoint on the wire. Nodes must be in the `started` state (use `node_start` or `node_start_all`). Device type is read from the `netmiko_device_type` field of the node's template or the node itself (see [netmiko device types](../gns3-copilot/netmiko_devices.md)); nodes without it fail with a per-device error. A device type is executable only when an executor module is registered for it (see below); devices are processed sequentially — one module invocation per device — and the aggregate result returns once all of them are done.
+
+#### Executor Modules
+
+Execution is dispatched by the node's `netmiko_device_type` to an **executor module**: a Python file that knows how to drive that device type over its console. Connection/login/config-mode semantics stay in the Netmiko driver layer; the module adds the vendor's execution policy (enable, config mode, commit/save semantics, error patterns). The module registry is the single admission source — there is deliberately no generic fallback executor, so a device type without a registered module fails its own per-device entry with a clean error pointing at the plugin directory. (Currently the builtin `cisco_ios_telnet` and `gns3_vpcs_telnet` modules are registered; other types fail until their modules land.)
+
+- Builtin modules live in `gns3server/agent/gns3_copilot/executors/builtin/`; community modules are dropped into `<resources_path>/device_executors/`. The scan runs at server startup — a new module needs a server restart, and a broken module is skipped with a warning (its types simply stay unregistered).
+- Module contract: one file per module declaring `DEVICE_TYPES` (dispatch keys, each must exist in the installed Netmiko), `DESCRIPTION` (the text `GET /v3/netmiko/device_types` shows for the type), and optional `execute_config(device, commands)` / `execute_show(device, commands)` returning `{device_name, status, result|error}` per invocation.
+- Modules are stateless and re-entrant: one invocation per device, with that device's own console host/port, credentials and commands.
+- The former standalone `vpcs_config_set` tool was retired: VPCS devices are driven through the same two tools, executed by the builtin `gns3_vpcs_telnet` module.
 
 #### Jinja2 Template Mode
 
-Both `device_config_send` and `device_show_run` support an optional `template` parameter. When provided, each device's `vars` dict is rendered against the template to produce commands. Entries with the same `device_name` are merged into a single device session.
+Both `device_config_send` and `device_show_run` support an optional `template` parameter. When provided, each device's `vars` dict is rendered against the template to produce commands. Rendering uses Jinja2 `StrictUndefined`: a missing or misspelled `vars` key fails that device's render with an error naming the variable, instead of silently pushing empty-rendered commands to the device. Use `| default(...)` for deliberate optional values. Entries with the same `device_name` are merged into a single device session.
 
 ```python
 # Direct commands (single/batch)
@@ -361,7 +369,7 @@ device_show_run(
 
 **Prefer template over direct commands for batch.** When ≥2 nodes share the same config structure with different values, use `template`+`vars` instead of writing `config_commands` per node. This reduces token usage and transcription errors.
 
-**Batch merging.** Multiple entries with the same `device_name` are merged into a single Nornir session. The output contains all commands' results in one block. Match results by `device_name`, not list index.
+**Batch merging.** Multiple entries with the same `device_name` are merged into a single device session. The output contains all commands' results in one block. Match results by `device_name`, not list index.
 
 **Don't rely on `status: success` alone.** It only means commands entered config mode. IOS errors (`% Invalid input`, `% overlaps`, `% Incomplete command`) appear inside `output` text — always scan for `%` lines.
 
@@ -422,8 +430,8 @@ sequenceDiagram
     participant MCP as MCP Handler
     participant TM as Template Renderer
     participant DP as Device Discovery
-    participant NR as Nornir
-    participant NM as Netmiko
+    participant REG as Executor Registry
+    participant M as Executor Module
     participant D as Device Console
 
     Note over AI: Decide: template or direct commands?
@@ -432,25 +440,24 @@ sequenceDiagram
         AI->>MCP: device_config_send(config_commands=[...])
     else Jinja2 template
         AI->>MCP: device_config_send(template + vars)
-        MCP->>TM: Render template per device
+        MCP->>TM: Render template per device (StrictUndefined)
         TM->>TM: Jinja2.render(**vars)
         TM-->>MCP: device_configs with rendered commands
     end
 
     MCP->>DP: get_device_ports_from_topology()
-    DP-->>MCP: hosts_data (console port, device_type)
+    DP-->>MCP: hosts_data (console host/port, device_type)
 
-    Note over MCP: Prepare Nornir inventory
-
-    MCP->>NR: InitNornir(hosts, threaded runner)
-    par Device 1 to N (parallel, max 10)
-        NR->>NM: netmiko_send_config(commands)
-        NM->>D: telnet/SSH console session
-        D-->>NM: command output
-        NM-->>NR: execution result
+    loop Each device, in order (one module invocation per device)
+        MCP->>REG: executor_for(device_type, capability)
+        REG-->>MCP: module callable (or clean per-device error)
+        MCP->>M: module(target, commands)
+        M->>D: netmiko ConnectHandler + enable + send
+        D-->>M: command output
+        M-->>MCP: per-device entry (status, result|error)
     end
-    NR-->>MCP: aggregated results
-    MCP-->>AI: per-device results with output
+
+    MCP-->>AI: aggregate per-device results
 ```
 
 ## Configuration
