@@ -244,6 +244,31 @@ class TestDeviceToolErrorContract:
         assert by_name["R1"]["commands"] == ["show ip route ospf"]
         assert by_name["R2"]["commands"] == []
 
+    def test_template_missing_variable_fails_instead_of_rendering_empty(self):
+        """Jinja2's default Undefined renders a missing variable as an empty
+        string — a typo'd or forgotten variable would silently push garbage
+        commands to every device in the batch (seen live: 'router ospf '
+        pushed and IOS rejected all lines while the tool said success).
+        StrictUndefined turns it into a render failure instead; deliberately
+        optional variables keep working via the | default() filter."""
+        from gns3server.agent.gns3_copilot.utils.device_configs import render_device_template
+
+        result = render_device_template("router ospf {{ proc }}", [{"device_name": "R1", "vars": {"x": "1"}}])
+        assert len(result) == 1
+        assert result[0]["status"] == "failed"
+        assert "'proc' is undefined" in result[0]["error"]
+
+        # deliberately optional variables still render
+        result = render_device_template(
+            "description {{ note | default('') }}",
+            [{"device_name": "R1", "vars": {"x": "1"}}],
+        )
+        assert result[0]["config_commands"] == ["description "]
+
+        # fully provided variables render unchanged
+        result = render_device_template("router ospf {{ proc }}", [{"device_name": "R1", "vars": {"proc": "100"}}])
+        assert result[0]["config_commands"] == ["router ospf 100"]
+
     def test_template_flows_through_the_config_runner(self):
         """The optional Jinja2 template reaches the execution layer rendered."""
         from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import (
