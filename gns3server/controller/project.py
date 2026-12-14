@@ -267,11 +267,11 @@ class Project:
             self.emit_controller_notification("project.updated", self.asdict())
             self.dump()
 
-            # Only notify computes if variables actually changed and have content
-            # None and empty list are semantically equivalent (no variables) and don't affect running nodes
-            if "variables" in kwargs and kwargs["variables"]:
+            # Only notify computes if the variables changed. None and an empty list are
+            # equivalent, so clearing the last variable is sent as an explicit empty list.
+            if "variables" in kwargs and (old_json.get("variables") or []) != (self.variables or []):
                 for compute in list(self._project_created_on_compute):
-                    await compute.put(f"/projects/{self._id}", {"variables": self.variables})
+                    await compute.put(f"/projects/{self._id}", {"variables": self.variables or []})
 
     def reset(self):
         """
