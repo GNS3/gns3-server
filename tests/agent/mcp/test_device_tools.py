@@ -1,5 +1,5 @@
 """
-Device config tool tests with mocked topology and Nornir layers.
+Device config tool tests with mocked topology and executor-module layers.
 
 Covers the VPCS node-type guard, the error contract shared by
 device_config_send / device_show_run / vpcs_config_set, and the
@@ -11,6 +11,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from netmiko.exceptions import ReadTimeout
 
 from gns3server.agent.gns3_copilot.utils.device_configs import (
     merge_duplicate_device_configs,
@@ -92,13 +93,11 @@ class TestVPCSNodeTypeGuard:
         from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
 
         tool = VpcsCommandRunner()
-        nornir = MagicMock()
-        host_result = MagicMock(failed=False)
-        host_result.result = "OK"
-        nornir.run.return_value = {"PC1": host_result}
+        conn = MagicMock()
+        conn.send_multiline.return_value = "OK"
         with (
             patch(f"{VPCS_MOD}.get_device_ports_from_topology", return_value=_topology_ports("vpcs")),
-            patch.object(VpcsCommandRunner, "_initialize_nornir", return_value=nornir),
+            patch("gns3server.agent.gns3_copilot.executors.base.connect", return_value=conn),
         ):
             result = tool.run(
                 json.dumps(
@@ -115,13 +114,11 @@ class TestVPCSNodeTypeGuard:
         from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
 
         tool = VpcsCommandRunner()
-        nornir = MagicMock()
-        host_result = MagicMock(failed=True)
-        host_result.result = "Command failed (ReadTimeout)"
-        nornir.run.return_value = {"PC1": host_result}
+        conn = MagicMock()
+        conn.send_multiline.side_effect = ReadTimeout("Command failed (ReadTimeout)")
         with (
             patch(f"{VPCS_MOD}.get_device_ports_from_topology", return_value=_topology_ports("vpcs")),
-            patch.object(VpcsCommandRunner, "_initialize_nornir", return_value=nornir),
+            patch("gns3server.agent.gns3_copilot.executors.base.connect", return_value=conn),
         ):
             result = tool.run(
                 json.dumps(
@@ -132,38 +129,41 @@ class TestVPCSNodeTypeGuard:
                 )
             )
         assert result[0]["status"] == "failed"
-        assert result[0]["error"] == "Command failed (ReadTimeout)"
+        assert "Command failed (ReadTimeout)" in result[0]["error"]
         assert "output" not in result[0]
 
 
 class TestVPCSConsoleHostPropagation:
     """
-    VPCS builds its own nornir host entries, so the per-node console
-    hostname resolved by get_device_ports_from_topology must be carried
-    over instead of silently falling back to the controller host.
+    The per-node console hostname resolved by get_device_ports_from_topology
+    must be carried into the DeviceTarget instead of silently falling back
+    to the controller host.
     """
 
-    def test_remote_compute_hostname_reaches_nornir_inventory(self):
+    def test_remote_compute_hostname_reaches_the_device_target(self):
         from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
 
-        with patch(
-            f"{VPCS_MOD}.get_device_ports_from_topology",
-            return_value={
-                "PC1": {"port": 5000, "node_type": "vpcs", "hostname": "192.168.122.10"},
-                "PC2": {"port": 5001, "node_type": "vpcs"},
-            },
+        with (
+            patch(
+                f"{VPCS_MOD}.get_device_ports_from_topology",
+                return_value={
+                    "PC1": {"port": 5000, "node_type": "vpcs", "hostname": "192.168.122.10"},
+                    "PC2": {"port": 5001, "node_type": "vpcs"},
+                },
+            ),
+            patch(f"{VPCS_MOD}.get_gns3_server_host", return_value="192.168.1.3"),
         ):
-            hosts_data = VpcsCommandRunner()._prepare_device_hosts_data(
+            targets = VpcsCommandRunner()._prepare_device_targets(
                 [
                     {"device_name": "PC1", "commands": ["ip 10.0.0.1/24"]},
                     {"device_name": "PC2", "commands": ["ip 10.0.0.2/24"]},
                 ],
                 PROJECT_ID,
             )
-        # remote-compute console hostname lands at host level
-        assert hosts_data["PC1"]["hostname"] == "192.168.122.10"
-        # local-compute entries keep inheriting the group hostname
-        assert "hostname" not in hosts_data["PC2"]
+        # remote-compute console hostname lands on the device target
+        assert targets["PC1"].console_host == "192.168.122.10"
+        # local-compute entries fall back to the controller host
+        assert targets["PC2"].console_host == "192.168.1.3"
 
 
 class TestDeviceToolErrorContract:
@@ -351,13 +351,17 @@ class TestDuplicateDeviceMerging:
     def test_vpcs_merges_same_device_entries(self):
         from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
 
-        nornir = MagicMock()
-        host_result = MagicMock(failed=False)
-        host_result.result = "OK"
-        nornir.run.return_value = {"PC1": host_result}
+        conn = MagicMock()
+        conn.send_multiline.return_value = "OK"
+        calls = []
+
+        def fake_connect(device, **kwargs):
+            calls.append((device, kwargs))
+            return conn
+
         with (
             patch(f"{VPCS_MOD}.get_device_ports_from_topology", return_value=_topology_ports("vpcs")),
-            patch.object(VpcsCommandRunner, "_initialize_nornir", return_value=nornir),
+            patch("gns3server.agent.gns3_copilot.executors.base.connect", side_effect=fake_connect),
         ):
             result = VpcsCommandRunner().run(
                 json.dumps(
@@ -371,10 +375,12 @@ class TestDuplicateDeviceMerging:
                 )
             )
 
-        assert nornir.run.call_args.kwargs["device_configs_map"] == {"PC1": ["ip 10.0.0.1/24", "save"]}
         assert len(result) == 1
         assert result[0]["status"] == "success"
+        # every command reached the execution layer, in order
         assert result[0]["commands"] == ["ip 10.0.0.1/24", "save"]
+        # the VPCS driver session options ride on the ConnectHandler call
+        assert calls[0][1] == {"pcname": "PC1", "fast_cli": False, "global_delay_factor": 2.0}
 
     def test_blocked_commands_accumulate_across_duplicate_entries(self):
         """Blocked-command info must not last-win between same-device entries."""

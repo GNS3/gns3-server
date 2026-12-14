@@ -61,12 +61,14 @@ class DeviceTarget:
     password: str | None = None
 
 
-def connect(device: DeviceTarget) -> BaseConnection:
+def connect(device: DeviceTarget, **extra: Any) -> BaseConnection:
     """
     Open the netmiko connection for one device invocation.
 
     Dispatches through netmiko's CLASS_MAPPER, so the L1 drivers
     (stock or gns3_* customs) provide the login/prompt semantics.
+    ``extra`` carries driver-specific session options (e.g. the VPCS
+    driver's pcname) — this is how modules own their session parameters.
     """
 
     return ConnectHandler(
@@ -75,21 +77,29 @@ def connect(device: DeviceTarget) -> BaseConnection:
         port=device.console_port,
         username=device.username,
         password=device.password,
+        **extra,
     )
 
 
-def run(device: DeviceTarget, operation: Callable[[BaseConnection], Any]) -> dict[str, Any]:
+def run(
+    device: DeviceTarget,
+    operation: Callable[[BaseConnection], Any],
+    connect_kwargs: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     Connect, run one operation, and shape the per-device result entry.
 
     The entry contract mirrors the MCP tools' error contract: failures are
     reported in-band (status "failed" + error message), never as escaping
     exceptions. The connection is always closed afterwards.
+
+    ``connect_kwargs`` forwards driver-specific session options to the
+    ConnectHandler call.
     """
 
     conn: BaseConnection | None = None
     try:
-        conn = connect(device)
+        conn = connect(device, **(connect_kwargs or {}))
         output = operation(conn)
         return {"device_name": device.device_name, "status": "success", "result": output}
     except Exception as e:

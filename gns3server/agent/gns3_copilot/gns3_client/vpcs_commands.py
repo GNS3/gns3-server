@@ -24,8 +24,14 @@
 #
 
 """
-This module provides a tool to execute commands on VPCS devices
-in a GNS3 topology using Nornir with Netmiko.
+This module provides a tool to execute commands on VPCS devices in a
+GNS3 topology, over direct Netmiko console connections.
+
+The vpcs_config_set tool stays deliberately OUTSIDE the executor-module
+registry: VPCS is a single fixed device type with a dedicated tool, so
+there is nothing to dispatch — this runner talks to netmiko directly.
+The shared primitives (input validation, duplicate merging) still come
+from the executors common layer.
 
 ⚠️ WARNING: This module is shared with the MCP (Model Context Protocol) service.
 VpcsCommandRunner.run() is called by the MCP vpcs_config_set handler
@@ -35,65 +41,32 @@ Modifications must be tested with BOTH gns3-copilot AND MCP.
 
 import json
 import logging
-import re
-from typing import Any
+from typing import Any, Callable
 
 from netmiko.exceptions import ReadTimeout
-from nornir import InitNornir
-from nornir.core import Nornir
-from nornir.core.task import AggregatedResult, Result, Task
-from nornir_netmiko.tasks import netmiko_multiline
 
-from gns3server.agent.gns3_copilot.gns3_client import get_gns3_server_host
-
-# Import custom Netmiko device types for GNS3 emulation
-# This registers gns3_vpcs_telnet and other custom device types
-# NOTE: Must be imported BEFORE any Nornir operations to ensure device types are registered
-from gns3server.agent.gns3_copilot.utils import get_device_ports_from_topology
-from gns3server.agent.gns3_copilot.utils.device_configs import (
-    merge_duplicate_device_configs,
+from gns3server.agent.gns3_copilot.executors import base
+from gns3server.agent.gns3_copilot.executors.base import DeviceTarget
+from gns3server.agent.gns3_copilot.executors.common import (
+    build_configs_map,
+    validate_project_id,
+    validate_tool_input,
 )
-
-# Explicitly register VPCS device type to ensure it is available
-try:
-    from gns3server.agent.gns3_copilot.utils.custom_netmiko.vpcs_telnet import (
-        register_custom_device_type as register_vpcs_device_type,
-    )
-
-    # Register VPCS device type
-    register_vpcs_device_type()
-
-    # CRITICAL: Update netmiko.ssh_dispatcher platforms lists
-    import importlib
-
-    sd: Any = importlib.import_module("netmiko.ssh_dispatcher")
-
-    # Recalculate platforms lists to include custom device types
-    sd.platforms = list(sd.CLASS_MAPPER.keys())
-    sd.platforms.sort()
-
-    sd.platforms_base = list(sd.CLASS_MAPPER_BASE.keys())
-    sd.platforms_base.sort()
-
-    sd.telnet_platforms = [x for x in sd.platforms if "telnet" in x]
-
-    # Update platform strings used in error messages
-    sd.platforms_str = "\n" + "\n".join(sd.platforms_base)
-    sd.telnet_platforms_str = "\n" + "\n".join(sd.telnet_platforms)
-except Exception:
-    # Fail silently - the import-time registration should have worked
-    pass
+from gns3server.agent.gns3_copilot.gns3_client import get_gns3_server_host
+from gns3server.agent.gns3_copilot.utils import get_device_ports_from_topology
+from gns3server.agent.gns3_copilot.utils.custom_netmiko.vpcs_telnet import (
+    register_custom_device_type as register_vpcs_device_type,
+)
+from gns3server.agent.gns3_copilot.utils.device_configs import merge_duplicate_device_configs
 
 logger = logging.getLogger(__name__)
 
-# Suppress nornir INFO logs in console (reduce verbosity)
-logging.getLogger("nornir.core").setLevel(logging.WARNING)
-logging.getLogger("nornir").setLevel(logging.WARNING)
-
-
-def _get_nornir_defaults() -> dict[str, Any]:
-    """Get Nornir default configuration."""
-    return {"data": {"location": "gns3"}}
+# VPCS console automation needs the gns3_vpcs_telnet driver registered in
+# netmiko's CLASS_MAPPER before ConnectHandler can dispatch to it.
+try:
+    register_vpcs_device_type()
+except Exception as e:
+    logger.error("Could not register the gns3_vpcs_telnet driver: %s", e)
 
 
 class VpcsCommandRunner:
@@ -123,7 +96,7 @@ class VpcsCommandRunner:
         gns3_ctx: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """
-        Execute commands on multiple VPCS devices in GNS3 topology.
+        Execute commands on VPCS devices in GNS3 topology.
 
         Args:
             params: ``{"project_id", "device_configs"}``. A JSON string is
@@ -136,12 +109,10 @@ class VpcsCommandRunner:
         jwt_token = (gns3_ctx or {}).get("jwt_token")
         url = (gns3_ctx or {}).get("server_url")
 
-        tool_input = params
-        # Log received input
-        logger.debug("Received input: %s", tool_input)
+        logger.debug("Received input: %s", params)
 
         # Validate input
-        device_configs_list, project_id = self._validate_tool_input(tool_input)
+        device_configs_list, project_id = self._validate_tool_input(params)
         if len(device_configs_list) > 0 and "error" in device_configs_list[0]:
             return device_configs_list
 
@@ -155,49 +126,44 @@ class VpcsCommandRunner:
         # Create a mapping of device names to their commands
         device_configs_map = self._configs_map(device_configs_list)
 
-        # Prepare device hosts data
-        try:
-            hosts_data = self._prepare_device_hosts_data(device_configs_list, project_id, jwt_token=jwt_token, url=url)
-        except ValueError as e:
-            logger.error("Failed to prepare device hosts data: %s", e)
-            return [{"status": "failed", "error": str(e)}]
+        # Resolve per-device connection targets (with the VPCS node guard)
+        targets = self._prepare_device_targets(device_configs_list, project_id, jwt_token=jwt_token, url=url)
 
-        # Check if any devices have errors (e.g., missing device)
-        error_devices = {name: data for name, data in hosts_data.items() if "error" in data}
-        if error_devices:
-            logger.error("Devices with configuration errors: %s", list(error_devices.keys()))
-            return [
-                {"device_name": name, "status": "failed", "error": data["error"]}
-                for name, data in error_devices.items()
-            ]
-
-        # Initialize Nornir
-        try:
-            dynamic_nr = self._initialize_nornir(hosts_data)
-        except ValueError as e:
-            logger.error("Failed to initialize Nornir: %s", e)
-            return [{"status": "failed", "error": str(e)}]
-
+        # Execute: one netmiko session per device, serially
         results = []
+        for device_config in device_configs_list:
+            device_name = device_config["device_name"]
+            commands = device_configs_map.get(device_name, [])
+            target = targets.get(device_name)
 
-        # Execute all devices concurrently in a single run
-        try:
-            task_result = dynamic_nr.run(
-                task=self._run_vpcs_commands,
-                device_configs_map=device_configs_map,
+            if not isinstance(target, DeviceTarget):
+                error = (
+                    target["error"] if isinstance(target, dict) else (f"Device '{device_name}' not found in topology")
+                )
+                results.append(
+                    {
+                        "device_name": device_name,
+                        "status": "failed",
+                        "error": error,
+                        "commands": commands,
+                    }
+                )
+                continue
+
+            entry = base.run(
+                target, self._operation_for(target, commands), connect_kwargs=self._connect_kwargs(device_name)
             )
 
-            # Process results for all devices
-            results = self._process_task_results(
-                device_configs_list,
-                hosts_data,
-                task_result,
-            )
-
-        except Exception as e:
-            # Overall execution failed
-            logger.error("Error executing commands on all VPCS devices: %s", e)
-            return [{"status": "failed", "error": f"Execution error: {e!s}"}]
+            device_result: dict[str, Any] = {
+                "device_name": device_name,
+                "status": entry["status"],
+                "commands": commands,
+            }
+            if entry["status"] == "success":
+                device_result["output"] = entry["result"]
+            else:
+                device_result["error"] = entry["error"]
+            results.append(device_result)
 
         logger.debug(
             "VPCS command execution completed. Results: %s",
@@ -206,205 +172,90 @@ class VpcsCommandRunner:
 
         return results
 
-    def _run_vpcs_commands(self, task: Task, device_configs_map: dict[str, list[str]]) -> Result:
-        """Execute VPCS commands with single retry."""
-        device_name = task.host.name
-        commands = device_configs_map.get(device_name, [])
+    def _operation_for(self, device: DeviceTarget, commands: list[str]) -> Callable[[Any], str]:
+        """Bind one device invocation to its connection (loop-variable-safe)."""
 
-        if not commands:
-            return Result(host=task.host, result="No commands to execute")
+        def _operation(conn: Any) -> str:
+            return self._execute(conn, device.device_name, commands)
+
+        return _operation
+
+    def _execute(self, conn, device_name: str, commands: list[str]) -> str:
+        """
+        Send the command list over one VPCS console session.
+
+        ReadTimeout fails immediately; any other transient error retries
+        once on the same session (the semantics the nornir path had).
+        """
 
         try:
-            # Use netmiko_multiline for VPCS commands
-            # This works well with simple commands and ping output
-            _result = task.run(
-                task=netmiko_multiline,
-                commands=commands,
-                read_timeout=30,
-            )
-            return Result(host=task.host, result=_result.result)
-
+            return conn.send_multiline(commands, read_timeout=30)
         except ReadTimeout as e:
-            logger.error(
-                "ReadTimeout occurred for VPCS device %s: %s",
-                device_name,
-                str(e),
-            )
-            return Result(
-                host=task.host,
-                result=f"Command failed (ReadTimeout): {e!s}",
-                failed=True,
-            )
-
+            logger.error("ReadTimeout occurred for VPCS device %s: %s", device_name, e)
+            raise
         except Exception as e:
-            # Retry once for transient failures
-            logger.warning(
-                "First attempt failed for VPCS device %s, retrying: %s",
-                device_name,
-                str(e),
-            )
-            try:
-                _result = task.run(
-                    task=netmiko_multiline,
-                    commands=commands,
-                    read_timeout=30,
-                )
-                return Result(host=task.host, result=_result.result)
-            except Exception as retry_e:
-                logger.error(
-                    "VPCS command failed for device %s: %s (Exception: %s)",
-                    device_name,
-                    str(retry_e),
-                    type(retry_e).__name__,
-                )
-                return Result(
-                    host=task.host,
-                    result=f"Command failed: {retry_e!s}",
-                    failed=True,
-                )
+            logger.warning("First attempt failed for VPCS device %s, retrying: %s", device_name, e)
+            return conn.send_multiline(commands, read_timeout=30)
+
+    @staticmethod
+    def _connect_kwargs(device_name: str) -> dict[str, Any]:
+        """
+        Driver-specific session options. ``pcname`` wires the
+        gns3_vpcs_telnet driver's prompt pattern to the node name: the
+        template's startup script runs ``set pcname <name>``, so a node
+        renamed away from PC<n> prompts "<name>>" and never matches the
+        default pattern.
+        """
+        return {"pcname": device_name, "fast_cli": False, "global_delay_factor": 2.0}
 
     def _validate_tool_input(
         self, tool_input: str | bytes | list[Any] | dict[str, Any]
     ) -> tuple[list[dict[str, Any]], str | None]:
-        """
-        Validate VPCS command input.
-
-        Args:
-            tool_input: Input from LangChain/LangGraph tool call.
-
-        Returns:
-            Tuple of (device_configs_list, project_id) or (error_list, None)
-        """
-        parsed_input = None
-
-        # Compatibility Check and Parsing
-        if isinstance(tool_input, (str, bytes, bytearray)):
-            try:
-                parsed_input = json.loads(tool_input)
-                logger.info("Successfully parsed tool input from JSON string.")
-            except json.JSONDecodeError as e:
-                logger.error("Invalid JSON string received as tool input: %s", e)
-                return (
-                    [{"status": "failed", "error": f"Invalid JSON string input from model: {e}"}],
-                    None,
-                )
-        else:
-            parsed_input = tool_input
-            logger.info(
-                "Using tool input directly as type: %s",
-                type(parsed_input).__name__,
-            )
-
-        # Handle new format: {"project_id": "...", "device_configs": [...]}
-        if isinstance(parsed_input, dict):
-            project_id = parsed_input.get("project_id")
-            device_configs = parsed_input.get("device_configs")
-
-            # Validate project_id
-            if not project_id:
-                error_msg = "Missing required 'project_id' field in input"
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            if not self._validate_project_id(project_id):
-                error_msg = f"Invalid project_id: {project_id}. Expected UUID."
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            # Validate device_configs
-            if not isinstance(device_configs, list):
-                error_msg = "'device_configs' must be an array"
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            if not device_configs:
-                logger.warning("Device configs list is empty.")
-                return [], project_id
-
-            return device_configs, project_id
-
-        else:
-            error_msg = f"Tool input must be JSON with project_id and device_configs, got {type(parsed_input).__name__}"
-            logger.error(error_msg)
-            return ([{"status": "failed", "error": error_msg}], None)
+        """Validate VPCS command input (delegates to executors.common)."""
+        return validate_tool_input(tool_input)
 
     def _validate_project_id(self, project_id: str) -> bool:
-        """
-        Validate project_id format (UUID).
-
-        Args:
-            project_id: The project ID to validate
-
-        Returns:
-            True if valid UUID format, False otherwise
-        """
-        uuid_pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-        return bool(re.match(uuid_pattern, project_id, re.IGNORECASE))
+        """Validate project_id format (UUID)."""
+        return validate_project_id(project_id)
 
     def _configs_map(self, device_config_list: list[dict[str, Any]]) -> dict[str, list[str]]:
-        """
-        Create a mapping of device names to their command lists.
+        """Map device names to their commands (delegates to executors.common)."""
+        return build_configs_map(device_config_list, commands_field="commands")
 
-        Args:
-            device_config_list: List of device configurations
-
-        Returns:
-            Dictionary mapping device names to command lists
-        """
-        return {config["device_name"]: config["commands"] for config in device_config_list}
-
-    def _prepare_device_hosts_data(
+    def _prepare_device_targets(
         self,
         device_configs_list: list[dict[str, Any]],
         project_id: str | None,
         jwt_token: str | None = None,
         url: str | None = None,
-    ) -> dict[str, dict[str, Any]]:
+    ) -> dict[str, Any]:
         """
-        Prepare Nornir inventory hosts data for VPCS devices.
+        Resolve VPCS device entries into DeviceTargets (or {"error": ...}).
 
-        Args:
-            device_configs_list: List of device configurations
-            project_id: GNS3 project ID
-            jwt_token: JWT token for GNS3 API auth (MCP handlers).
-            url: GNS3 server URL (MCP handlers).
-
-        Returns:
-            Dictionary mapping device names to their host data
-
-        Raises:
-            ValueError: If device not found in topology or missing port
+        Only VPCS nodes are accepted: VPCS syntax typed into another
+        node's CLI is silently discarded (e.g. IOS answers "% Invalid
+        input"), so mismatched devices are rejected before a console
+        session is opened.
         """
-        # Get GNS3 server host
-        gns3_host = get_gns3_server_host()
-
-        # Extract all device names from input
         device_names = [config["device_name"] for config in device_configs_list]
-
-        # Get device port mappings from topology
         device_ports = get_device_ports_from_topology(device_names, project_id=project_id, jwt_token=jwt_token, url=url)
 
-        # Build Nornir inventory hosts data
-        hosts_data: dict[str, Any] = {}
+        targets: dict[str, Any] = {}
         for device_name in device_names:
             if device_name not in device_ports:
                 logger.error("Device '%s' not found in topology", device_name)
-                hosts_data[device_name] = {"error": f"Device '{device_name}' not found in topology"}
+                targets[device_name] = {"error": f"Device '{device_name}' not found in topology"}
                 continue
 
-            port = device_ports[device_name]["port"]
-
-            node_type = device_ports[device_name].get("node_type")
+            info = device_ports[device_name]
+            node_type = info.get("node_type")
             if node_type != "vpcs":
-                # VPCS syntax typed into another node's CLI is silently
-                # discarded (e.g. IOS answers "% Invalid input"), so reject
-                # mismatched devices before a console session is opened
                 logger.error(
                     "Device '%s' is a %s node, not a VPCS node",
                     device_name,
                     node_type or "unknown-type",
                 )
-                hosts_data[device_name] = {
+                targets[device_name] = {
                     "error": (
                         f"Device '{device_name}' is a {node_type or 'unknown-type'} node, "
                         "not a VPCS node; use device_config_send / device_show_run "
@@ -413,157 +264,17 @@ class VpcsCommandRunner:
                 }
                 continue
 
-            # VPCS devices use gns3_vpcs_telnet device type. pcname wires the
-            # driver's prompt pattern to the node name: the template's startup
-            # script runs `set pcname <name>`, so a node renamed away from
-            # PC<n> prompts "<name>>" and never matches the default pattern.
-            host_entry = {
-                "port": port,
-                "platform": "vpcs",
-                "groups": ["vpcs_devices"],  # All VPCS devices share one group
-                "connection_options": {
-                    "netmiko": {
-                        "extras": {
-                            "device_type": "gns3_vpcs_telnet",
-                            "pcname": device_name,
-                            "fast_cli": False,
-                            "global_delay_factor": 2.0,
-                        }
-                    }
-                },
-            }
             # Remote computes bind console ports on their own host; carry the
-            # per-node hostname from the topology so it overrides the group's
-            # controller-wide default.
-            if "hostname" in device_ports[device_name]:
-                host_entry["hostname"] = device_ports[device_name]["hostname"]
-            hosts_data[device_name] = host_entry
-
-        return hosts_data
-
-    def _initialize_nornir(self, hosts_data: dict[str, dict[str, Any]]) -> "Nornir":
-        """
-        Initialize Nornir with VPCS device inventory.
-
-        Args:
-            hosts_data: Dictionary of device host data
-
-        Returns:
-            Initialized Nornir instance
-
-        Raises:
-            ValueError: If initialization fails
-        """
-        try:
-            defaults = _get_nornir_defaults()
-            gns3_host = get_gns3_server_host()
-
-            # Create a single generic group for shared configuration
-            groups_data = {
-                "vpcs_devices": {
-                    "hostname": gns3_host,
-                    "timeout": 30,
-                    "username": "",  # VPCS doesn't require authentication
-                    "password": "",  # VPCS doesn't require authentication
-                }
-            }
-
-            logger.info(
-                "Initializing Nornir for VPCS: host=%s, devices=%d",
-                gns3_host,
-                len(hosts_data),
+            # per-node hostname from the topology, falling back to the
+            # controller host for local computes.
+            targets[device_name] = DeviceTarget(
+                device_name=device_name,
+                console_host=info.get("hostname") or get_gns3_server_host(),
+                console_port=info["port"],
+                device_type="gns3_vpcs_telnet",
             )
 
-            return InitNornir(
-                inventory={
-                    "plugin": "DictInventory",
-                    "options": {
-                        "hosts": hosts_data,
-                        "groups": groups_data,
-                        "defaults": defaults,
-                    },
-                },
-                runner={
-                    "plugin": "threaded",
-                    "options": {"num_workers": 10},
-                },
-                logging={"enabled": False},
-            )
-        except Exception as e:
-            logger.error("Failed to initialize Nornir: %s", e)
-            raise ValueError(f"Failed to initialize Nornir: {e}") from e
-
-    def _process_task_results(
-        self,
-        device_configs_list: list[dict[str, Any]],
-        hosts_data: dict[str, dict[str, Any]],
-        task_result: AggregatedResult,
-    ) -> list[dict[str, Any]]:
-        """
-        Process Nornir task results into the format expected by the tool.
-
-        Args:
-            device_configs_list: Original device configurations list
-            hosts_data: Device hosts data
-            task_result: Nornir aggregated task result
-
-        Returns:
-            List of result dictionaries
-        """
-        results = []
-
-        for device_config in device_configs_list:
-            device_name = device_config["device_name"]
-
-            # Check if device had an error during preparation
-            if device_name in hosts_data and "error" in hosts_data[device_name]:
-                results.append(
-                    {
-                        "device_name": device_name,
-                        "status": "failed",
-                        "error": hosts_data[device_name]["error"],
-                        "commands": device_config["commands"],
-                    }
-                )
-                continue
-
-            # Get result from Nornir task
-            if device_name in task_result:
-                host_result = task_result[device_name]
-
-                if host_result.failed:
-                    # Task failed
-                    error_msg = str(host_result.result) if host_result.result else "Unknown error"
-                    results.append(
-                        {
-                            "device_name": device_name,
-                            "status": "failed",
-                            "error": error_msg,
-                            "commands": device_config["commands"],
-                        }
-                    )
-                else:
-                    # Task succeeded
-                    results.append(
-                        {
-                            "device_name": device_name,
-                            "status": "success",
-                            "output": host_result.result,
-                            "commands": device_config["commands"],
-                        }
-                    )
-            else:
-                # Device not in task result (shouldn't happen)
-                results.append(
-                    {
-                        "device_name": device_name,
-                        "status": "failed",
-                        "error": f"Device '{device_name}' not in task results",
-                        "commands": device_config["commands"],
-                    }
-                )
-
-        return results
+        return targets
 
 
 if __name__ == "__main__":
