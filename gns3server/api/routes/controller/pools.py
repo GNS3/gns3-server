@@ -128,7 +128,7 @@ async def update_resource_pool(
     if not resource_pool:
         raise ControllerNotFoundError(f"Resource pool '{resource_pool_id}' not found")
 
-    if resource_pool_update.name is not None and resource_pool_update.name != resource_pool.name:
+    if resource_pool_update.name != resource_pool.name:
         if await pools_repo.get_resource_pool_by_name(resource_pool_update.name):
             raise ControllerBadRequestError(f"Resource pool '{resource_pool_update.name}' already exists")
 
