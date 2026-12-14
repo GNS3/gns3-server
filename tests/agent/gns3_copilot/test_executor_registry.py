@@ -180,9 +180,27 @@ class TestCiscoXrTelnetModule:
         # like the old runner's send_config_set + commit concatenation
         assert entry == {"device_name": "XR1", "status": "success", "result": "config outcommit out"}
         conn.send_config_set.assert_called_once_with(config_commands=["router ospf 1"], exit_config_mode=False)
+        conn.set_base_prompt.assert_called_once_with()  # re-anchor after the push
         conn.commit.assert_called_once_with()
         conn.exit_config_mode.assert_called_once()  # exec prompt for the next invocation
         conn.disconnect.assert_called_once()
+
+    def test_prompt_reanchored_after_push_before_commit(self, monkeypatch):
+        """A batch that renames the host changes the prompt mid-batch; the
+        commit's config_mode() re-entry reads until base_prompt, so the
+        module must re-anchor it after the push. Regression: the stale name
+        never matched and the batch reported failed even though the config
+        had landed (XRd live-validation false negative)."""
+        conn = MagicMock()
+        conn.check_config_mode.return_value = False
+        conn.send_config_set.return_value = ""
+        conn.commit.return_value = ""
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        cisco_xr_telnet.execute_config(self._device(), ["hostname XR-T1"])
+
+        order = [call[0] for call in conn.mock_calls]
+        assert order.index("send_config_set") < order.index("set_base_prompt") < order.index("commit")
 
     def test_commit_failure_becomes_failed_entry(self, monkeypatch):
         conn = MagicMock()

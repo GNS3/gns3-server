@@ -66,6 +66,14 @@ def _escape_leftover_config(conn) -> None:
 def _config(conn, commands):
     _escape_leftover_config(conn)
     out = conn.send_config_set(config_commands=commands, exit_config_mode=False)
+    # Re-anchor netmiko's base_prompt before committing: a batch that renames
+    # the host ('hostname <new>') changes the prompt mid-batch, and commit()'s
+    # config_mode() re-entry path reads until base_prompt — still the name
+    # captured at connect — which then never appears and times out as a
+    # false-negative failure (config landed, status failed). set_base_prompt
+    # re-captures the current prompt (the config suffix is stripped), so the
+    # commit reads anchor on the new name.
+    conn.set_base_prompt()
     # No kwargs: the driver's commit() already defaults to the wide
     # read_timeout commit needs over console paths.
     out += conn.commit()
