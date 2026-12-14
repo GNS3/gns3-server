@@ -1541,9 +1541,14 @@ class Project:
         if name not in self._marker_definitions:
             raise ControllerNotFoundError(f"Marker definition '{name}' not found in this project")
 
-        d = self._marker_definitions[name]
+        # Validate everything before changing anything: a rejected update must leave the definition as it was
         if bpf is not None:
             self._validate_marker_definition_bpf(name, bpf)
+        if direction is not _UNSET:
+            self._validate_marker_definition_direction(name, direction)
+
+        d = self._marker_definitions[name]
+        if bpf is not None:
             d["bpf"] = bpf
         if tag is not _UNSET:
             d["tag"] = tag
@@ -1552,7 +1557,6 @@ class Project:
         if highlight_duration is not None:
             d["highlight_duration"] = highlight_duration
         if direction is not _UNSET:
-            self._validate_marker_definition_direction(name, direction)
             d["direction"] = direction  # None = clear back to both directions
         if data_link_type is not _UNSET:
             d["data_link_type"] = data_link_type
