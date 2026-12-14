@@ -297,7 +297,7 @@ class IOUVM(KernelDatapathMixin, BaseNode):
             output = await gns3server.utils.asyncio.subprocess_check_output(
                 *self._loader, self._path, "-h", cwd=self.working_dir, stderr=True
             )
-            match = re.search(r"-n <n>\s+Size of nvram in Kb \(default ([0-9]+)KB\)", output)
+            match = re.search(r"-n <n>\s+Size of nvram in Kb \(default ([0-9]+)KB?\)", output)
             if match:
                 self.nvram = int(match.group(1))
             match = re.search(r"-m <n>\s+Megabytes of router memory \(default ([0-9]+)MB\)", output)
@@ -311,7 +311,8 @@ class IOUVM(KernelDatapathMixin, BaseNode):
 
     async def create(self):
 
-        await self.update_default_iou_values()
+        if self.use_default_iou_values:
+            await self.update_default_iou_values()
 
     async def _check_requirements(self):
         """
