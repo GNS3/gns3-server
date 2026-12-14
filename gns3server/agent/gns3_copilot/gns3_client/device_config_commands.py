@@ -35,7 +35,6 @@ Modifications must be tested with BOTH gns3-copilot AND MCP.
 
 import json
 import logging
-import re
 from typing import Any
 
 from netmiko.exceptions import ReadTimeout
@@ -44,15 +43,19 @@ from nornir.core import Nornir
 from nornir.core.task import AggregatedResult, Result, Task
 from nornir_netmiko.tasks import netmiko_commit, netmiko_send_config
 
+from gns3server.agent.gns3_copilot.executors.common import (
+    build_configs_map,
+    expand_multiline_commands,
+    filter_forbidden_from_entries,
+    validate_project_id,
+    validate_tool_input,
+)
 from gns3server.agent.gns3_copilot.gns3_client import get_gns3_server_host
 
 # Import custom Netmiko device types for GNS3 emulation
 # This registers gns3_huawei_telnet_ce and other custom device types
 # NOTE: Must be imported BEFORE any Nornir operations to ensure device types are registered
 from gns3server.agent.gns3_copilot.utils import get_device_ports_from_topology
-from gns3server.agent.gns3_copilot.utils.command_filter import (
-    filter_forbidden_commands,
-)
 from gns3server.agent.gns3_copilot.utils.device_configs import (
     merge_duplicate_device_configs,
 )
@@ -343,198 +346,26 @@ class DeviceConfigCommandRunner:
     def _validate_tool_input(
         self, tool_input: str | bytes | list[Any] | dict[str, Any]
     ) -> tuple[list[dict[str, Any]], str | None]:
-        """
-        Validate device config command input, handling new and legacy formats.
-        Supports new format with project_id and device_configs.
-
-        Args:
-            tool_input: Input from the LangChain/LangGraph tool call.
-
-        Returns:
-            Tuple of (device_configs_list, project_id) or (error_list, None)
-        """
-
-        parsed_input = None
-
-        # Compatibility Check and Parsing ---
-        # Check if the input is a string (or bytes) which needs to be parsed.
-        if isinstance(tool_input, (str, bytes, bytearray)):
-            # Handle models (like DeepSeek) that return a raw JSON string.
-            try:
-                parsed_input = json.loads(tool_input)
-                logger.debug("Successfully parsed tool input from JSON string.")
-            except json.JSONDecodeError as e:
-                logger.error("Invalid JSON string received as tool input: %s", e)
-                return (
-                    [{"status": "failed", "error": f"Invalid JSON string input from model: {e}"}],
-                    None,
-                )
-        else:
-            # Handle standard models (like GPT/OpenAI) where the framework
-            # has already parsed the JSON into a Python object (dict or list).
-            parsed_input = tool_input
-            logger.info(
-                "Using tool input directly as type: %s",
-                type(parsed_input).__name__,
-            )
-
-        # Handle new format: {"project_id": "...", "device_configs": [...]}
-        if isinstance(parsed_input, dict):
-            project_id = parsed_input.get("project_id")
-            device_configs = parsed_input.get("device_configs")
-
-            # Validate project_id
-            if not project_id:
-                error_msg = "Missing required 'project_id' field in input"
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            if not self._validate_project_id(project_id):
-                error_msg = f"Invalid project_id format: {project_id}. Expected UUID format."
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            # Validate device_configs
-            if not isinstance(device_configs, list):
-                error_msg = "'device_configs' must be an array"
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            if not device_configs:
-                logger.warning("Device configs list is empty.")
-                return [], project_id
-
-            return device_configs, project_id
-
-        # Handle legacy format: [...]
-        elif isinstance(parsed_input, list):
-            logger.warning("Using legacy format without project_id. Please use new format with project_id.")
-            return parsed_input, None
-
-        else:
-            error_msg = (
-                "Tool input must be a JSON object with 'project_id' and "
-                f"'device_configs' fields, or a legacy JSON array, but got "
-                f"{type(parsed_input).__name__}"
-            )
-            logger.error(error_msg)
-            return ([{"status": "failed", "error": error_msg}], None)
+        """Validate device config command input (delegates to executors.common)."""
+        return validate_tool_input(tool_input)
 
     def _validate_project_id(self, project_id: str) -> bool:
-        """
-        Validate project_id format (UUID).
-
-        Args:
-            project_id: The project ID to validate
-
-        Returns:
-            True if valid UUID format, False otherwise
-        """
-        uuid_pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-        return bool(re.match(uuid_pattern, project_id, re.IGNORECASE))
+        """Validate project_id format (UUID)."""
+        return validate_project_id(project_id)
 
     def _filter_forbidden_commands_from_device_configs(
         self, device_configs_list: list[dict[str, Any]]
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-        """
-        Filter out forbidden commands from device configurations.
-
-        Args:
-            device_configs_list: List of device configs with config_commands.
-
-        Returns:
-            Tuple of (filtered_configs, blocked_map):
-            - filtered_configs: Device configs with forbidden removed.
-            - blocked_map: Dict mapping device names to blocked info.
-        """
-        filtered_list = []
-        blocked_commands_map: dict[str, dict[str, str]] = {}
-
-        for device_config in device_configs_list:
-            device_name = device_config["device_name"]
-            commands = device_config["config_commands"]
-
-            # Filter commands
-            allowed_commands, blocked_info = filter_forbidden_commands(commands)
-
-            # Update device config with allowed commands only
-            filtered_config = device_config.copy()
-            filtered_config["config_commands"] = allowed_commands
-            filtered_list.append(filtered_config)
-
-            # Store blocked commands info if any
-            if blocked_info:
-                blocked_commands_map[device_name] = blocked_info
-                logger.info(
-                    "Device %s: %d command(s) blocked: %s",
-                    device_name,
-                    len(blocked_info),
-                    list(blocked_info.keys()),
-                )
-
-        return filtered_list, blocked_commands_map
+        """Filter forbidden commands (delegates to executors.common)."""
+        return filter_forbidden_from_entries(device_configs_list, commands_field="config_commands")
 
     def _expand_multiline_commands(self, device_configs_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """
-        Expand commands that contain embedded newline characters.
-
-        Some commands (like banner) are passed as single strings with embedded
-        newlines. This method splits them into separate commands for proper
-        execution by netmiko_send_config.
-
-        Note: netmiko_send_config automatically handles entering config mode,
-        so any config mode entry commands (configure terminal, system-view, etc.)
-        are left as-is and will be safely ignored by the device.
-
-        Example:
-            Input:  ["banner motd #\nline1\nline2\n#", "exit"]
-            Output: ["banner motd #", "line1", "line2", "#", "exit"]
-
-        Args:
-            device_configs_list: List of device configs with config_commands.
-
-        Returns:
-            List of device configs with multiline commands expanded.
-        """
-        expanded_list = []
-
-        for device_config in device_configs_list:
-            device_name = device_config["device_name"]
-            config_commands = device_config["config_commands"]
-
-            expanded_commands = []
-            for cmd in config_commands:
-                # Check if command contains embedded newlines
-                if "\n" in cmd:
-                    # Split by newline and expand
-                    lines = cmd.split("\n")
-                    # Filter out empty lines but keep all content lines
-                    expanded_commands.extend([line for line in lines if line.strip()])
-                    logger.info(
-                        "Device %s: Expanded multiline command (%d lines)",
-                        device_name,
-                        len(lines),
-                    )
-                else:
-                    # Keep single-line commands as-is
-                    expanded_commands.append(cmd)
-
-            # Create updated device config
-            expanded_config = device_config.copy()
-            expanded_config["config_commands"] = expanded_commands
-            expanded_list.append(expanded_config)
-
-        return expanded_list
+        """Expand embedded-newline commands (delegates to executors.common)."""
+        return expand_multiline_commands(device_configs_list, commands_field="config_commands")
 
     def _configs_map(self, device_config_list: list[dict[str, Any]]) -> dict[str, list[str]]:
-        """Create a mapping of device names to their configuration commands."""
-        device_configs_map = {}
-        for device_config in device_config_list:
-            device_name = device_config["device_name"]
-            config_commands = device_config["config_commands"]
-            device_configs_map[device_name] = config_commands
-
-        return device_configs_map
+        """Map device names to their command lists (delegates to executors.common)."""
+        return build_configs_map(device_config_list, commands_field="config_commands")
 
     def _prepare_device_hosts_data(
         self,

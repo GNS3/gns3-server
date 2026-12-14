@@ -35,7 +35,6 @@ Modifications must be tested with BOTH gns3-copilot AND MCP.
 
 import json
 import logging
-import re
 from typing import Any
 
 from netmiko.exceptions import ReadTimeout
@@ -44,15 +43,18 @@ from nornir.core import Nornir
 from nornir.core.task import AggregatedResult, Result, Task
 from nornir_netmiko.tasks import netmiko_multiline
 
+from gns3server.agent.gns3_copilot.executors.common import (
+    build_configs_map,
+    filter_forbidden_from_entries,
+    validate_project_id,
+    validate_tool_input,
+)
 from gns3server.agent.gns3_copilot.gns3_client import get_gns3_server_host
 
 # Import custom Netmiko device types for GNS3 emulation
 # This registers gns3_huawei_telnet_ce and other custom device types
 # NOTE: Must be imported BEFORE any Nornir operations to ensure device types are registered
 from gns3server.agent.gns3_copilot.utils import get_device_ports_from_topology
-from gns3server.agent.gns3_copilot.utils.command_filter import (
-    filter_forbidden_commands,
-)
 from gns3server.agent.gns3_copilot.utils.device_configs import (
     merge_duplicate_device_configs,
 )
@@ -320,147 +322,22 @@ class DeviceShowCommandRunner:
     def _validate_tool_input(
         self, tool_input: str | bytes | list[Any] | dict[str, Any]
     ) -> tuple[list[dict[str, Any]], str | None]:
-        """
-        Validate diagnostic command input for read-only device inspection.
-
-        Handles both new and legacy input formats. Supports new format with
-        project_id and device_configs, as well as legacy array format.
-
-        Args:
-            tool_input: Input from LangChain/LangGraph tool call.
-
-        Returns:
-            Tuple of (device_configs_list, project_id) or (error_list, None)
-        """
-
-        parsed_input = None
-
-        # Compatibility Check and Parsing ---
-        # Check if the input is a string (or bytes) which needs to be parsed.
-        if isinstance(tool_input, (str, bytes, bytearray)):
-            # Handle models (like DeepSeek) that return a raw JSON string.
-            try:
-                parsed_input = json.loads(tool_input)
-                logger.info("Successfully parsed tool input from JSON string.")
-            except json.JSONDecodeError as e:
-                logger.error("Invalid JSON string received as tool input: %s", e)
-                return (
-                    [{"status": "failed", "error": f"Invalid JSON string input from model: {e}"}],
-                    None,
-                )
-        else:
-            # Handle standard models (like GPT/OpenAI) where the framework
-            # has already parsed the JSON into a Python object (dict or list).
-            parsed_input = tool_input
-            logger.info(
-                "Using tool input directly as type: %s",
-                type(parsed_input).__name__,
-            )
-
-        # Handle new format: {"project_id": "...", "device_configs": [...]}
-        if isinstance(parsed_input, dict):
-            project_id = parsed_input.get("project_id")
-            device_configs = parsed_input.get("device_configs")
-
-            # Validate project_id
-            if not project_id:
-                error_msg = "Missing required 'project_id' field in input"
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            if not self._validate_project_id(project_id):
-                error_msg = f"Invalid project_id: {project_id}. Expected UUID."
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            # Validate device_configs
-            if not isinstance(device_configs, list):
-                error_msg = "'device_configs' must be an array"
-                logger.error(error_msg)
-                return ([{"status": "failed", "error": error_msg}], None)
-
-            if not device_configs:
-                logger.warning("Device configs list is empty.")
-                return [], project_id
-
-            return device_configs, project_id
-
-        # Handle legacy format: [...]
-        elif isinstance(parsed_input, list):
-            logger.warning("Legacy input format without project_id. Use new format.")
-            return parsed_input, None
-
-        else:
-            error_msg = (
-                "Tool input must be JSON with project_id and device_configs, "
-                f"or legacy JSON array, got {type(parsed_input).__name__}"
-            )
-            logger.error(error_msg)
-            return ([{"status": "failed", "error": error_msg}], None)
+        """Validate diagnostic command input (delegates to executors.common)."""
+        return validate_tool_input(tool_input)
 
     def _validate_project_id(self, project_id: str) -> bool:
-        """
-        Validate project_id format (UUID).
-
-        Args:
-            project_id: The project ID to validate
-
-        Returns:
-            True if valid UUID format, False otherwise
-        """
-        uuid_pattern = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-        return bool(re.match(uuid_pattern, project_id, re.IGNORECASE))
+        """Validate project_id format (UUID)."""
+        return validate_project_id(project_id)
 
     def _filter_forbidden_commands_from_device_configs(
         self, device_configs_list: list[dict[str, Any]]
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-        """
-        Filter out forbidden commands from device configurations.
-
-        Args:
-            device_configs_list: List of device configurations with commands.
-
-        Returns:
-            Tuple of (filtered_configs, blocked_map):
-            - filtered_configs: Device configs with forbidden removed.
-            - blocked_map: Dict mapping device names to blocked commands.
-        """
-        filtered_list = []
-        blocked_commands_map: dict[str, dict[str, str]] = {}
-
-        for device_config in device_configs_list:
-            device_name = device_config["device_name"]
-            commands = device_config["commands"]
-
-            # Filter commands
-            allowed_commands, blocked_info = filter_forbidden_commands(commands)
-
-            # Update device config with allowed commands only
-            filtered_config = device_config.copy()
-            filtered_config["commands"] = allowed_commands
-            filtered_list.append(filtered_config)
-
-            # Store blocked commands info if any
-            if blocked_info:
-                blocked_commands_map[device_name] = blocked_info
-                logger.info(
-                    "Device %s: %d command(s) blocked: %s",
-                    device_name,
-                    len(blocked_info),
-                    list(blocked_info.keys()),
-                )
-
-        return filtered_list, blocked_commands_map
+        """Filter forbidden commands (delegates to executors.common)."""
+        return filter_forbidden_from_entries(device_configs_list, commands_field="commands")
 
     def _configs_map(self, device_config_list: list[dict[str, Any]]) -> dict[str, list[str]]:
-        """Create a mapping of device names to their diagnostic commands."""
-        device_diagnostic_map = {}
-        for device_config in device_config_list:
-            device_name = device_config["device_name"]
-            diagnostic_commands = device_config["commands"]
-            device_diagnostic_map[device_name] = diagnostic_commands
-
-        return device_diagnostic_map
+        """Map device names to their diagnostic commands (delegates to executors.common)."""
+        return build_configs_map(device_config_list, commands_field="commands")
 
     def _prepare_device_hosts_data(
         self,
