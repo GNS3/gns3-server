@@ -66,8 +66,13 @@ import logging
 import re
 import time
 
-from netmiko.exceptions import NetmikoAuthenticationException, NetmikoConnectionError
+from netmiko.exceptions import NetmikoAuthenticationException
 from netmiko.juniper.juniper import JuniperBase
+
+from gns3server.agent.gns3_copilot.utils.custom_netmiko.console_errors import (
+    console_closed_error,
+    guarded_write,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -211,12 +216,7 @@ class GNS3JuniperTelnet(JuniperBase):
         nothing about the actual condition (node booting, restarting, or
         the console exec process gone).
         """
-        try:
-            self.write_channel(data)
-        except OSError as e:
-            raise NetmikoConnectionError(
-                f"GNS3 Junos console closed during login: {self.host} (is the node running and fully booted?)"
-            ) from e
+        guarded_write(self, data, vendor="Junos", device=self.host)
 
     def telnet_login(
         self,
@@ -293,9 +293,7 @@ class GNS3JuniperTelnet(JuniperBase):
                 # telnetlib raises EOFError once the connection is closed:
                 # the docker_exec console bridge is gone. Swallowing it
                 # would masquerade connection death as "console silent".
-                raise NetmikoConnectionError(
-                    f"GNS3 Junos console closed during login: {self.host} (is the node running and fully booted?)"
-                ) from None
+                raise console_closed_error("Junos", self.host) from None
             except Exception:
                 new_data = ""
             if new_data:

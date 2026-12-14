@@ -217,3 +217,29 @@ def run_tests():
 if __name__ == "__main__":
     success = run_tests()
     sys.exit(0 if success else 1)
+
+
+class TestConsoleDeathGuard(unittest.TestCase):
+    """A dead console bridge must fail the login legibly, not spin the
+    poke loop to exhaustion and 'succeed' vacuously."""
+
+    def test_login_broken_pipe_raises_console_closed(self):
+        from netmiko.exceptions import NetmikoTimeoutException
+
+        from gns3server.agent.gns3_copilot.utils.custom_netmiko.huawei_ce import (
+            GNS3HuaweiTelnetCE,
+        )
+
+        instance = GNS3HuaweiTelnetCE.__new__(GNS3HuaweiTelnetCE)
+        instance.host = "127.0.0.1"
+        instance.RETURN = "\r\n"
+        instance.global_delay_factor = 1.0
+        instance.read_channel = lambda: ""
+        instance.write_channel = Mock(side_effect=BrokenPipeError(32, "Broken pipe"))
+
+        with patch("gns3server.agent.gns3_copilot.utils.custom_netmiko.huawei_ce.time.sleep"):
+            with self.assertRaises(NetmikoTimeoutException) as ctx:
+                instance.telnet_login(max_loops=3)
+
+        self.assertIn("closed during login", str(ctx.exception))
+        self.assertIn("node running", str(ctx.exception))
