@@ -28,6 +28,7 @@ from gns3server.agent.gns3_copilot.executors.builtin import (
     cisco_ios_telnet,
     cisco_xr_telnet,
     gns3_arista_ceos_telnet,
+    gns3_junos_telnet,
     gns3_nokia_srl_telnet,
     gns3_vpcs_telnet,
 )
@@ -337,6 +338,60 @@ class TestNokiaSrlTelnetModule:
 
         assert entry["status"] == "failed"
         assert "console gone" in entry["error"]
+        conn.disconnect.assert_called_once()
+
+
+class TestJunosTelnetModule:
+    """The runner's three-step candidate flow on top of the gns3 Junos
+    driver (timing commit with marker validation, config-mode escape in
+    session_preparation — both live in the driver layer)."""
+
+    def _device(self) -> base.DeviceTarget:
+        return base.DeviceTarget(
+            device_name="JUNOS1",
+            console_host="127.0.0.1",
+            console_port=5000,
+            device_type="gns3_junos_telnet",
+        )
+
+    def test_execute_config_pushes_commits_and_exits(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_config_set.return_value = "push out"
+        conn.commit.return_value = "commit complete"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_junos_telnet.execute_config(self._device(), ["set system host-name JUNOS-T1"])
+
+        assert entry == {"device_name": "JUNOS1", "status": "success", "result": "push outcommit complete"}
+        conn.send_config_set.assert_called_once_with(
+            config_commands=["set system host-name JUNOS-T1"], exit_config_mode=False
+        )
+        conn.commit.assert_called_once_with()
+        conn.exit_config_mode.assert_called_once()  # operational prompt for the next invocation
+        conn.enable.assert_not_called()  # NoEnable: Junos has no enable mode
+        conn.disconnect.assert_called_once()
+
+    def test_commit_failure_becomes_failed_entry(self, monkeypatch):
+        conn = MagicMock()
+        conn.commit.side_effect = ValueError("Commit failed with the following errors:\n\nerror: check-out failed")
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_junos_telnet.execute_config(self._device(), ["set interfaces lo0 unit 0"])
+
+        assert entry["status"] == "failed"
+        assert "check-out failed" in entry["error"]
+        conn.disconnect.assert_called_once()
+
+    def test_execute_show_success_without_enable(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_multiline.return_value = "show out"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_junos_telnet.execute_show(self._device(), ["show version"])
+
+        assert entry == {"device_name": "JUNOS1", "status": "success", "result": "show out"}
+        conn.send_multiline.assert_called_once_with(["show version"], read_timeout=60)
+        conn.enable.assert_not_called()
         conn.disconnect.assert_called_once()
 
 

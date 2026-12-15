@@ -2365,8 +2365,9 @@ async def device_config_send(
     Device type is read from the 'netmiko_device_type' field of each node's
     template or node. Executor modules are landing per device type:
     currently 'cisco_ios_telnet' (IOS/IOL), 'gns3_vpcs_telnet' (VPCS),
-    'cisco_xr_telnet' (XR/XRd), 'gns3_arista_ceos_telnet' (cEOS) and
-    'gns3_nokia_srl_telnet' (SR Linux) are executable; other types fail
+    'cisco_xr_telnet' (XR/XRd), 'gns3_arista_ceos_telnet' (cEOS),
+    'gns3_nokia_srl_telnet' (SR Linux) and 'gns3_junos_telnet' (Junos)
+    are executable; other types fail
     with a per-device error until their
     modules are added (see GET /v3/netmiko/device_types for the current
     list).
@@ -2422,8 +2423,9 @@ async def device_show_run(
       Nodes without it fail with a per-device error listing the supported types.
       Executor modules are landing per device type: currently
       'cisco_ios_telnet' (IOS/IOL), 'gns3_vpcs_telnet' (VPCS),
-      'cisco_xr_telnet' (XR/XRd), 'gns3_arista_ceos_telnet' (cEOS) and
-      'gns3_nokia_srl_telnet' (SR Linux) are executable; other types
+      'cisco_xr_telnet' (XR/XRd), 'gns3_arista_ceos_telnet' (cEOS),
+      'gns3_nokia_srl_telnet' (SR Linux) and 'gns3_junos_telnet'
+      (Junos) are executable; other types
       fail with a per-device error until their modules are added.
     - Console type must be 'telnet' or 'docker_exec' (a docker_exec console
       is a real telnet endpoint on the wire — vendor NOS Docker nodes work).
