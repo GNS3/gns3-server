@@ -411,9 +411,10 @@ async def export_set_archive(
     repository=Depends(get_repository(RbacRepository)),
 ):
     await loaded(project)
-    await access(project, user, repository, eligible_nodes(project))
+    node_ids = eligible_nodes(project)
+    await access(project, user, repository, node_ids)
     require_open(project)
-    filename, payload = await asyncio.to_thread(archive.build, project, set_id, revision)
+    filename, payload = await asyncio.to_thread(archive.build, project, set_id, revision, node_ids)
     return Response(
         payload,
         media_type="application/zip",

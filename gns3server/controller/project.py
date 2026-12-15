@@ -37,6 +37,9 @@ from fastapi import HTTPException, status
 from gns3server.agent.web_wireshark.manager import WebWiresharkManager
 
 from ..config import Config
+from ..services.configurations.sets.selections import remove_node_configuration
+from ..services.configurations.shared.errors import ConfigurationError
+from ..services.configurations.shared.safe_io import run_file_io
 from ..utils.application_id import get_next_application_id, is_iol_runner_environment
 from ..utils.asyncio import aiozipstream, locking, wait_run_in_executor
 from ..utils.asyncio.pool import Pool
@@ -920,6 +923,11 @@ class Project:
         self.remove_allocated_node_name(node.name)
         del self._nodes[node.id]
         await node.destroy()
+        # Its saved startup configuration must not outlive it (a later export or copy would carry it along).
+        try:
+            await run_file_io(remove_node_configuration, self, node.id)
+        except ConfigurationError:
+            log.warning("Could not remove the startup configuration of deleted node %s", node.id, exc_info=True)
         # refresh the compute IDs list
         self._computes = [n.compute.id for n in self.nodes.values()]
         self.dump()
