@@ -166,6 +166,9 @@ async def connect_to_db(app: FastAPI) -> None:
                         from gns3server.db_migrations.versions.b7d4c3f2a1e9_multiuser_rbac_distribution_quotas_mcp import (
                             upgrade as upgrade_multiuser,
                         )
+                        from gns3server.db_migrations.versions.c5b2d8e1f730_partial_default_indexes_for_llm_configs import (
+                            upgrade as upgrade_llm_default_indexes,
+                        )
                         from gns3server.db_migrations.versions.d9e8a2b7c401_image_inventory_reconciliation import (
                             upgrade,
                         )
@@ -184,6 +187,7 @@ async def connect_to_db(app: FastAPI) -> None:
                             upgrade_multiuser()
                             upgrade_startup_media()
                             upgrade_auth_source()
+                            upgrade_llm_default_indexes()
 
                     await conn.run_sync(upgrade_inventory)
                     await conn.run_sync(run_stamp, alembic_cfg)

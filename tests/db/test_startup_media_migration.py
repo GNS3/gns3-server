@@ -47,13 +47,15 @@ def current(connection):
     return MigrationContext.configure(connection).get_current_revision()
 
 
-HEAD = "a4d1f6b83c52"
+MEDIA_REVISION = "a4d1f6b83c52"
+HEAD = "c5b2d8e1f730"
 
 
 def test_there_is_a_single_head_after_the_restore_revision(cfg):
     script = ScriptDirectory.from_config(cfg)
     assert script.get_heads() == [HEAD]
-    assert script.get_revision(HEAD).down_revision == RELEASED_REVISION
+    assert script.get_revision(MEDIA_REVISION).down_revision == RELEASED_REVISION
+    assert script.get_revision(HEAD).down_revision == MEDIA_REVISION
 
 
 def test_an_unknown_revision_is_reported_and_left_alone(database, cfg, caplog):
