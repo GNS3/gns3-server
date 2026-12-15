@@ -56,6 +56,25 @@ import gns3server.db.models as models
 
 log = logging.getLogger(__name__)
 
+
+def canonical_resource_path(path: str) -> str:
+    """
+    Write every path segment that parses as a UUID in its canonical form.
+
+    The routes parse ids with uuid.UUID, which also accepts upper case,
+    no hyphens, braces and the urn:uuid: prefix, while ACE paths and pool
+    members hold the canonical form: the check must compare the same form.
+    """
+
+    segments = path.split("/")
+    for index, segment in enumerate(segments):
+        try:
+            segments[index] = str(UUID(segment))
+        except ValueError:
+            pass
+    return "/".join(segments)
+
+
 # Sentinels returned by _check_path_role: the path is denied by a matching
 # deny ACE, or no ACE matched at all.
 _ACE_DENIED = object()
@@ -362,6 +381,7 @@ class RbacState:
         ACE matches.
         """
 
+        path = canonical_resource_path(path)
         deciding_ace = self._deciding_user_ace(path, self._all_user_aces(user_id))
         if deciding_ace is not None:
             if deciding_ace.allowed and privilege_name in self._role_privileges.get(deciding_ace.role_id, ()):
@@ -404,6 +424,7 @@ class RbacState:
         * Privileges on deeper levels replace those inherited from an upper level.
         """
 
+        path = canonical_resource_path(path)
         path_is_in_pool = any(path.startswith(f"/projects/{resource_id}") for resource_id in self._project_resource_ids)
 
         # a user-level ACE covering the path replaces everything else

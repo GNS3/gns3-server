@@ -164,6 +164,38 @@ class TestRbacStateWriteThrough:
         )
         assert await rbac_repo.check_user_has_privilege(test_user.user_id, path, "Project.Audit") is False
 
+    async def test_deny_ace_matches_every_spelling_of_the_id(self, db_session: AsyncSession) -> None:
+        """
+        The routes accept other spellings of a UUID (upper case, no hyphens,
+        braces, urn:uuid:): a deny ACE on the project must apply to all of them.
+        """
+
+        project_id = uuid.uuid4()
+        user = await self._create_user_out_of_band(db_session, "uuid-spelling-user")
+        rbac_repo = RbacRepository(db_session)
+        role = await rbac_repo.get_role_by_name("User")
+        for path, allowed in (("/projects", True), (f"/projects/{project_id}", False)):
+            await rbac_repo.create_ace(
+                ACECreate(
+                    path=path,
+                    ace_type="user",
+                    allowed=allowed,
+                    user_id=str(user.user_id),
+                    role_id=str(role.role_id),
+                )
+            )
+
+        assert await rbac_repo.check_user_has_privilege(user.user_id, f"/projects/{uuid.uuid4()}", "Project.Audit")
+        for spelling in (
+            str(project_id),
+            str(project_id).upper(),
+            project_id.hex,
+            "{" + str(project_id) + "}",
+            project_id.urn,
+        ):
+            for path in (f"/projects/{spelling}", f"/projects/{spelling}/drawings"):
+                assert await rbac_repo.check_user_has_privilege(user.user_id, path, "Project.Audit") is False, path
+
     async def test_user_ace_with_reduced_role_shadows_group_grant(
         self, test_user: User, db_session: AsyncSession
     ) -> None:
