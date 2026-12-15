@@ -116,6 +116,10 @@ async def update_user_group(
     if user_group.is_builtin and "name" in user_group_update.model_fields_set:
         raise ControllerForbiddenError(f"Built-in user group '{user_group.name}' name cannot be changed")
 
+    if user_group_update.name is not None and user_group_update.name != user_group.name:
+        if await users_repo.get_user_group_by_name(user_group_update.name):
+            raise ControllerBadRequestError(f"User group '{user_group_update.name}' already exists")
+
     return await users_repo.update_user_group(user_group_id, user_group_update)
 
 

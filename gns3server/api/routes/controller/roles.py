@@ -109,6 +109,10 @@ async def update_role(
     if role.is_builtin:
         raise ControllerForbiddenError(f"Built-in role '{role.name}' cannot be updated")
 
+    if role_update.name is not None and role_update.name != role.name:
+        if await rbac_repo.get_role_by_name(role_update.name):
+            raise ControllerBadRequestError(f"Role '{role_update.name}' already exists")
+
     return await rbac_repo.update_role(role_id, role_update)
 
 
