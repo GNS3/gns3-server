@@ -362,7 +362,7 @@ def _export_local_image(image, zstream, export_name=None, image_type=None):
 
         # only export files from the image directories, never another file of the server
         path = os.path.abspath(path)
-        allowed_directories = [images_directory] + images_directories(module._NODE_TYPE)
+        allowed_directories = [images_directory, *images_directories(module._NODE_TYPE)]
         if not any(is_safe_path(path, d) for d in allowed_directories):
             log.warning(f"Image '{image}' is not in an image directory and is not exported")
             continue
