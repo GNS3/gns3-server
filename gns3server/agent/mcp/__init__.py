@@ -2363,14 +2363,11 @@ async def device_config_send(
 
     Devices must be started first (use node_start or node_start_all).
     Device type is read from the 'netmiko_device_type' field of each node's
-    template or node. Executor modules are landing per device type:
-    currently 'cisco_ios_telnet' (IOS/IOL), 'gns3_vpcs_telnet' (VPCS),
-    'cisco_xr_telnet' (XR/XRd), 'gns3_arista_ceos_telnet' (cEOS),
-    'gns3_nokia_srl_telnet' (SR Linux) and 'gns3_cjunos_telnet' (Junos)
-    are executable; other types fail
-    with a per-device error until their
-    modules are added (see GET /v3/netmiko/device_types for the current
-    list).
+    template or node. Execution dispatches to per-device-type executor
+    modules (e.g. 'cisco_ios_telnet' for IOS/IOL): a device type without a
+    module fails with a per-device error pointing at the plugin directory.
+    See GET /v3/netmiko/device_types for the executable list with
+    descriptions.
     Nodes also need console_type 'telnet'
     or 'docker_exec' (a docker_exec console is a real telnet endpoint on the
     wire).
@@ -2420,13 +2417,9 @@ async def device_show_run(
     - Devices must be started first (use node_start or node_start_all).
     - Each node's template or node must have a supported 'netmiko_device_type'
       set (e.g. 'cisco_ios_telnet'; see GET /v3/netmiko/device_types).
-      Nodes without it fail with a per-device error listing the supported types.
-      Executor modules are landing per device type: currently
-      'cisco_ios_telnet' (IOS/IOL), 'gns3_vpcs_telnet' (VPCS),
-      'cisco_xr_telnet' (XR/XRd), 'gns3_arista_ceos_telnet' (cEOS),
-      'gns3_nokia_srl_telnet' (SR Linux) and 'gns3_cjunos_telnet'
-      (Junos) are executable; other types
-      fail with a per-device error until their modules are added.
+      Execution dispatches to per-device-type executor modules: a type
+      without a module fails with a per-device error pointing at the plugin
+      directory.
     - Console type must be 'telnet' or 'docker_exec' (a docker_exec console
       is a real telnet endpoint on the wire — vendor NOS Docker nodes work).
       The GNS3 'ssh' console type is not a real SSH endpoint, and vnc/spice/
