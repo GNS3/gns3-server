@@ -66,6 +66,7 @@ class Config:
         self._settings = None
         self._files = files
         self._profile = profile
+        self._server_overrides: dict = {}
 
         if files and len(files):
             if not os.access(files[0], os.R_OK) or not os.path.isfile(files[0]):
@@ -166,6 +167,16 @@ class Config:
         """
 
         return self._settings
+
+    def override_server_settings(self, **values):
+        """
+        Set Server options that come from the command line or are generated at
+        startup, and keep them when the configuration files are read again.
+        """
+
+        self._server_overrides.update(values)
+        for option, value in values.items():
+            setattr(self._settings.Server, option, value)
 
     def listen_for_config_changes(self, callback):
         """
@@ -346,6 +357,10 @@ class Config:
             write_parser.write(f)
         os.replace(tmp_file, main_config_file)
 
+        if "compute_password" in changes.get("Server", {}):
+            # a password set here replaces the one generated at startup
+            self._server_overrides.pop("compute_password", None)
+
         self.reload_and_notify()
         return sorted(changed)
 
@@ -414,6 +429,7 @@ class Config:
             self._settings = ServerConfig()
             # Still load secret files even without a config file
             self._load_secret_files()
+            self._apply_server_overrides()
             return
 
         for file in parsed_files:
@@ -427,6 +443,12 @@ class Config:
             raise
 
         self._load_secret_files()
+        self._apply_server_overrides()
+
+    def _apply_server_overrides(self):
+
+        for option, value in self._server_overrides.items():
+            setattr(self._settings.Server, option, value)
 
     @staticmethod
     def instance(*args, **kwargs):
