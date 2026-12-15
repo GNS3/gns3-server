@@ -10,16 +10,16 @@ See LICENSE file for licensing information.
 
 **Netmiko Version:** 4.6.0
 **Generated:** 2026-03-14 13:10:00
-**Last Updated:** 2026-12-13 (Added cEOS `gns3_arista_ceos_telnet` support)
+**Last Updated:** 2026-12-15 (Added FRR `gns3_frr_telnet` support)
 
 ---
 
 ## Summary
 
-- **Total Device Types:** 369
+- **Total Device Types:** 370
 - **SSH Devices:** 154
-- **Telnet Devices:** 58
-- **Custom Devices:** 6
+- **Telnet Devices:** 59
+- **Custom Devices:** 7
 
 ## Custom GNS3 Drivers
 
@@ -33,6 +33,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Juniper Junos | `gns3_cjunos_telnet` | Junos Evolved telnet serial console driver with state-machine login (bootstrap CLI / getty / mgd cold start) |
 | Nokia SR Linux | `gns3_nokia_srl_telnet` | SR Linux (sr_cli) telnet console driver on netmiko's native SR Linux semantics, with ANSI-tail-tolerant telnet login |
 | Arista cEOS | `gns3_arista_ceos_telnet` | cEOS docker_exec console driver; disconnect keeps the shared console session alive |
+| FRR (FRRouting) | `gns3_frr_telnet` | FRR vtysh telnet console driver; login heals a shell-shaped prompt back into vtysh, disconnect keeps vtysh alive |
 
 ## SSH Supported Devices
 
@@ -223,6 +224,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Extreme | `extreme_netiron_telnet` | Netmiko |
 | Extreme | `extreme_telnet` | Netmiko |
 | Fiberstore | `fiberstore_fsosv2_telnet` | Netmiko |
+| FRR (FRRouting) | `gns3_frr_telnet` | Custom ✨ (GNS3 Console) |
 | Generic | `generic_telnet` | Netmiko |
 | Generic | `generic_termserver_telnet` | Netmiko |
 | Genexis | `genexis_solt33_telnet` | Netmiko |

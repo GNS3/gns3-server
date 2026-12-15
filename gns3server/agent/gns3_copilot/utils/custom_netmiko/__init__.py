@@ -41,6 +41,9 @@ Supported Drivers:
   escapes trailing sr_cli prompts)
 - arista_telnet: GNS3AristaTelnet for Arista cEOS devices (disconnect keeps
   the shared docker_exec console session alive instead of logging the Cli out)
+- frr_telnet: GNS3FrrTelnet for FRRouting devices (vtysh console anchor: a
+  shell-shaped prompt is healed by re-entering vtysh, and disconnect keeps
+  vtysh alive instead of quitting the CLI back to the shell)
 
 All drivers use 'gns3_' prefix to clearly distinguish them from Netmiko's
 built-in drivers.
@@ -97,4 +100,17 @@ try:
 except Exception as e:
     logger.warning(f"Failed to import Arista cEOS driver: {e}", exc_info=True)
 
-__all__ = ["arista_telnet", "huawei_ce", "junos_telnet", "ruijie_telnet", "srl_telnet", "vpcs_telnet"]
+try:
+    from . import frr_telnet
+except Exception as e:
+    logger.warning(f"Failed to import FRR driver: {e}", exc_info=True)
+
+__all__ = [
+    "arista_telnet",
+    "frr_telnet",
+    "huawei_ce",
+    "junos_telnet",
+    "ruijie_telnet",
+    "srl_telnet",
+    "vpcs_telnet",
+]
