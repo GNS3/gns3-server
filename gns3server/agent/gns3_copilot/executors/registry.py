@@ -171,14 +171,6 @@ def get_default_registry() -> ExecutorRegistry:
     return _default_registry
 
 
-def supported_device_types_help(registry: ExecutorRegistry | None = None) -> str:
-    """Comma-separated list of module-backed device types, for error messages."""
-
-    r = registry if registry is not None else get_default_registry()
-    device_types = r.supported_device_types()
-    return ", ".join(device_types) if device_types else "(no executor modules loaded)"
-
-
 def load_builtins() -> ExecutorRegistry:
     """
     Scan the builtin subpackage and register every well-formed module.
