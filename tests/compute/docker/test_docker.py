@@ -522,6 +522,64 @@ async def test_import_image():
 
 
 @pytest.mark.asyncio
+async def test_import_image_records_image_id_translation():
+    """
+    A controller-pushed rootfs import must resolve across computes the same
+    way a controller-pushed load does: the controller digest (its own
+    daemon's id for the content) is remembered against the id this daemon
+    reports for the imported image.
+    """
+
+    class Content:
+        def __init__(self):
+            self._chunks = [b'{"status": "Importing..."}', b'{"status": "sha256:e90e34656806"}', b""]
+
+        async def read(self, size):
+            return self._chunks.pop(0)
+
+    response = MagicMock()
+    response.content = Content()
+
+    async def tar_stream():
+        yield b"rootfs-tar-bytes"
+
+    controller_digest = "sha256:" + "a" * 64
+    local_id = "sha256:" + "b" * 64
+    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value={"Id": local_id}) as query_mock:
+            await Docker.instance().import_image(tar_stream(), image="ceos:4.25.1F", digest=controller_digest)
+
+    query_mock.assert_called_once_with("GET", "images/ceos:4.25.1F/json")
+    assert Docker.instance().image_id_translation("ceos:4.25.1F") == (controller_digest, local_id)
+
+
+@pytest.mark.asyncio
+async def test_import_image_without_digest_records_no_translation():
+    # a local (non-controller) import has no controller digest to reconcile
+    class Content:
+        def __init__(self):
+            self._chunks = [b'{"status": "Importing..."}', b'{"status": "sha256:e90e34656806"}', b""]
+
+        async def read(self, size):
+            return self._chunks.pop(0)
+
+    response = MagicMock()
+    response.content = Content()
+
+    async def tar_stream():
+        yield b"rootfs-tar-bytes"
+
+    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response):
+        with asyncio_patch(
+            "gns3server.compute.docker.Docker.query", return_value={"Id": "sha256:" + "b" * 64}
+        ) as query_mock:
+            await Docker.instance().import_image(tar_stream(), image="ceos:4.25.1F")
+
+    query_mock.assert_not_called()
+    assert Docker.instance().image_id_translation("ceos:4.25.1F") is None
+
+
+@pytest.mark.asyncio
 async def test_import_image_without_name_tags_image_with_its_id():
     """
     A rootfs tarball carries no name: when the caller does not provide one,

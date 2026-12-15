@@ -190,11 +190,34 @@ class TestImagesRoutes:
                 )
                 assert response.status_code == status.HTTP_204_NO_CONTENT
                 import_mock.assert_called_once()
-                assert import_mock.call_args[1] == {"image": "ceos:4.25.1F"}
+                assert import_mock.call_args[1] == {"image": "ceos:4.25.1F", "digest": None}
                 load_mock.assert_not_called()
                 # the sniffed head is replayed in front of the stream
                 stream = import_mock.call_args[0][0]
                 assert await anext(stream) == content[:8192]
+
+    async def test_load_docker_image_rootfs_import_carries_digest(
+        self, app: FastAPI, compute_client: AsyncClient
+    ) -> None:
+        # the controller pins its daemon's image id on every push; the import
+        # path must remember the translation just like the load path does
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as archive:
+            info = tarfile.TarInfo("./etc/hostname")
+            data = b"ceos"
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        digest = "sha256:" + "a" * 64
+        with asyncio_patch(
+            "gns3server.compute.docker.Docker.import_image", return_value="imported:abc123def456"
+        ) as import_mock:
+            response = await compute_client.post(
+                app.url_path_for("compute:load_docker_image"),
+                params={"image": "ceos:4.25.1F", "digest": digest},
+                content=out.getvalue(),
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            assert import_mock.call_args[1] == {"image": "ceos:4.25.1F", "digest": digest}
 
     async def test_load_docker_image_rootfs_tarball_without_name_imports_anyway(
         self, app: FastAPI, compute_client: AsyncClient
@@ -222,7 +245,7 @@ class TestImagesRoutes:
                 )
                 assert response.status_code == status.HTTP_204_NO_CONTENT
                 import_mock.assert_called_once()
-                assert import_mock.call_args[1] == {"image": None}
+                assert import_mock.call_args[1] == {"image": None, "digest": None}
                 # the import is reported as started and completed events,
                 # echoing the progress_id, with the final name of the image
                 assert [(c.args[0], c.args[1]["state"]) for c in emit_mock.call_args_list] == [

@@ -153,7 +153,7 @@ async def load_docker_image(
 
     emit("started", image)
     try:
-        imported_image = await docker_manager.import_image(stream, image=image)
+        imported_image = await docker_manager.import_image(stream, image=image, digest=digest)
     except DockerError as e:
         emit("failed", image, str(e))
         raise

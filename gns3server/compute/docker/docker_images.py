@@ -324,7 +324,7 @@ class DockerImagesMixin:
             await self._remember_image_id_translation(image, digest)
 
     @locking
-    async def import_image(self, stream, image=None, progress_callback=None):
+    async def import_image(self, stream, image=None, digest=None, progress_callback=None):
         """
         Import a plain rootfs tarball into the Docker daemon, with the
         semantics of ``docker import``: the tarball is streamed into the
@@ -339,6 +339,9 @@ class DockerImagesMixin:
             plain or gzip/bzip2/xz compressed)
         :param image: Repository and tag to give the imported image, e.g.
             "ceos:4.25.1F". Optional: a name is generated when omitted.
+        :param digest: Image id reported by the controller host daemon,
+            remembered as the local id's translation (see load_image).
+            Optional: only the controller pushes carry one.
         :param progress_callback: A function that receive a log message about image import progress
         :returns: the name of the imported image
         """
@@ -357,6 +360,13 @@ class DockerImagesMixin:
         image_id = await _stream_daemon_status(response, progress_callback, context="importing")
 
         if image:
+            if digest:
+                # Mirror load_image: a controller-pushed import must resolve
+                # across computes the same way a controller-pushed load does
+                await self._remember_image_id_translation(image, digest)
+            if progress_callback:
+                progress_callback("Docker image imported")
+            return image
             if progress_callback:
                 progress_callback("Docker image imported")
             return image
