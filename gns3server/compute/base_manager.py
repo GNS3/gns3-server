@@ -254,6 +254,8 @@ class BaseManager:
             await node.close()
         else:
             node.close()
+        if isinstance(node, BaseNode):
+            await node.cleanup_temporary_directory()
         return node
 
     async def project_closing(self, project):

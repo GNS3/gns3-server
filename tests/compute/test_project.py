@@ -164,10 +164,12 @@ async def test_project_add_node(manager):
 @pytest.mark.asyncio
 async def test_project_close(node, compute_project):
 
+    directory = node.temporary_directory
     with asyncio_patch("gns3server.compute.vpcs.vpcs_vm.VPCSVM.close") as mock:
         await compute_project.close()
         assert mock.called
     assert node.id not in node.manager._nodes
+    assert not os.path.exists(directory)
 
 
 @pytest.mark.asyncio

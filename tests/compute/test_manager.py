@@ -16,7 +16,7 @@
 
 import os
 import uuid
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -270,16 +270,95 @@ async def test_list_images_directory_not_exist(qemu):
 
 
 @pytest.mark.asyncio
+async def test_close_node_removes_temporary_directory_after_close(vpcs, compute_project):
+    node = await vpcs.create_node("PC 1", compute_project.id, str(uuid.uuid4()))
+    directory = node.temporary_directory
+    with open(os.path.join(directory, "temporary"), "w") as f:
+        f.write("data")
+
+    async def close():
+        assert os.path.exists(directory)
+
+    with patch.object(node, "close", new=AsyncMock(side_effect=close)):
+        assert await vpcs.close_node(node.id) is node
+
+    assert not os.path.exists(directory)
+    assert node._temporary_directory is None
+    await vpcs.close_node(node.id)
+    assert node._temporary_directory is None
+
+
+@pytest.mark.asyncio
+async def test_close_node_preserves_temporary_directory_when_close_fails(vpcs, compute_project):
+    node = await vpcs.create_node("PC 1", compute_project.id, str(uuid.uuid4()))
+    directory = node.temporary_directory
+    with patch.object(node, "close", new=AsyncMock(side_effect=NodeError("close failed"))):
+        with pytest.raises(NodeError, match="close failed"):
+            await vpcs.close_node(node.id)
+    assert os.path.isdir(directory)
+
+    await vpcs.close_node(node.id)
+    assert not os.path.exists(directory)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_is_running", [False, True])
+async def test_close_node_preserves_temporary_directory_when_still_running(vpcs, compute_project, async_is_running):
+    node = await vpcs.create_node("PC 1", compute_project.id, str(uuid.uuid4()))
+    directory = node.temporary_directory
+    is_running = AsyncMock(return_value=True) if async_is_running else MagicMock(return_value=True)
+    with patch.object(node, "close", new=AsyncMock()), patch.object(node, "is_running", new=is_running):
+        await vpcs.close_node(node.id)
+    assert os.path.isdir(directory)
+
+    await vpcs.close_node(node.id)
+    assert not os.path.exists(directory)
+
+
+@pytest.mark.asyncio
+async def test_close_node_reports_temporary_directory_cleanup_failure(vpcs, compute_project, caplog):
+    node = await vpcs.create_node("PC 1", compute_project.id, str(uuid.uuid4()))
+    directory = node.temporary_directory
+    with patch("gns3server.compute.base_node.shutil.rmtree", side_effect=PermissionError("access denied")):
+        await vpcs.close_node(node.id)
+    assert node._temporary_directory == directory
+    assert "access denied" in caplog.text
+
+    await vpcs.close_node(node.id)
+    assert not os.path.exists(directory)
+
+
+@pytest.mark.asyncio
+async def test_close_node_without_base_node(vpcs):
+    node = MagicMock()
+    with patch.object(vpcs, "get_node", return_value=node):
+        assert await vpcs.close_node("node") is node
+    node.close.assert_called_once()
+    node.cleanup_temporary_directory.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_close_node_with_missing_temporary_directory(vpcs, compute_project):
+    node = await vpcs.create_node("PC 1", compute_project.id, str(uuid.uuid4()))
+    directory = node.temporary_directory
+    os.rmdir(directory)
+    await vpcs.close_node(node.id)
+    assert node._temporary_directory is None
+
+
+@pytest.mark.asyncio
 async def test_delete_node(vpcs, compute_project):
 
     compute_project._nodes = set()
     node_id = str(uuid.uuid4())
     node = await vpcs.create_node("PC 1", compute_project.id, node_id, console=2222)
+    directory = node.temporary_directory
     assert node in compute_project.nodes
     with patch("gns3server.compute.project.Project.emit") as mock_emit:
         await vpcs.delete_node(node_id)
         mock_emit.assert_called_with("node.deleted", node)
     assert node not in compute_project.nodes
+    assert not os.path.exists(directory)
 
 
 @pytest.mark.asyncio

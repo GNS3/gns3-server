@@ -16,6 +16,7 @@
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -316,6 +317,28 @@ class BaseNode:
             except OSError as e:
                 raise NodeError(f"Can't create temporary directory: {e}")
         return self._temporary_directory
+
+    async def cleanup_temporary_directory(self):
+        if self._temporary_directory is None:
+            return
+
+        is_running = getattr(self, "is_running", None)
+        if is_running is not None:
+            running = is_running()
+            if inspect.isawaitable(running):
+                running = await running
+            if running:
+                log.warning(f"Cannot remove temporary directory for node '{self.name}': node is still running")
+                return
+
+        try:
+            shutil.rmtree(self._temporary_directory)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning(f"Could not remove temporary directory '{self._temporary_directory}': {e}")
+            return
+        self._temporary_directory = None
 
     def create(self):
         """
