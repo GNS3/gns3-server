@@ -29,7 +29,7 @@ from pydantic import ValidationError
 from gns3server.compute.compute_error import ComputeError
 from gns3server.compute.docker import Docker
 from gns3server.compute.docker.docker_error import DockerError, DockerHttp404Error
-from gns3server.compute.docker.docker_vm import DockerVM
+from gns3server.compute.docker.docker_vm import _SEED_EMPTY, _SEED_NOT_IN_IMAGE, _SEED_SEEDED, DockerVM
 from gns3server.compute.error import ImageMissingError
 from gns3server.compute.ubridge.ubridge_error import UbridgeNamespaceError
 from gns3server.config import Config
@@ -1170,6 +1170,56 @@ async def test_create_with_host_bind(compute_project, manager):
 
 
 @pytest.mark.asyncio
+async def test_create_with_host_bind_to_existing_file(compute_project, manager, tmp_path):
+
+    # A single-file bind (config files are the classic case): the source
+    # exists as a FILE, and makedirs(exist_ok=True) does NOT tolerate that —
+    # it only tolerates existing directories. The create must not touch the
+    # file and must not raise.
+    config_file = tmp_path / "myconf"
+    config_file.write_text("key=value")
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=[f"{config_file}:/etc/container.conf:ro"],
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert {
+                "Type": "bind",
+                "Source": str(config_file),
+                "Target": "/etc/container.conf",
+                "ReadOnly": True,
+            } in sent["HostConfig"]["Mounts"]
+    assert config_file.is_file()
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_creates_missing_source_directory(compute_project, manager, tmp_path):
+
+    # A bind whose host path does not exist yet is created as a DIRECTORY
+    # by the GNS3 user (so Docker never creates it as root-owned).
+    source = tmp_path / "missing" / "share"
+    assert not source.exists()
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=[f"{source}:/data"]
+            )
+            await vm.create()
+    assert source.is_dir()
+
+
+@pytest.mark.asyncio
 async def test_create_with_host_bind_read_only(compute_project, manager):
 
     Config.instance().settings.Docker.allow_host_binds = True
@@ -1545,7 +1595,7 @@ async def test_prepare_volumes_records_pending_ownership_for_seeded_volume(
     os.makedirs(host_dir)
 
     async def fake_seed(self, seed_cid, volume, host_dir):
-        return True
+        return _SEED_SEEDED
 
     with patch.object(DockerVM, "_seed_volume_from_container", fake_seed):
         with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
@@ -1564,7 +1614,7 @@ async def test_prepare_volumes_marks_volumes_missing_from_image(compute_project,
     host_dir = os.path.join(vm.working_dir, "data")
 
     async def failed_seed(self, seed_cid, volume, host_dir):
-        return False  # the image does not provide the volume
+        return _SEED_NOT_IN_IMAGE  # the image does not provide the volume
 
     with patch.object(DockerVM, "_seed_volume_from_container", failed_seed):
         with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
@@ -1600,7 +1650,7 @@ async def test_seed_volume_follows_symlink_to_target_content(compute_project, ma
     with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
         with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)) as mock_exec:
             seeded = await vm._seed_volume_from_container("seedcid", "/xr-storage/config", host_dir)
-    assert seeded is True
+    assert seeded == _SEED_SEEDED
     assert not os.path.islink(host_dir)
     assert os.path.isfile(os.path.join(host_dir, "config.db"))
     second = mock_exec.await_args_list[1].args
@@ -1633,7 +1683,7 @@ async def test_seed_volume_resolves_relative_symlink_against_volume_parent(
     with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
         with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)):
             seeded = await vm._seed_volume_from_container("seedcid", "/data/cfg", host_dir)
-    assert seeded is True
+    assert seeded == _SEED_SEEDED
     assert os.path.isfile(os.path.join(host_dir, "content"))
     # resolved against the volume's parent directory inside the container
     assert copied_sources[1] == "seedcid:/data/shadow/cfg/."
@@ -1643,8 +1693,10 @@ async def test_seed_volume_resolves_relative_symlink_against_volume_parent(
 async def test_seed_volume_symlink_target_not_in_image_starts_empty(compute_project, manager, mock_volume_seeding):
 
     # A symlink whose target the image does not provide (dangling inside the
-    # image too): the volume starts as an empty directory, recorded as not
-    # provided by the image.
+    # image too): the volume starts as an empty directory. The outcome is
+    # _SEED_EMPTY, not _SEED_NOT_IN_IMAGE: the image demonstrably provides
+    # something at the volume path (the link itself was copied), so the
+    # caller leaves no record and the next create() re-seeds.
     vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
     host_dir = os.path.join(vm.working_dir, "data")
 
@@ -1659,10 +1711,29 @@ async def test_seed_volume_symlink_target_not_in_image_starts_empty(compute_proj
     with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
         with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)):
             seeded = await vm._seed_volume_from_container("seedcid", "/data", host_dir)
-    assert seeded is False
+    assert seeded == _SEED_EMPTY
     assert os.path.isdir(host_dir)
     assert not os.path.islink(host_dir)
     assert os.listdir(host_dir) == []
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_empty_outcome_leaves_no_record(compute_project, manager, mock_volume_seeding):
+
+    # An _SEED_EMPTY volume (symlink chain too deep, target copy failed) is
+    # record-less on purpose: a record would permanently claim the image
+    # cannot provide the volume, killing the re-seed self-heal.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+
+    async def empty_seed(self, seed_cid, volume, host_dir):
+        return _SEED_EMPTY
+
+    with patch.object(DockerVM, "_seed_volume_from_container", empty_seed):
+        with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+            await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    helper.assert_not_awaited()
+    assert not os.path.exists(os.path.join(host_dir, ".gns3_perms"))
 
 
 @pytest.mark.asyncio

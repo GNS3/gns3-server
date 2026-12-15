@@ -70,6 +70,14 @@ class _HostBind(NamedTuple):
 # a symlink (e.g. XRd's /xr-storage/config -> /xr-storage-shadow/config).
 _MAX_SEED_SYMLINK_HOPS = 8
 
+# Outcomes of seeding one volume from the image. The distinction matters
+# for the .gns3_perms record: only a volume the image demonstrably does not
+# provide gets the not_in_image marker — an empty-but-maybe-seedable volume
+# stays record-less so the next create() re-seeds it.
+_SEED_SEEDED = "seeded"  # image content copied onto the host directory
+_SEED_NOT_IN_IMAGE = "not_in_image"  # the image provides nothing at the volume path
+_SEED_EMPTY = "empty"  # starts empty, but the image may still provide it
+
 
 class DockerVM(DockerKernelDatapathMixin, BaseNode):
     """
@@ -673,9 +681,9 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         seed_cid = await self._create_seed_container()
         try:
             for volume, host_dir in to_seed:
-                seeded = await self._seed_volume_from_container(seed_cid, volume, host_dir)
+                outcome = await self._seed_volume_from_container(seed_cid, volume, host_dir)
                 os.makedirs(host_dir, exist_ok=True)
-                if seeded:
+                if outcome == _SEED_SEEDED:
                     # The volume exists in the image. The record written here
                     # describes the tree as it currently is (server-owned:
                     # docker cp extracts as the invoking user and cannot
@@ -686,7 +694,7 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                     # writable for the server itself (startup-config staging
                     # etc.); the establish happens later, at start.
                     self._write_volume_perms_record(volume, host_dir)
-                else:
+                elif outcome == _SEED_NOT_IN_IMAGE:
                     # The image does not provide the volume: it stays a
                     # server-owned empty directory for good. Mark the record
                     # so the start-time restore does not chase an owner the
@@ -695,6 +703,10 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                     # (re)seeded on the next create(), so a partial seed
                     # self-heals.
                     self._write_volume_perms_record(volume, host_dir, not_in_image=True)
+                # _SEED_EMPTY: the volume started empty but the image may
+                # still provide it (symlink chain too deep to follow, or the
+                # target copy failed). NO record: the next create() re-seeds,
+                # keeping the self-heal the no-record path documents.
         finally:
             await self._remove_seed_container(seed_cid)
 
@@ -776,6 +788,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         _MAX_SEED_SYMLINK_HOPS hops (relative targets resolve against the
         volume's parent directory). A target the image does not provide
         leaves an empty directory.
+
+        Returns _SEED_SEEDED (image content copied), _SEED_NOT_IN_IMAGE
+        (the image provides nothing at the volume path) or _SEED_EMPTY
+        (starts empty; the image may still provide it, so the caller
+        leaves the record out and the next create() re-seeds).
         """
 
         if not os.path.isdir(host_dir):
@@ -793,15 +810,18 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 self._image,
                 error,
             )
-            return False
+            return _SEED_NOT_IN_IMAGE
 
         hops = 0
         while os.path.islink(host_dir):
             if hops >= _MAX_SEED_SYMLINK_HOPS:
-                # deeper than we are willing to follow: keep an empty directory
+                # deeper than we are willing to follow: keep an empty directory.
+                # The image demonstrably provides SOMETHING at the volume path
+                # (the link itself was copied), so this is not a not_in_image
+                # outcome: leaving no record keeps the next create() re-seeding.
                 os.unlink(host_dir)
                 os.makedirs(host_dir)
-                return False
+                return _SEED_EMPTY
             resolved = os.readlink(host_dir)
             if not resolved.startswith("/"):
                 resolved = posixpath.normpath(posixpath.join(posixpath.dirname(volume), resolved))
@@ -816,11 +836,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                     resolved,
                     error,
                 )
-                return False
+                return _SEED_EMPTY
             hops += 1
 
         log.info("Seeded persistent volume '%s' for '%s' from image '%s'", volume, self._name, self._image)
-        return True
+        return _SEED_SEEDED
 
     async def _remove_seed_container(self, seed_cid):
         """
@@ -1152,8 +1172,12 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                     )
             # Create missing host directories as the GNS3 user: a bind to a
             # non-existent path would be created by Docker as root, causing
-            # root-owned files the GNS3 process cannot clean up.
-            os.makedirs(bind.source, exist_ok=True)
+            # root-owned files the GNS3 process cannot clean up. A path that
+            # already exists as a file is a legitimate single-file bind:
+            # only create anything when the path is missing (makedirs raises
+            # FileExistsError on an existing file, even with exist_ok=True).
+            if not os.path.exists(bind.source):
+                os.makedirs(bind.source, exist_ok=True)
             binds.append(
                 {
                     "Type": "bind",
