@@ -18,6 +18,7 @@
 
 """Tests for the executor module registry and the builtin modules."""
 
+import threading
 import types
 from unittest.mock import MagicMock
 
@@ -538,8 +539,10 @@ class TestCiscoIosTelnetModule:
 
 
 class TestRunDevices:
-    """The serial dispatch loop: one module invocation per device, entries
-    assembled in the MCP tools' per-device error contract."""
+    """Serial dispatch, concurrent execution: one module invocation per
+    device, submitted without waiting for the previous one, entries
+    assembled in dispatch order in the MCP tools' per-device error
+    contract."""
 
     def _registry_with_stub(self):
         registry = ExecutorRegistry()
@@ -654,3 +657,203 @@ class TestRunDevices:
         assert results[0]["status"] == "partial_success"
         assert results[0]["blocked_commands"] == ["debug all"]
         assert results[0]["blocked_info"] == blocked["R1"]
+
+    def test_empty_commands_short_circuits_without_touching_the_device(self):
+        # all commands filtered away (or none given): the old runners
+        # short-circuited here — no console session, no empty commit on a
+        # commit-model device
+        registry, calls = self._registry_with_stub()
+
+        results = self._run(registry, [{"device_name": "R1", "config_commands": []}], self._hosts(["R1"]))
+
+        assert results == [
+            {
+                "device_name": "R1",
+                "status": "success",
+                "output": "No configuration commands to execute",
+                "config_commands": [],
+            }
+        ]
+        assert calls == []
+
+    def test_empty_show_commands_use_the_diagnostic_text(self):
+        registry = ExecutorRegistry()
+        show_called = []
+        m = types.ModuleType("stub_show")
+        m.DEVICE_TYPES = ["cisco_ios_telnet"]
+        m.DESCRIPTION = "stub"
+
+        def execute_show(device, commands):
+            show_called.append(device)
+            return {"device_name": device.device_name, "status": "success", "result": "out"}
+
+        m.execute_show = execute_show
+        registry.register(m)
+
+        results = run_devices(
+            registry=registry,
+            device_configs_list=[{"device_name": "R1", "commands": []}],
+            device_configs_map={"R1": []},
+            hosts_data=self._hosts(["R1"]),
+            blocked_commands_map={},
+            capability="execute_show",
+            echo_field="diagnostic_commands",
+            console_host_default="192.168.1.3",
+        )
+
+        assert results[0]["output"] == "No diagnostic commands to execute"
+        assert show_called == []
+
+    def test_all_commands_blocked_is_a_no_op_partial_success(self):
+        # every command filtered away by the runner's filter (the map the
+        # tools pass in already reflects the filtering): the device reports
+        # the blocked list and nothing else — a module invocation would only
+        # open a session to commit nothing
+        registry, calls = self._registry_with_stub()
+        blocked = {"R1": {"debug all": "matched forbidden pattern"}}
+
+        results = self._run(
+            registry, [{"device_name": "R1", "config_commands": []}], self._hosts(["R1"]), blocked=blocked
+        )
+
+        assert results[0]["status"] == "partial_success"
+        assert results[0]["output"] == "No configuration commands to execute"
+        assert results[0]["blocked_commands"] == ["debug all"]
+        assert calls == []
+
+    def test_devices_run_concurrently_not_serially(self):
+        # dispatch must not block on the previous device: both invocations
+        # hold a two-party barrier simultaneously. Serial execution cannot
+        # pass — the first waiter would break the barrier on timeout.
+        registry = ExecutorRegistry()
+        barrier = threading.Barrier(2, timeout=5)
+        m = types.ModuleType("stub_barrier")
+        m.DEVICE_TYPES = ["cisco_ios_telnet"]
+        m.DESCRIPTION = "stub"
+
+        def execute_config(device, commands):
+            barrier.wait()
+            return {"device_name": device.device_name, "status": "success", "result": "out"}
+
+        m.execute_config = execute_config
+        registry.register(m)
+
+        results = self._run(registry, self._entries("R1", "R2"), self._hosts(["R1", "R2"]))
+
+        assert [entry["status"] for entry in results] == ["success", "success"]
+
+    def test_results_stay_in_dispatch_order_when_completion_reverses(self):
+        registry = ExecutorRegistry()
+        m = types.ModuleType("stub_slow_first")
+        m.DEVICE_TYPES = ["cisco_ios_telnet"]
+        m.DESCRIPTION = "stub"
+
+        def execute_config(device, commands):
+            if device.device_name == "R1":
+                import time
+
+                time.sleep(0.2)  # first dispatched, last completed
+            return {"device_name": device.device_name, "status": "success", "result": device.device_name}
+
+        m.execute_config = execute_config
+        registry.register(m)
+
+        results = self._run(registry, self._entries("R1", "R2"), self._hosts(["R1", "R2"]))
+
+        assert [entry["output"] for entry in results] == ["R1", "R2"]
+
+    def test_escaping_module_exception_is_contained_in_the_device_entry(self):
+        # modules report failures in-band; an escaping exception (a module
+        # contract breach) must fail only its own device, not the batch
+        registry = ExecutorRegistry()
+        m = types.ModuleType("stub_boom")
+        m.DEVICE_TYPES = ["cisco_ios_telnet"]
+        m.DESCRIPTION = "stub"
+
+        def execute_config(device, commands):
+            if device.device_name == "R1":
+                raise RuntimeError("contract breach")
+            return {"device_name": device.device_name, "status": "success", "result": "out"}
+
+        m.execute_config = execute_config
+        registry.register(m)
+
+        results = self._run(registry, self._entries("R1", "R2"), self._hosts(["R1", "R2"]))
+
+        assert results[0]["status"] == "failed"
+        assert "contract breach" in results[0]["error"]
+        assert results[1]["status"] == "success"
+
+
+class TestBaseRunRetry:
+    """base.run's single retry: the nornir runners retried every failed
+    task once (IOSv L2's delayed '#' prompt); ReadTimeout stays exempt."""
+
+    def _device(self) -> base.DeviceTarget:
+        return base.DeviceTarget(
+            device_name="R1", console_host="127.0.0.1", console_port=5000, device_type="cisco_ios_telnet"
+        )
+
+    def test_transient_failure_is_retried_on_the_same_session(self, monkeypatch):
+        conn = MagicMock()
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+        attempts = []
+
+        def flaky(op_conn):
+            attempts.append(op_conn)
+            if len(attempts) == 1:
+                raise RuntimeError("prompt detection failed")
+            return "recovered"
+
+        entry = base.run(self._device(), flaky)
+
+        assert entry == {"device_name": "R1", "status": "success", "result": "recovered"}
+        assert attempts == [conn, conn]  # retried on the SAME connection
+        conn.disconnect.assert_called_once()
+
+    def test_read_timeout_is_not_retried(self, monkeypatch):
+        from netmiko.exceptions import ReadTimeout
+
+        conn = MagicMock()
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+        attempts = []
+
+        def stuck(op_conn):
+            attempts.append(op_conn)
+            raise ReadTimeout("session stuck")
+
+        entry = base.run(self._device(), stuck)
+
+        assert entry["status"] == "failed"
+        assert len(attempts) == 1  # no second attempt: it would double the wait
+        conn.disconnect.assert_called_once()
+
+    def test_persistent_failure_reports_failed_after_the_single_retry(self, monkeypatch):
+        conn = MagicMock()
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+        attempts = []
+
+        def always_fails(op_conn):
+            attempts.append(op_conn)
+            raise RuntimeError("still broken")
+
+        entry = base.run(self._device(), always_fails)
+
+        assert entry["status"] == "failed"
+        assert "still broken" in entry["error"]
+        assert len(attempts) == 2  # exactly one retry
+        conn.disconnect.assert_called_once()
+
+    def test_retry_once_disabled_fails_without_a_second_attempt(self, monkeypatch):
+        conn = MagicMock()
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+        attempts = []
+
+        def always_fails(op_conn):
+            attempts.append(op_conn)
+            raise RuntimeError("no retry wanted")
+
+        entry = base.run(self._device(), always_fails, retry_once=False)
+
+        assert entry["status"] == "failed"
+        assert len(attempts) == 1

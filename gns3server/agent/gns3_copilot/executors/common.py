@@ -23,11 +23,13 @@ Extracted from the runner classes (device config / device show); the
 runners delegate here so the executor-module refactor has a single
 behavioural source. The `commands_field` parameter selects the entry key
 holding the command list ("config_commands" for configuration pushes,
-"commands" for show/diagnostic runs). `run_devices` is the serial
-dispatch loop: one executor-module invocation per device, entries
-assembled in the MCP tools' per-device error contract.
+"commands" for show/diagnostic runs). `run_devices` dispatches serially
+but executes concurrently: one module invocation per device, submitted
+without waiting for the previous device, the aggregate result assembled
+in dispatch order once all of them complete.
 """
 
+import concurrent.futures
 import json
 import logging
 import re
@@ -239,6 +241,51 @@ def _failed_entry(device_name: str, blocked_info: dict[str, str], error: str) ->
     return entry
 
 
+# A device whose commands all resolved away (filtered out, or none given)
+# is a no-op: the old runners short-circuited here WITHOUT opening a
+# console session — an empty candidate must not reach a commit-model
+# device just to be committed empty.
+_NO_COMMANDS_OUTPUT = {
+    "execute_config": "No configuration commands to execute",
+    "execute_show": "No diagnostic commands to execute",
+}
+
+
+def _assemble_device_entry(
+    device_name: str,
+    blocked_info: dict[str, str],
+    echo_field: str,
+    commands: list[str],
+    module_entry: dict[str, Any],
+) -> dict[str, Any]:
+    """Shape one module entry into the MCP tools' per-device result entry."""
+
+    device_result: dict[str, Any] = {"device_name": device_name}
+    if module_entry.get("status") == "success":
+        device_result["status"] = "success"
+        device_result["output"] = module_entry.get("result")
+        device_result[echo_field] = commands
+    else:
+        device_result["status"] = "failed"
+        device_result["error"] = module_entry.get("error", "execution failed")
+
+    if blocked_info:
+        device_result["blocked_commands"] = list(blocked_info.keys())
+        device_result["blocked_info"] = blocked_info
+        # Some commands were blocked but the rest succeeded
+        if device_result["status"] == "success":
+            device_result["status"] = "partial_success"
+
+    return device_result
+
+
+# The execution carrier. Modules are stateless and re-entrant, so each
+# invocation owns its netmiko connection in its own thread; the cap is
+# the nornir runner pool's, kept as a sanity ceiling — batches are tens
+# of devices at most.
+_MAX_CONCURRENT_DEVICES = 10
+
+
 def run_devices(
     registry: ExecutorRegistry,
     device_configs_list: list[dict[str, Any]],
@@ -253,11 +300,13 @@ def run_devices(
     Dispatch every device entry to its executor module and assemble the
     MCP tools' per-device result entries.
 
-    One module invocation per device (modules are stateless and
-    re-entrant); devices run independently of each other; the aggregate
-    result is returned once all of them complete. There is deliberately
-    no default executor: a device type without a registered module fails
-    its own entry with a clean error pointing contributors at the plugin
+    Dispatch is serial, execution is not: each module invocation (one per
+    device — modules are stateless and re-entrant) is submitted without
+    waiting for the previous device, and the aggregate result is assembled
+    in dispatch order once all of them complete. Wall-clock is that of the
+    slowest device, not the sum. There is deliberately no default
+    executor: a device type without a registered module fails its own
+    entry with a clean error pointing contributors at the plugin
     directory.
 
     Args:
@@ -276,70 +325,104 @@ def run_devices(
             pin one per node (remote computes pin their own host).
     """
 
-    results = []
+    if not device_configs_list:
+        return []
 
-    for device_config in device_configs_list:
-        device_name = device_config["device_name"]
-        commands = device_configs_map.get(device_name, [])
-        blocked_info = blocked_commands_map.get(device_name, {})
+    # Per-device dispatch outcome, slot i corresponding to
+    # device_configs_list[i] so the assembly below stays in dispatch order
+    # regardless of completion order: ("done", entry) for devices that
+    # never run (no-op short-circuit, preparation errors), ("future", ...)
+    # for submitted module invocations.
+    slots: list[tuple] = []
 
-        # Preparation errors (unsupported console type, missing device type, ...):
-        # this device never runs — the rest of the batch still does.
-        host_data = hosts_data.get(device_name)
-        if isinstance(host_data, dict) and "error" in host_data:
-            results.append(_failed_entry(device_name, blocked_info, host_data["error"]))
-            continue
-        if not isinstance(host_data, dict):
-            results.append(
-                _failed_entry(
-                    device_name, blocked_info, f"Device '{device_name}' not found in topology or missing console_port"
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(len(device_configs_list), _MAX_CONCURRENT_DEVICES)
+    ) as pool:
+        for device_config in device_configs_list:
+            device_name = device_config["device_name"]
+            commands = device_configs_map.get(device_name, [])
+            blocked_info = blocked_commands_map.get(device_name, {})
+
+            # The no-op short-circuit predates the module registry: an
+            # empty command list never opens a console session.
+            if not commands:
+                module_entry = {
+                    "device_name": device_name,
+                    "status": "success",
+                    "result": _NO_COMMANDS_OUTPUT.get(capability, _NO_COMMANDS_OUTPUT["execute_config"]),
+                }
+                slots.append(
+                    ("done", _assemble_device_entry(device_name, blocked_info, echo_field, commands, module_entry))
                 )
-            )
-            continue
+                continue
 
-        device_type = host_data.get("connection_options", {}).get("netmiko", {}).get("extras", {}).get("device_type")
-        if not device_type:
-            results.append(
-                _failed_entry(
-                    device_name,
-                    blocked_info,
-                    f"Device '{device_name}': no device type found. Set the template/node 'netmiko_device_type' field.",
+            # Preparation errors (unsupported console type, missing device type, ...):
+            # this device never runs — the rest of the batch still does.
+            host_data = hosts_data.get(device_name)
+            if isinstance(host_data, dict) and "error" in host_data:
+                slots.append(("done", _failed_entry(device_name, blocked_info, host_data["error"])))
+                continue
+            if not isinstance(host_data, dict):
+                slots.append(
+                    (
+                        "done",
+                        _failed_entry(
+                            device_name,
+                            blocked_info,
+                            f"Device '{device_name}' not found in topology or missing console_port",
+                        ),
+                    )
                 )
+                continue
+
+            device_type = (
+                host_data.get("connection_options", {}).get("netmiko", {}).get("extras", {}).get("device_type")
             )
+            if not device_type:
+                slots.append(
+                    (
+                        "done",
+                        _failed_entry(
+                            device_name,
+                            blocked_info,
+                            f"Device '{device_name}': no device type found. Set the template/node 'netmiko_device_type' field.",
+                        ),
+                    )
+                )
+                continue
+
+            target = DeviceTarget(
+                device_name=device_name,
+                console_host=host_data.get("hostname") or console_host_default,
+                console_port=host_data["port"],
+                device_type=device_type,
+                username=host_data.get("username"),
+                password=host_data.get("password"),
+            )
+
+            try:
+                executor = registry.executor_for(device_type, capability)
+            except (ExecutorNotFoundError, CapabilityNotSupportedError) as e:
+                slots.append(("done", _failed_entry(device_name, blocked_info, f"{e}")))
+                continue
+
+            # Serial dispatch: submit and move on to the next device; the
+            # module paces its own console session in its worker thread.
+            slots.append(("future", pool.submit(executor, target, commands), device_name, blocked_info, commands))
+
+    results: list[dict[str, Any]] = []
+    for slot in slots:
+        if slot[0] == "done":
+            results.append(slot[1])
             continue
-
-        target = DeviceTarget(
-            device_name=device_name,
-            console_host=host_data.get("hostname") or console_host_default,
-            console_port=host_data["port"],
-            device_type=device_type,
-            username=host_data.get("username"),
-            password=host_data.get("password"),
-        )
-
+        _, future, device_name, blocked_info, commands = slot
         try:
-            executor = registry.executor_for(device_type, capability)
-        except (ExecutorNotFoundError, CapabilityNotSupportedError) as e:
-            results.append(_failed_entry(device_name, blocked_info, f"{e}"))
+            module_entry = future.result()
+        except Exception as e:
+            # Modules report failures in-band; an escaping exception is a
+            # module contract breach — contain it to this device's entry.
+            results.append(_failed_entry(device_name, blocked_info, f"{type(e).__name__}: {e}"))
             continue
-
-        module_entry = executor(target, commands)
-        device_result: dict[str, Any] = {"device_name": device_name}
-        if module_entry.get("status") == "success":
-            device_result["status"] = "success"
-            device_result["output"] = module_entry.get("result")
-            device_result[echo_field] = commands
-        else:
-            device_result["status"] = "failed"
-            device_result["error"] = module_entry.get("error", "execution failed")
-
-        if blocked_info:
-            device_result["blocked_commands"] = list(blocked_info.keys())
-            device_result["blocked_info"] = blocked_info
-            # Some commands were blocked but the rest succeeded
-            if device_result["status"] == "success":
-                device_result["status"] = "partial_success"
-
-        results.append(device_result)
+        results.append(_assemble_device_entry(device_name, blocked_info, echo_field, commands, module_entry))
 
     return results

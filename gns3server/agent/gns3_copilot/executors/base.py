@@ -40,6 +40,7 @@ from typing import Any, Callable
 
 from netmiko import ConnectHandler
 from netmiko.base_connection import BaseConnection
+from netmiko.exceptions import ReadTimeout
 
 logger = logging.getLogger(__name__)
 
@@ -81,10 +82,33 @@ def connect(device: DeviceTarget, **extra: Any) -> BaseConnection:
     )
 
 
+def _operation_with_single_retry(
+    conn: BaseConnection,
+    operation: Callable[[BaseConnection], Any],
+) -> Any:
+    """
+    Run one operation, retrying it once on the same session when it raises.
+
+    Carried over from the nornir runners, which retried every failed task
+    once: Cisco IOSv L2 consoles may delay the '#' prompt character, which
+    surfaces as a netmiko prompt-detection failure that a second attempt
+    recovers transparently. ReadTimeout is exempt: it means the session is
+    stuck, and retrying would double the wait before the failure report.
+    """
+
+    try:
+        return operation(conn)
+    except ReadTimeout:
+        raise
+    except Exception:
+        return operation(conn)
+
+
 def run(
     device: DeviceTarget,
     operation: Callable[[BaseConnection], Any],
     connect_kwargs: dict[str, Any] | None = None,
+    retry_once: bool = True,
 ) -> dict[str, Any]:
     """
     Connect, run one operation, and shape the per-device result entry.
@@ -94,13 +118,18 @@ def run(
     exceptions. The connection is always closed afterwards.
 
     ``connect_kwargs`` forwards driver-specific session options to the
-    ConnectHandler call.
+    ConnectHandler call. ``retry_once`` re-runs a failed operation once on
+    the same session (the nornir runners' universal retry); a module whose
+    flow must fail without a second attempt passes False.
     """
 
     conn: BaseConnection | None = None
     try:
         conn = connect(device, **(connect_kwargs or {}))
-        output = operation(conn)
+        if retry_once:
+            output = _operation_with_single_retry(conn, operation)
+        else:
+            output = operation(conn)
         return {"device_name": device.device_name, "status": "success", "result": output}
     except Exception as e:
         logger.error("Device %s: execution failed (%s): %s", device.device_name, type(e).__name__, e)
