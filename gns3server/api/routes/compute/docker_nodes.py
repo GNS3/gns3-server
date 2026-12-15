@@ -167,6 +167,13 @@ async def _update_docker_node(node_update, node):
     ]
 
     node_data = jsonable_encoder(node_update, exclude_unset=True)
+    new_image = node_data.get("image")
+    if new_image is not None:
+        if ":" not in new_image:
+            new_image = f"{new_image}:latest"
+        if new_image != node._image:
+            raise DockerError(f'The image of "{node.name}" cannot be changed after the node is created')
+
     # hasattr: startup_config_content only exists on IOLDockerVM
     changed_props = [
         prop for prop in props if prop in node_data and hasattr(node, prop) and node_data[prop] != getattr(node, prop)
