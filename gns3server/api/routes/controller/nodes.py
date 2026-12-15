@@ -23,7 +23,7 @@ import contextlib
 import ipaddress
 import logging
 import re
-from typing import Any, Callable, List, Optional
+from typing import Any, AsyncGenerator, Callable, List, Optional
 from uuid import UUID
 
 import aiohttp
@@ -783,7 +783,7 @@ async def post_file(file_path: str, request: Request, node: Node = Depends(dep_n
     if path.startswith(".."):
         raise ControllerForbiddenError("Cannot write outside the node directory")
 
-    data = request.stream()
+    data: AsyncGenerator[bytes, None] | bytes = request.stream()
     if DEVICE_CONFIG_FILE.fullmatch(path):
         # The import of a device configuration must not truncate a working file or store one the export refuses.
         data = await read_device_config(request)
