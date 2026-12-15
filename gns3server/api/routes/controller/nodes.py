@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import ipaddress
 import logging
+import re
 from typing import Any, Callable, List, Optional
 from uuid import UUID
 
@@ -44,6 +45,7 @@ from gns3server.controller.controller_error import (
 from gns3server.controller.node import Node
 from gns3server.controller.project import Project
 from gns3server.db.repositories.rbac import RbacRepository
+from gns3server.schemas.configurations import MAX_FILE_BYTES
 from gns3server.utils import force_unix_path
 from gns3server.utils.http_client import HTTPClient
 
@@ -731,6 +733,29 @@ async def get_file(file_path: str, node: Node = Depends(dep_node)) -> Response:
     )
 
 
+# The startup and private configuration files that "Import config" writes (VPCS, IOU and Dynamips).
+DEVICE_CONFIG_FILE = re.compile(
+    r"startup\.vpc|(startup|private)-config\.cfg|configs/i\d+_(startup|private)-config\.cfg"
+)
+
+
+async def read_device_config(request: Request) -> bytes:
+    """The request body of a device configuration: at least one byte and at most MAX_FILE_BYTES."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_FILE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="The configuration exceeds 2 MiB."
+            )
+    if not body:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The configuration is empty; importing it would erase the current one.",
+        )
+    return bytes(body)
+
+
 @router.post(
     "/{node_id}/files/{file_path:path}",
     status_code=status.HTTP_201_CREATED,
@@ -758,13 +783,16 @@ async def post_file(file_path: str, request: Request, node: Node = Depends(dep_n
     if path.startswith(".."):
         raise ControllerForbiddenError("Cannot write outside the node directory")
 
+    data = request.stream()
+    if DEVICE_CONFIG_FILE.fullmatch(path):
+        # The import of a device configuration must not truncate a working file or store one the export refuses.
+        data = await read_device_config(request)
+
     node_type = node.node_type
     path = f"/project-files/{node_type}/{node.id}/{path}"
 
     # Stream request body directly to compute node
-    await node.compute.http_query(
-        "POST", f"/projects/{node.project.id}/files{path}", data=request.stream(), timeout=None
-    )
+    await node.compute.http_query("POST", f"/projects/{node.project.id}/files{path}", data=data, timeout=None)
 
 
 @router.delete(
