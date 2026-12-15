@@ -110,7 +110,8 @@ async def load_docker_image(
     image: Optional[str] = Query(
         None,
         pattern=r"^\S+$",
-        description="Tag of the image in the archive, or the repo:tag to give an imported rootfs tarball",
+        description="Name the controller pins for this image (internal: the key for the digest "
+        "translation). The archive itself carries the image name in its RepoTags.",
     ),
     digest: Optional[str] = Query(
         None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
@@ -120,26 +121,65 @@ async def load_docker_image(
     ),
 ) -> None:
     """
-    Load a Docker image into the Docker daemon from an archive stream.
+    Load a docker-save archive into the Docker daemon from a stream.
 
-    The format is detected from the head of the stream: an archive produced
-    by docker save (or an OCI image layout) is loaded, a plain rootfs
-    tarball is imported with docker import semantics. A rootfs tarball has
-    no name of its own: it is named after its id when the image query
-    parameter does not provide one.
-
-    The optional digest lets the compute remember how the local daemon
-    identifies the image the controller pushed (see Docker.load_image). The
-    import is reported as docker.image.import notifications: a started
-    event and a terminal completed or failed event, echoing the optional
-    progress_id.
+    The archive carries its own name (RepoTags): no image name is asked
+    for. A rootfs filesystem tarball is refused — it is imported instead,
+    via POST /docker/images/import with an explicit name.
     """
 
     archive_format, stream = await detect_docker_archive_format(request.stream())
-    docker_manager = Docker.instance()
+    if archive_format == ROOTFS:
+        # finish receiving the body before answering: an early response
+        # while the client is still streaming races the remaining upload
+        async for _ in stream:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This is a rootfs filesystem tarball, not a docker-save archive: "
+            "import it via POST /docker/images/import (or choose 'rootfs image' "
+            "in the upload form).",
+        )
+    await Docker.instance().load_image(stream, image=image, digest=digest)
+
+
+@router.post("/docker/images/import", status_code=status.HTTP_204_NO_CONTENT)
+async def import_docker_image(
+    request: Request,
+    image: str = Query(
+        ...,
+        pattern=DOCKER_IMAGE_NAME_PATTERN,
+        description="Repository and tag to give the imported image, e.g. ceos:4.25.1F "
+        "(a rootfs tarball carries no name of its own)",
+    ),
+    digest: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
+    ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
+) -> None:
+    """
+    Import a plain rootfs filesystem tarball into the Docker daemon from a
+    stream, with docker import semantics.
+
+    A rootfs tarball carries no name of its own, so the image name is
+    required: pass the name the node templates will reference. The import
+    is reported as docker.image.import notifications: a started event and a
+    terminal completed or failed event, echoing the optional progress_id.
+    """
+
+    archive_format, stream = await detect_docker_archive_format(request.stream())
     if archive_format != ROOTFS:
-        await docker_manager.load_image(stream, image=image, digest=digest)
-        return
+        # finish receiving the body before answering (early-response race)
+        async for _ in stream:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This is a docker-save archive and it carries its own image name: "
+            "load it via POST /docker/images/load (or choose 'docker archive' "
+            "in the upload form).",
+        )
 
     def emit(state: str, event_image: Optional[str] = None, message: Optional[str] = None) -> None:
         event = {"state": state}
@@ -153,11 +193,11 @@ async def load_docker_image(
 
     emit("started", image)
     try:
-        imported_image = await docker_manager.import_image(stream, image=image, digest=digest)
+        await Docker.instance().import_image(stream, image=image, digest=digest)
     except DockerError as e:
         emit("failed", image, str(e))
         raise
-    emit("completed", imported_image)
+    emit("completed", image)
 
 
 @router.delete("/docker/images/{image:path}", status_code=status.HTTP_204_NO_CONTENT)

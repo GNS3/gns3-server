@@ -580,63 +580,14 @@ async def test_import_image_without_digest_records_no_translation():
 
 
 @pytest.mark.asyncio
-async def test_import_image_without_name_tags_image_with_its_id():
-    """
-    A rootfs tarball carries no name: when the caller does not provide one,
-    the image is imported unnamed and then tagged "imported:<short id>".
-    """
-
-    class Content:
-        def __init__(self):
-            self._chunks = [
-                b'{"status": "sha256:cdf59c953dfbf3a5f72e9cfedae038c7317730eda818bb44e95e477492bcb373"}',
-                b"",
-            ]
-
-        async def read(self, size):
-            return self._chunks.pop(0)
-
-    import_response = MagicMock()
-    import_response.content = Content()
-
+async def test_import_image_requires_a_name():
+    # a rootfs tarball carries no name of its own: importing without one is
+    # a caller error, refused before touching the daemon
     async def tar_stream():
         yield b"rootfs-tar-bytes"
 
-    stream = tar_stream()
-    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=import_response) as mock:
-        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value={}) as query_mock:
-            imported = await Docker.instance().import_image(stream)
-    assert mock.call_args.args == ("POST", "images/create")
-    assert mock.call_args.kwargs["params"] == {"fromSrc": "-"}
-    # the daemon-assigned id becomes the name: repo "imported", tag is the
-    # short id, tagged with the full id reference
-    assert query_mock.call_args.args == (
-        "POST",
-        "images/sha256:cdf59c953dfbf3a5f72e9cfedae038c7317730eda818bb44e95e477492bcb373/tag",
-    )
-    assert query_mock.call_args.kwargs["params"] == {"repo": "imported", "tag": "cdf59c953dfb"}
-    assert imported == "imported:cdf59c953dfb"
-
-
-@pytest.mark.asyncio
-async def test_import_image_without_name_requires_a_daemon_reported_id():
-
-    class Content:
-        def __init__(self):
-            self._chunks = [b'{"status": "Importing..."}', b""]
-
-        async def read(self, size):
-            return self._chunks.pop(0)
-
-    response = MagicMock()
-    response.content = Content()
-
-    async def tar_stream():
-        yield b"rootfs-tar-bytes"
-
-    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response):
-        with pytest.raises(DockerError, match="did not report the id"):
-            await Docker.instance().import_image(tar_stream())
+    with pytest.raises(TypeError):
+        await Docker.instance().import_image(tar_stream())
 
 
 @pytest.mark.asyncio

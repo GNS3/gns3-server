@@ -64,12 +64,6 @@ CONFLICTING_CONTAINER_RE = re.compile(r"container ([0-9a-f]{12,64})\b")
 # OCI label instead.
 OCI_CREATED_LABEL = "org.opencontainers.image.created"
 
-# Images imported from a rootfs tarball without an explicit name are tagged
-# with this prefix, followed by the first characters of the id the daemon
-# assigned: the daemon image list already shows short ids, so the name and
-# the IMAGE ID column of "docker images" match by construction.
-IMPORTED_IMAGE_REPO = "imported"
-
 # The id of an image shows up in daemon status messages, for example as the
 # last message of an import: {"status": "sha256:..."}
 IMAGE_ID_RE = re.compile(r"sha256:[0-9a-f]{64}")
@@ -324,21 +318,20 @@ class DockerImagesMixin:
             await self._remember_image_id_translation(image, digest)
 
     @locking
-    async def import_image(self, stream, image=None, digest=None, progress_callback=None):
+    async def import_image(self, stream, image, digest=None, progress_callback=None):
         """
         Import a plain rootfs tarball into the Docker daemon, with the
         semantics of ``docker import``: the tarball is streamed into the
         Engine API images/create endpoint (fromSrc=-).
 
-        A rootfs tarball carries no name of its own, so when no image name
-        is given, the image is tagged "imported:<first characters of its
-        id>" after the import: unique across imports, and matching the
-        IMAGE ID column of "docker images".
+        A rootfs tarball carries no name of its own, so the image name is
+        required: it is the name the node templates will reference, and it
+        is the same on every compute the image is imported on.
 
         :param stream: An async iterable of bytes (a rootfs filesystem tarball,
             plain or gzip/bzip2/xz compressed)
         :param image: Repository and tag to give the imported image, e.g.
-            "ceos:4.25.1F". Optional: a name is generated when omitted.
+            "ceos:4.25.1F"
         :param digest: Image id reported by the controller host daemon,
             remembered as the local id's translation (see load_image).
             Optional: only the controller pushes carry one.
@@ -346,7 +339,7 @@ class DockerImagesMixin:
         :returns: the name of the imported image
         """
 
-        repo, tag = split_image_reference(image or "")
+        repo, tag = split_image_reference(image)
         params = {"fromSrc": "-"}
         if repo:
             # a tag without a repository is meaningless: both go together
@@ -357,31 +350,14 @@ class DockerImagesMixin:
         response = await self.http_query("POST", "images/create", data=stream, params=params, timeout=None)
         # The import api also streams its status via an HTTP JSON stream,
         # ending with the id of the image created on this daemon
-        image_id = await _stream_daemon_status(response, progress_callback, context="importing")
+        await _stream_daemon_status(response, progress_callback, context="importing")
 
-        if image:
-            if digest:
-                # Mirror load_image: a controller-pushed import must resolve
-                # across computes the same way a controller-pushed load does
-                await self._remember_image_id_translation(image, digest)
-            if progress_callback:
-                progress_callback("Docker image imported")
-            return image
-            if progress_callback:
-                progress_callback("Docker image imported")
-            return image
-        if not image_id:
-            raise DockerError("The Docker daemon did not report the id of the imported image")
-
-        # name the image after its id: the daemon image list shows the same
-        # short ids in its IMAGE ID column
-        image = f"{IMPORTED_IMAGE_REPO}:{image_id.split(':')[-1][:12]}"
-        repo, tag = split_image_reference(image)
-        await self.query("POST", f"images/{image_id}/tag", params={"repo": repo, "tag": tag})
-        log.info(f"Docker image '{image}' imported from a rootfs tarball ({image_id})")
-
+        if digest:
+            # Mirror load_image: a controller-pushed import must resolve
+            # across computes the same way a controller-pushed load does
+            await self._remember_image_id_translation(image, digest)
         if progress_callback:
-            progress_callback(f"Docker image imported as '{image}'")
+            progress_callback("Docker image imported")
         return image
 
     async def _remember_image_id_translation(self, image, controller_digest):
