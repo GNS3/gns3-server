@@ -348,6 +348,48 @@ async def test_export_with_images(tmpdir, project):
 
 
 @pytest.mark.asyncio
+async def test_export_images_outside_images_directory(tmpdir, project):
+    """
+    An image path that points outside the image directories is not exported
+    """
+    from gns3server.compute.qemu import Qemu
+
+    images_dir = tmpdir / "QEMU"
+    os.makedirs(str(images_dir))
+    with open(str(images_dir / "linux.qcow2"), "w+") as f:
+        f.write("IMAGE")
+    with open(str(tmpdir / "secret.txt"), "w+") as f:
+        f.write("SECRET")
+
+    topology = {
+        "topology": {
+            "nodes": [
+                {
+                    "properties": {
+                        "hda_disk_image": str(images_dir / "linux.qcow2"),
+                        "cdrom_image": str(tmpdir / "secret.txt"),
+                        "hdb_disk_image": "../secret.txt",
+                    },
+                    "node_type": "qemu",
+                }
+            ]
+        }
+    }
+    with open(os.path.join(project.path, "test.gns3"), "w+") as f:
+        json.dump(topology, f)
+
+    with aiozipstream.ZipFile() as z:
+        with patch.object(Qemu, "get_images_directory", return_value=str(images_dir)):
+            await export_project(z, project, str(tmpdir), include_images=True)
+            await write_file(str(tmpdir / "zipfile.zip"), z)
+
+    with zipfile.ZipFile(str(tmpdir / "zipfile.zip")) as myzip:
+        assert myzip.read("images/QEMU/linux.qcow2") == b"IMAGE"
+        assert not [n for n in myzip.namelist() if n.startswith("images/") and n != "images/QEMU/linux.qcow2"]
+        assert b"SECRET" not in b"".join(myzip.read(n) for n in myzip.namelist())
+
+
+@pytest.mark.asyncio
 async def test_export_keep_compute_ids(tmpdir, project):
     """
     If we want to restore the same computes we could ask to keep them
