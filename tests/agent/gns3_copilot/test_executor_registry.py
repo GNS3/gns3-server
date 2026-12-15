@@ -28,7 +28,7 @@ from gns3server.agent.gns3_copilot.executors.builtin import (
     cisco_ios_telnet,
     cisco_xr_telnet,
     gns3_arista_ceos_telnet,
-    gns3_junos_telnet,
+    gns3_cjunos_telnet,
     gns3_nokia_srl_telnet,
     gns3_vpcs_telnet,
 )
@@ -351,7 +351,7 @@ class TestJunosTelnetModule:
             device_name="JUNOS1",
             console_host="127.0.0.1",
             console_port=5000,
-            device_type="gns3_junos_telnet",
+            device_type="gns3_cjunos_telnet",
         )
 
     def test_execute_config_pushes_commits_and_exits(self, monkeypatch):
@@ -360,7 +360,7 @@ class TestJunosTelnetModule:
         conn.commit.return_value = "commit complete"
         monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
 
-        entry = gns3_junos_telnet.execute_config(self._device(), ["set system host-name JUNOS-T1"])
+        entry = gns3_cjunos_telnet.execute_config(self._device(), ["set system host-name JUNOS-T1"])
 
         assert entry == {"device_name": "JUNOS1", "status": "success", "result": "push outcommit complete"}
         conn.send_config_set.assert_called_once_with(
@@ -376,7 +376,7 @@ class TestJunosTelnetModule:
         conn.commit.side_effect = ValueError("Commit failed with the following errors:\n\nerror: check-out failed")
         monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
 
-        entry = gns3_junos_telnet.execute_config(self._device(), ["set interfaces lo0 unit 0"])
+        entry = gns3_cjunos_telnet.execute_config(self._device(), ["set interfaces lo0 unit 0"])
 
         assert entry["status"] == "failed"
         assert "check-out failed" in entry["error"]
@@ -387,7 +387,7 @@ class TestJunosTelnetModule:
         conn.send_multiline.return_value = "show out"
         monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
 
-        entry = gns3_junos_telnet.execute_show(self._device(), ["show version"])
+        entry = gns3_cjunos_telnet.execute_show(self._device(), ["show version"])
 
         assert entry == {"device_name": "JUNOS1", "status": "success", "result": "show out"}
         conn.send_multiline.assert_called_once_with(["show version"], read_timeout=60)

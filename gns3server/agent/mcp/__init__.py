@@ -2366,7 +2366,7 @@ async def device_config_send(
     template or node. Executor modules are landing per device type:
     currently 'cisco_ios_telnet' (IOS/IOL), 'gns3_vpcs_telnet' (VPCS),
     'cisco_xr_telnet' (XR/XRd), 'gns3_arista_ceos_telnet' (cEOS),
-    'gns3_nokia_srl_telnet' (SR Linux) and 'gns3_junos_telnet' (Junos)
+    'gns3_nokia_srl_telnet' (SR Linux) and 'gns3_cjunos_telnet' (Junos)
     are executable; other types fail
     with a per-device error until their
     modules are added (see GET /v3/netmiko/device_types for the current
@@ -2424,7 +2424,7 @@ async def device_show_run(
       Executor modules are landing per device type: currently
       'cisco_ios_telnet' (IOS/IOL), 'gns3_vpcs_telnet' (VPCS),
       'cisco_xr_telnet' (XR/XRd), 'gns3_arista_ceos_telnet' (cEOS),
-      'gns3_nokia_srl_telnet' (SR Linux) and 'gns3_junos_telnet'
+      'gns3_nokia_srl_telnet' (SR Linux) and 'gns3_cjunos_telnet'
       (Junos) are executable; other types
       fail with a per-device error until their modules are added.
     - Console type must be 'telnet' or 'docker_exec' (a docker_exec console

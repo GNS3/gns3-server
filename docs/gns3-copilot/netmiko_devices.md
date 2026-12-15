@@ -30,7 +30,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Huawei CE | `gns3_huawei_telnet_ce` | Huawei CloudEngine driver with no authentication |
 | Ruijie | `gns3_ruijie_telnet` | Ruijie OS enhanced driver with interactive command handling |
 | VPCS | `gns3_vpcs_telnet` | VPCS simulator driver with ANSI code stripping |
-| Juniper Junos | `gns3_junos_telnet` | Junos Evolved telnet serial console driver with state-machine login (bootstrap CLI / getty / mgd cold start) |
+| Juniper Junos | `gns3_cjunos_telnet` | Junos Evolved telnet serial console driver with state-machine login (bootstrap CLI / getty / mgd cold start) |
 | Nokia SR Linux | `gns3_nokia_srl_telnet` | SR Linux (sr_cli) telnet console driver on netmiko's native SR Linux semantics, with ANSI-tail-tolerant telnet login |
 | Arista cEOS | `gns3_arista_ceos_telnet` | cEOS docker_exec console driver; disconnect keeps the shared console session alive |
 
@@ -234,7 +234,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Infinera | `infinera_packet_telnet` | Netmiko |
 | Ipinfusion | `ipinfusion_ocnos_telnet` | Netmiko |
 | Juniper | `juniper_junos_telnet` | Netmiko |
-| Juniper Junos | `gns3_junos_telnet` | Custom ✨ (GNS3 Evolved Console) |
+| Juniper Junos | `gns3_cjunos_telnet` | Custom ✨ (GNS3 Evolved Console) |
 | Maipu (迈普) | `maipu_telnet` | Netmiko |
 | Nec | `nec_ix_telnet` | Netmiko |
 | Nokia | `nokia_sros_telnet` | Netmiko |

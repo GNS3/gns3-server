@@ -28,7 +28,7 @@
 """
 Custom Netmiko device driver for Juniper Junos devices in GNS3 emulation.
 
-This module provides the device type 'gns3_junos_telnet' for Junos nodes
+This module provides the device type 'gns3_cjunos_telnet' for Junos nodes
 whose console is a telnet serial console (GNS3 docker_exec console, e.g.
 cJunosEvolved containers). Netmiko's stock 'juniper_junos_telnet' expects
 a single fixed login flow and fails on the two-phase console behavior of
@@ -58,7 +58,7 @@ Prompt handling (JuniperBase) is inherited unchanged from Netmiko:
   semantics (``Entering configuration mode ... #`` pattern,
   ``exit configuration-mode``, "commit complete" marker).
 
-Device Type: gns3_junos_telnet
+Device Type: gns3_cjunos_telnet
 """
 
 import importlib
@@ -346,7 +346,7 @@ def register_custom_device_type() -> None:
     """
     Register the GNS3JuniperTelnet device type with Netmiko.
 
-    This function adds 'gns3_junos_telnet' to Netmiko's CLASS_MAPPER
+    This function adds 'gns3_cjunos_telnet' to Netmiko's CLASS_MAPPER
     and CLASS_MAPPER_BASE and updates the platforms lists.
 
     Note: This function is idempotent - multiple calls will only
@@ -362,8 +362,8 @@ def register_custom_device_type() -> None:
     sd = importlib.import_module("netmiko.ssh_dispatcher")
 
     # Register in both mappers
-    sd.CLASS_MAPPER_BASE["gns3_junos_telnet"] = GNS3JuniperTelnet
-    sd.CLASS_MAPPER["gns3_junos_telnet"] = GNS3JuniperTelnet
+    sd.CLASS_MAPPER_BASE["gns3_cjunos_telnet"] = GNS3JuniperTelnet
+    sd.CLASS_MAPPER["gns3_cjunos_telnet"] = GNS3JuniperTelnet
 
     # Update the static platforms lists (computed at import time)
     sd.platforms = list(sd.CLASS_MAPPER.keys())

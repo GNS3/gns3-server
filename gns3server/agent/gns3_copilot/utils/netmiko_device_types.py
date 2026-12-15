@@ -99,7 +99,7 @@ NETMIKO_DEVICE_TYPE_ALLOWLIST: tuple[NetmikoConsoleDeviceType, ...] = (
         custom=True,
     ),
     NetmikoConsoleDeviceType(
-        name="gns3_junos_telnet",
+        name="gns3_cjunos_telnet",
         note=(
             "GNS3 custom driver. Validated in GNS3 labs: Juniper Junos (cJunosEvolved) "
             "docker_exec serial console; state-machine login handles the bootstrap CLI, "

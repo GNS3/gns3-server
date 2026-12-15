@@ -37,17 +37,17 @@ class TestGNS3JuniperTelnetDriver(unittest.TestCase):
         cls.GNS3JuniperTelnet = junos_telnet.GNS3JuniperTelnet
 
     def test_device_type_registered(self):
-        """Test that gns3_junos_telnet is registered in Netmiko."""
+        """Test that gns3_cjunos_telnet is registered in Netmiko."""
         from netmiko.ssh_dispatcher import CLASS_MAPPER, CLASS_MAPPER_BASE
 
         # Check CLASS_MAPPER
-        self.assertIn("gns3_junos_telnet", CLASS_MAPPER)
-        registered_class = CLASS_MAPPER["gns3_junos_telnet"]
+        self.assertIn("gns3_cjunos_telnet", CLASS_MAPPER)
+        registered_class = CLASS_MAPPER["gns3_cjunos_telnet"]
         self.assertEqual(registered_class.__name__, self.GNS3JuniperTelnet.__name__)
 
         # Check CLASS_MAPPER_BASE
-        self.assertIn("gns3_junos_telnet", CLASS_MAPPER_BASE)
-        registered_class_base = CLASS_MAPPER_BASE["gns3_junos_telnet"]
+        self.assertIn("gns3_cjunos_telnet", CLASS_MAPPER_BASE)
+        registered_class_base = CLASS_MAPPER_BASE["gns3_cjunos_telnet"]
         self.assertEqual(registered_class_base.__name__, self.GNS3JuniperTelnet.__name__)
 
     def test_inheritance_from_juniper_base(self):
@@ -76,14 +76,14 @@ class TestGNS3JuniperTelnetDriver(unittest.TestCase):
             )
 
     def test_connect_handler_accepts_device_type(self):
-        """Test that ConnectHandler accepts gns3_junos_telnet as telnet type."""
+        """Test that ConnectHandler accepts gns3_cjunos_telnet as telnet type."""
         from netmiko.ssh_dispatcher import CLASS_MAPPER
 
         platforms = list(CLASS_MAPPER.keys())
-        self.assertIn("gns3_junos_telnet", platforms)
+        self.assertIn("gns3_cjunos_telnet", platforms)
 
         telnet_platforms = [x for x in platforms if "telnet" in x]
-        self.assertIn("gns3_junos_telnet", telnet_platforms)
+        self.assertIn("gns3_cjunos_telnet", telnet_platforms)
 
     def test_default_enter_parameter(self):
         """Test that default_enter is set to \\r\\n for telnet."""

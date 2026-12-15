@@ -21,7 +21,7 @@ Builtin executor module: Juniper Junos telnet consoles (cJunosEvolved
 docker_exec).
 
 Faithful port of the old commit-tuple path for this device type. The
-SR Linux-style wisdom split applies here too: the gns3_junos_telnet
+SR Linux-style wisdom split applies here too: the gns3_cjunos_telnet
 driver layer carries the GNS3 console specifics — the two-state
 getty/bootstrap login, the config-mode escape in session_preparation
 (shared console inherits [edit]), and the echo-race-proof timing
@@ -44,7 +44,7 @@ reproduce the XR prompt-anchor false negative.
 
 from gns3server.agent.gns3_copilot.executors import base
 
-DEVICE_TYPES = ["gns3_junos_telnet"]
+DEVICE_TYPES = ["gns3_cjunos_telnet"]
 DESCRIPTION = (
     "Juniper Junos (cJunosEvolved): configuration and read-only commands over "
     "the telnet console. Config pushes edit the candidate and are applied with "
