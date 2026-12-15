@@ -14,7 +14,7 @@ from gns3server.schemas.configurations import (
     Selection,
 )
 from gns3server.services.configurations.sets import archive
-from gns3server.services.configurations.sets.selections import SelectionStore
+from gns3server.services.configurations.sets.selections import SelectionStore, remove_node_configuration
 from gns3server.services.configurations.sets.store import StartupStore
 from gns3server.services.configurations.shared.errors import ConfigurationError
 from tests.support.configurations import configuration_project, run_concurrent_writes, save_startup
@@ -514,3 +514,31 @@ def test_a_damaged_archive_is_an_invalid_archive(monkeypatch, error):
     )
     with pytest.raises(ConfigurationError, match="invalid_configuration_archive"):
         archive.read(payload)
+
+
+def test_export_leaves_out_a_deleted_node(tmp_path):
+    kept, deleted = str(uuid4()), str(uuid4())
+    project = configuration_project(tmp_path, [(kept, "R1", "iou"), (deleted, "R2", "iou")])
+    store = StartupStore(project)
+    save_startup(store, kept, "cisco_ios_telnet", "hostname R1\n")
+    save_startup(store, deleted, "cisco_ios_telnet", "enable secret x\n")
+    del project.nodes[deleted]
+    _, payload = archive.build(project, store.read().selected, eligible={kept})
+    names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
+    assert [n for n in names if n.startswith("nodes/")] == [f"nodes/R1-{kept.replace('-', '')[:8]}.cfg"]
+    assert [str(n.node_id) for n in archive.read(payload).nodes] == [kept]
+
+
+def test_remove_node_configuration_removes_its_entries_and_choice_but_keeps_other_nodes(tmp_path):
+    kept, deleted = str(uuid4()), str(uuid4())
+    project = configuration_project(tmp_path, [(kept, "R1", "iou"), (deleted, "R2", "iou")])
+    store = StartupStore(project)
+    save_startup(store, kept, "cisco_ios_telnet", "hostname R1\n")
+    save_startup(store, deleted, "cisco_ios_telnet", "enable secret x\n")
+    choices = SelectionStore(project)
+    choices.assign_many(
+        {kept: Selection(kind="none"), deleted: Selection(kind="none")}, choices.selections()["revision"]
+    )
+    remove_node_configuration(project, deleted)
+    assert [str(n) for s in store.read().sets for n in s.nodes] == [kept]
+    assert list(choices.selections()["nodes"]) == [kept]

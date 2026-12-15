@@ -113,6 +113,36 @@ def remap_nodes(project, mapping):
         choices.remap_managed(mapping)
 
 
+def remove_node_configuration(project, node_id):
+    """Drop a deleted node from every saved set, its node choice and its markers; the two manifests change together."""
+    sets, choices = StartupStore(project), SelectionStore(project)
+    node_id = str(UUID(str(node_id)))
+    with store_lock(project):
+        document = sets.read()
+        value = choices.selections()
+        in_choices = node_id in value["nodes"]
+        if in_choices:
+            del value["nodes"][node_id]
+            value["revision"] += 1
+        if any(UUID(node_id) in s.nodes for s in document.sets):
+            kept = tuple(
+                s.model_copy(update={"nodes": {n: e for n, e in s.nodes.items() if str(n) != node_id}})
+                for s in document.sets
+            )
+            sets.write(
+                document.model_copy(update={"sets": kept}),
+                revision=document.revision,
+                assignments=value if in_choices else None,
+            )
+        elif in_choices:
+            write_json(choices.root / "selections.json", value)
+        for marker in (
+            choices.root / "managed" / f"{node_id}.json",
+            choices.root.parent / "prepared" / f"{node_id}.json",
+        ):
+            marker.unlink(missing_ok=True)
+
+
 def default_selection_changes(previous, current, assignments):
     """The node choices that move when the project default set changes or is edited.
 

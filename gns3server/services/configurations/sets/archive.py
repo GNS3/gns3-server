@@ -56,10 +56,11 @@ def _node_file(node_name, node_id, device_type, used):
     return name if name not in used else f"nodes/{stem}-{node_id.hex}.{extension}"
 
 
-def build(project, set_id, revision=None) -> tuple[str, bytes]:
+def build(project, set_id, revision=None, eligible=None) -> tuple[str, bytes]:
     """Serialize one saved set without reading or changing runtime state.
 
-    ``revision`` is the document revision the user confirmed; a later edit refuses the export.
+    ``revision`` is the document revision the user confirmed; a later edit refuses the export. ``eligible`` is the
+    editor's list of live node ids: entries of any other node (a deleted one) stay out of the archive.
     """
     document, selected = StartupStore(project).set(set_id)
     if revision is not None and document.revision != revision:
@@ -67,6 +68,8 @@ def build(project, set_id, revision=None) -> tuple[str, bytes]:
     nodes = []
     files: dict[str, bytes] = {}
     for node_id, entry in selected.nodes.items():
+        if eligible is not None and str(node_id) not in eligible:
+            continue
         node = project.nodes.get(str(node_id))
         node_name = getattr(node, "name", "") if node is not None else ""
         member = None
