@@ -825,6 +825,26 @@ class TestNodeRoutes:
         response = await client.get(f"/projects/{project.id}/nodes/{node.id}/files/../hello")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
+    async def test_post_file_rejects_an_empty_or_oversized_device_configuration(
+        self, app: FastAPI, client: AsyncClient, project: Project, compute: Compute, node: Node
+    ) -> None:
+
+        compute.http_query = AsyncioMagicMock()
+        url = app.url_path_for("post_file", project_id=project.id, node_id=node.id, file_path="startup.vpc")
+        empty = await client.post(url, content=b"")
+        assert empty.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert "empty" in empty.json()["message"]
+        too_large = await client.post(url, content=b"a" * (2 * 1024 * 1024 + 1))
+        assert too_large.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+        compute.http_query.assert_not_called()
+
+        assert (await client.post(url, content=b"ip dhcp\n")).status_code == status.HTTP_201_CREATED
+        assert compute.http_query.call_args[1]["data"] == b"ip dhcp\n"
+
+        # other node files are not device configurations and keep accepting any content
+        other = app.url_path_for("post_file", project_id=project.id, node_id=node.id, file_path="hello")
+        assert (await client.post(other, content=b"")).status_code == status.HTTP_201_CREATED
+
     async def test_node_file_writes_are_refused_on_a_frozen_project(
         self, app: FastAPI, client: AsyncClient, project: Project, compute: Compute, node: Node
     ) -> None:
