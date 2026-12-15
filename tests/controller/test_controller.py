@@ -142,6 +142,18 @@ def _write_topology_file(path, project_id, name):
         )
 
 
+def test_save_removes_iou_license_when_content_is_empty(controller, config):
+    iourc_path = os.path.join(config.settings.Server.secrets_dir, "iou_license")
+    with open(iourc_path, "w") as f:
+        f.write("license")
+
+    controller._vars_loaded = True
+    controller._iou_license_settings = {"iourc_content": "", "license_check": False}
+    controller.save()
+
+    assert not os.path.exists(iourc_path)
+
+
 @pytest.mark.asyncio
 async def test_load_project_refuses_gns3_in_projects_directory(controller, projects_dir):
     """
