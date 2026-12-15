@@ -234,3 +234,15 @@ async def test_a_direct_import_after_a_preparation_is_kept(iol):
     await service.import_native({"startup_config_content": "hostname Imported\n"})
     await service.withdraw()
     assert iol.startup_config_content == "hostname Imported\n" and iol._startup_config_dirty
+
+
+@pytest.mark.asyncio
+async def test_reset_keeps_declared_extra_files_outside_the_runtime_volumes(iol):
+    root = Path(iol.working_dir)
+    iol.extra_configs = [{"target": "/etc/lab.conf", "content": "lab=1"}]
+    iol._test_info["Mounts"].append(
+        {"Type": "bind", "Source": str(root / "configs/etc/lab.conf"), "Destination": "/etc/lab.conf", "RW": False}
+    )
+    await DockerIOLWipe(iol).reset_runtime()
+    iol.create.assert_awaited_once()
+    assert iol.extra_configs == [{"target": "/etc/lab.conf", "content": "lab=1"}]

@@ -489,3 +489,14 @@ def test_docker_network_restore_is_bounded_to_managed_file_and_stopped_node(tmp_
     with pytest.raises(ConfigurationError):
         restore_network_file(node, content)
     assert outside.read_text() == "unchanged"
+
+
+def test_docker_network_restore_allows_extra_files_except_over_the_network_file(tmp_path):
+    from gns3server.compute.configurations import restore_network_file
+
+    node = SimpleNamespace(working_dir=str(tmp_path), status="stopped", extra_configs=[{"target": "/etc/lab.conf"}])
+    restore_network_file(node, "auto eth0\n")
+    assert (tmp_path / "etc/network/interfaces").read_text() == "auto eth0\n"
+    node.extra_configs = [{"target": "/etc/network/interfaces"}]
+    with pytest.raises(ConfigurationError, match="configuration_apply_unsupported"):
+        restore_network_file(node, "replacement")

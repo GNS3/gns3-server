@@ -72,6 +72,7 @@ def qemu_node(directory):
         ("iou", ["nvram_00001", "nvram_00002", "vlan.dat-00001", "startup-config.cfg", "private-config.cfg"], {}),
         ("vpcs", ["startup.vpc"], {}),
         ("docker", ["etc/network/interfaces"], {"extra_configs": []}),
+        ("docker", ["etc/network/interfaces"], {"extra_configs": [{"target": "/etc/lab.conf", "content": "lab=1"}]}),
     ],
 )
 def test_native_wipe_is_repeatable_and_preserves_other_files(tmp_path, engine, files, properties):
@@ -132,7 +133,10 @@ def test_qemu_wipe_rejects_non_disposable_disks_without_partial_erasure(tmp_path
     assert other.read_text() == "only copy"
 
 
-@pytest.mark.parametrize("properties", [{"_gns3_init": False}, {"extra_configs": ["custom"]}])
+@pytest.mark.parametrize(
+    "properties",
+    [{"_gns3_init": False}, {"extra_configs": [{"target": "/etc/network/interfaces", "content": "custom"}]}],
+)
 def test_docker_wipe_rejects_unmanaged_configuration(tmp_path, properties):
     node = node_at(tmp_path, **{"extra_configs": [], **properties})
     with pytest.raises(ConfigurationError, match="configuration_wipe_unsupported"):
