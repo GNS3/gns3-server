@@ -29,6 +29,7 @@ from gns3server.agent.gns3_copilot.executors.builtin import (
     cisco_xr_telnet,
     gns3_arista_ceos_telnet,
     gns3_cjunos_telnet,
+    gns3_frr_telnet,
     gns3_nokia_srl_telnet,
     gns3_vpcs_telnet,
 )
@@ -284,6 +285,43 @@ class TestAristaCeosTelnetModule:
         entry = gns3_arista_ceos_telnet.execute_show(self._device(), ["show version"])
 
         assert entry == {"device_name": "cEOS1", "status": "success", "result": "show out"}
+        conn.enable.assert_called_once()
+        conn.send_multiline.assert_called_once_with(["show version"], read_timeout=60)
+        conn.disconnect.assert_called_once()
+
+
+class TestFrrTelnetModule:
+    """vtysh over the shell console: the IOS-shaped flow, no commit."""
+
+    def _device(self) -> base.DeviceTarget:
+        return base.DeviceTarget(
+            device_name="R1",
+            console_host="127.0.0.1",
+            console_port=5000,
+            device_type="gns3_frr_telnet",
+        )
+
+    def test_execute_config_success(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_config_set.return_value = "config out"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_frr_telnet.execute_config(self._device(), ["interface lo0"])
+
+        assert entry == {"device_name": "R1", "status": "success", "result": "config out"}
+        conn.enable.assert_called_once()
+        conn.send_config_set.assert_called_once_with(config_commands=["interface lo0"])
+        conn.commit.assert_not_called()  # vtysh config applies as entered
+        conn.disconnect.assert_called_once()
+
+    def test_execute_show_success(self, monkeypatch):
+        conn = MagicMock()
+        conn.send_multiline.return_value = "show out"
+        monkeypatch.setattr(base, "connect", lambda device, **extra: conn)
+
+        entry = gns3_frr_telnet.execute_show(self._device(), ["show version"])
+
+        assert entry == {"device_name": "R1", "status": "success", "result": "show out"}
         conn.enable.assert_called_once()
         conn.send_multiline.assert_called_once_with(["show version"], read_timeout=60)
         conn.disconnect.assert_called_once()
