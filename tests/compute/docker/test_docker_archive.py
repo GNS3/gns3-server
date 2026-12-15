@@ -269,6 +269,23 @@ async def test_compressed_rootfs_spread_over_tiny_chunks():
     assert replayed == gzip.compress(fake_rootfs())
 
 
+async def test_compressed_stream_whose_first_chunk_is_smaller_than_a_magic():
+    # streams may yield arbitrarily small chunks: a first chunk holding only
+    # the first gzip magic byte must not classify the stream as uncompressed
+    # and feed deflated bytes to the tar classifier
+    compressed = gzip.compress(fake_rootfs())
+    fmt, replayed = await detect(compressed, chunk_size=1)
+    assert fmt == ROOTFS
+    assert replayed == compressed
+
+
+async def test_compressed_save_archive_whose_first_chunk_is_smaller_than_a_magic():
+    compressed = gzip.compress(fake_save_archive())
+    fmt, replayed = await detect(compressed, chunk_size=1)
+    assert fmt == DOCKER_SAVE
+    assert replayed == compressed
+
+
 async def test_truncated_rootfs_falls_back_on_rootfs():
     # one filesystem entry then end of stream: still a rootfs
     content = make_tar([("./etc/", "dir", "")])

@@ -51,6 +51,11 @@ _COMPRESSION_MAGICS = (
     (b"\x28\xb5\x2f\xfd", None),  # zstd: recognized, not inspectable
 )
 
+# Magic detection must see enough of the stream to match the longest magic:
+# streams may yield arbitrarily small chunks, so the head is buffered until
+# the longest one could match before anything is classified.
+_MAX_MAGIC_LENGTH = max(len(magic) for magic, _ in _COMPRESSION_MAGICS)
+
 # Entries of a docker save archive: layer directories named by the 64 hex
 # characters of their content hash, the files stored under them, the
 # top-level <hash>.tar / <hash>.json blobs of the buildah/podman layout
@@ -222,22 +227,34 @@ async def detect_docker_archive_format(stream: AsyncIterator[bytes]) -> tuple[st
         # empty stream: keep the legacy behavior, the daemon rejects it
         return DOCKER_SAVE, _chained(head, aiterator)
 
+    # Buffer the head until the longest known magic could match: a first
+    # chunk smaller than a magic (a 1-byte gzip header byte, say) must not
+    # classify a compressed stream as uncompressed.
+    while sum(map(len, head)) < _MAX_MAGIC_LENGTH:
+        chunk = await next_chunk()
+        if chunk is None:
+            break
+
+    blob = b"".join(head)
     compression = None
     for magic, name in _COMPRESSION_MAGICS:
-        if chunk.startswith(magic):
+        if blob.startswith(magic):
             compression = name
             break
     decompressor = _make_decompressor(compression)
     classifier = _HeadClassifier()
 
     decision = None
+    # Feed the buffered head first (as one chunk — the classifier and the
+    # decompressors split byte streams transparently), then the rest.
+    pending: bytes | None = blob
     try:
-        while chunk is not None:
-            output = decompressor.decompress(chunk) if decompressor else chunk
+        while pending is not None:
+            output = decompressor.decompress(pending) if decompressor else pending
             decision = classifier.feed(output)
             if decision is not None:
                 break
-            chunk = await next_chunk()
+            pending = await next_chunk()
     except _DECOMPRESSION_ERRORS:
         pass  # corrupt or truncated stream: fall back on what was seen
 
