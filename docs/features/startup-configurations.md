@@ -440,7 +440,9 @@ unreachable or any other error).
 | QEMU linked clone | A factory reset: owned writable overlays (installed software and disk changes included), UEFI variables, vTPM state, the config disk (`config.img`, `config.zip`) and startup media. Non-linked-clone layouts and project-local base disks are refused, and so are writable disks added through the additional options (`-drive` without `readonly=on`, `snapshot=on` or `media=cdrom`, `-hda`, `-blockdev` and the like) with `configuration_extra_storage` |
 | Docker (generic Linux network file) | The saved `etc/network/interfaces` |
 | Docker FRR | `etc/frr/frr.conf` (with its `.sav` and any staged startup file) and `etc/network/interfaces`; `daemons` and `vtysh.conf` stay. FRR then starts with an empty configuration |
-| Docker with declared files (`extra_configs`), without the built-in network setup, or with a Netmiko console type other than Linux | Not supported: `configuration_wipe_unsupported` |
+| Docker without the built-in network setup, or with a Netmiko console type other than Linux | Not supported: `configuration_wipe_unsupported` |
+
+A Docker node with declared files (`extra_configs`) can be wiped and restored like any other. The operation is refused only when a declared file is mounted over the file it changes (`/etc/network/interfaces`, or the FRR configuration), because the declared file would hide the result. The declared files themselves can be downloaded as an export, but not saved as a set entry.
 
 Wipe keeps the saved sets, the per-node assignments and the ON/OFF flags: only
 the node's own runtime state is removed, and the next Start delivers the assigned
