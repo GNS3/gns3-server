@@ -1089,10 +1089,10 @@ class Node:
 
     async def _start_on_compute(self, data=None):
         """
-        The compute-side start request (IOU carries its licence along).
+        The compute-side start request (IOU carries its license along).
         """
 
-        # For IOU: we need to send the licence everytime we start a node
+        # Only for IOU: we send the license everytime the node is started
         if self.node_type == "iou":
             license_check = self._project.controller.iou_license.get("license_check", True)
             iourc_content = self._project.controller.iou_license.get("iourc_content", None)

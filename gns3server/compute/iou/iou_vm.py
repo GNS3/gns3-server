@@ -509,22 +509,20 @@ class IOUVM(KernelDatapathMixin, BaseNode):
     @iourc_content.setter
     def iourc_content(self, value):
 
+        iourc_path = os.path.join(self.temporary_directory, "iourc")
         if value:
-            # If we don't save the value in the ~/ the licence is lost at project
-            # reload
-            path = os.path.join(os.path.expanduser("~/"), ".iourc")
+            # The IOU license is sent by the controller when the IOU VM node is started.
+            # Save it in the temporary directory to be used by the IOU VM.
             try:
-                with open(path, "wb") as f:
+                with open(iourc_path, "wb") as f:
                     f.write(value.encode("utf-8"))
             except OSError as e:
-                raise IOUError(f"Could not write the iourc file {path}: {e}")
-
-            path = os.path.join(self.temporary_directory, "iourc")
+                raise IOUError(f"Could not write the iourc file {iourc_path}: {e}")
+        elif os.path.isfile(iourc_path):
             try:
-                with open(path, "wb") as f:
-                    f.write(value.encode("utf-8"))
+                os.remove(iourc_path)
             except OSError as e:
-                raise IOUError(f"Could not write the iourc file {path}: {e}")
+                raise IOUError(f"Could not remove the iourc file {iourc_path}: {e}")
 
     @property
     def license_check(self):
