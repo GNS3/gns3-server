@@ -284,6 +284,9 @@ def _export_local_image(image, zstream):
     """
 
     from ..compute import MODULES
+    from ..utils.images import images_directories
+    from ..utils.path import is_safe_path
+
     for module in MODULES:
         try:
             images_directory = module.instance().get_images_directory()
@@ -296,6 +299,13 @@ def _export_local_image(image, zstream):
             path = image
         else:
             path = os.path.join(images_directory, image)
+
+        # only export files from the image directories, never another file of the server
+        path = os.path.abspath(path)
+        allowed_directories = [images_directory] + images_directories(module._NODE_TYPE)
+        if not any(is_safe_path(path, d) for d in allowed_directories):
+            log.warning("Image '{}' is not in an image directory and is not exported".format(image))
+            continue
 
         if os.path.exists(path):
             arcname = os.path.join("images", directory, os.path.basename(image))
