@@ -297,17 +297,23 @@ class Controller:
                 "version": __version__,
             }
 
+            server_config = Config.instance().settings.Server
+            iourc_path = os.path.join(server_config.secrets_dir, "iou_license")
             if self._iou_license_settings["iourc_content"]:
-                server_config = Config.instance().settings.Server
                 os.makedirs(server_config.secrets_dir, exist_ok=True)
-                iourc_path = os.path.join(server_config.secrets_dir, "iou_license")
-
                 try:
                     with open(iourc_path, "w+") as f:
                         f.write(self._iou_license_settings["iourc_content"])
-                    log.info(f"iourc file '{iourc_path}' saved")
+                        log.info(f"iourc file '{iourc_path}' saved")
                 except OSError as e:
                     log.error(f"Cannot write IOU license file '{iourc_path}': {e}")
+            else:
+                try:
+                    if os.path.isfile(iourc_path):
+                        os.remove(iourc_path)
+                        log.info(f"iourc file '{iourc_path}' removed")
+                except OSError as e:
+                    log.error(f"Cannot remove IOU license file '{iourc_path}': {e}")
 
         try:
             os.makedirs(os.path.dirname(self._vars_file), exist_ok=True)
