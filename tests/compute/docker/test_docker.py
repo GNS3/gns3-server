@@ -819,7 +819,8 @@ async def test_install_busybox_keeps_valid_deployed(tmp_path):
     dst = os.path.join(bin_dir, "busybox")
     with open(dst, "wb") as f:
         f.write(b"\x7fELF musl fake")
-    os.chmod(dst, os.stat(dst).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    # mirror the deployed helper: world-executable by design
+    os.chmod(dst, os.stat(dst).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)  # noqa: S103
 
     async def fake_exec(*args, **kwargs):
         # the only call is the smoke test of the deployed binary

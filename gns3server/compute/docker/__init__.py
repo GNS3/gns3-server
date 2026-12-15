@@ -189,8 +189,10 @@ class Docker(DockerImagesMixin, BaseManager):
                 f"Could not extract busybox from the {Docker.BUSYBOX_IMAGE} image: "
                 f"{stderr.decode(errors='replace').strip()}"
             )
-        # keep the file's rw bits and add execute for everyone
-        os.chmod(tmp_path, os.stat(tmp_path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        # keep the file's rw bits and add execute for everyone: the busybox
+        # helper runs inside containers as whatever user the image declares
+        # (world-executable is the point, not an accident)
+        os.chmod(tmp_path, os.stat(tmp_path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)  # noqa: S103
         os.replace(tmp_path, dst_busybox)
 
     @staticmethod
