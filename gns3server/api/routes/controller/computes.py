@@ -356,37 +356,3 @@ async def dynamips_autoidlepc(compute_id: Union[str, UUID], auto_idle_pc: schema
 
     controller = Controller.instance()
     return await controller.autoidlepc(str(compute_id), auto_idle_pc.platform, auto_idle_pc.image, auto_idle_pc.ram)
-
-
-@router.get("/{compute_id}/{emulator}/{endpoint_path:path}", deprecated=True)
-async def forward_get(compute_id: Union[str, UUID], emulator: str, endpoint_path: str) -> Any:
-    """
-    Forward a GET request to a compute.
-    Read the full compute API documentation for available routes.
-    """
-
-    compute = Controller.instance().get_compute(str(compute_id))
-    result = await compute.forward("GET", emulator, endpoint_path)
-    return result
-
-
-@router.post("/{compute_id}/{emulator}/{endpoint_path:path}", deprecated=True)
-async def forward_post(compute_id: Union[str, UUID], emulator: str, endpoint_path: str, compute_data: dict) -> Any:
-    """
-    Forward a POST request to a compute.
-    Read the full compute API documentation for available routes.
-    """
-
-    compute = Controller.instance().get_compute(str(compute_id))
-    return await compute.forward("POST", emulator, endpoint_path, data=compute_data)
-
-
-@router.put("/{compute_id}/{emulator}/{endpoint_path:path}", deprecated=True)
-async def forward_put(compute_id: Union[str, UUID], emulator: str, endpoint_path: str, compute_data: dict) -> Any:
-    """
-    Forward a PUT request to a compute.
-    Read the full compute API documentation for available routes.
-    """
-
-    compute = Controller.instance().get_compute(str(compute_id))
-    return await compute.forward("PUT", emulator, endpoint_path, data=compute_data)
