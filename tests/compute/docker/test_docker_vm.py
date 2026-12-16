@@ -30,6 +30,7 @@ from gns3server.compute.compute_error import ComputeError
 from gns3server.compute.docker import Docker
 from gns3server.compute.docker.docker_error import DockerError, DockerHttp404Error
 from gns3server.compute.docker.docker_vm import _SEED_EMPTY, _SEED_NOT_IN_IMAGE, _SEED_SEEDED, DockerVM
+from gns3server.compute.docker.vendor_docker_vm import VendorDockerVM
 from gns3server.compute.error import ImageMissingError
 from gns3server.compute.ubridge.ubridge_error import UbridgeNamespaceError
 from gns3server.config import Config
@@ -83,6 +84,40 @@ async def mock_volume_seeding():
 # the real seeding code re-bind this capture over the mock.
 _real_create_seed_container = DockerVM._create_seed_container
 _real_seed_volume_from_container = DockerVM._seed_volume_from_container
+
+
+# --- vendor-only GNS3_* knobs are refused on standard nodes ---
+
+
+@pytest.mark.asyncio
+async def test_standard_node_refuses_vendor_only_knobs(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                environment="FOO=bar\nGNS3_DEVICES=/dev/fuse\nGNS3_SHM_SIZE=1024",
+            )
+            with pytest.raises(DockerError, match="vendor-only knobs"):
+                await vm.create()
+
+
+@pytest.mark.asyncio
+async def test_standard_node_refuses_skip_init(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", environment="GNS3_SKIP_INIT=1"
+            )
+            with pytest.raises(DockerError, match="GNS3_SKIP_INIT"):
+                await vm.create()
 
 
 def test_json(vm, compute_project):
@@ -299,11 +334,25 @@ async def test_create_applies_env_host_config(compute_project, manager):
         "GNS3_EVIL=should-be-dropped\n"  # GNS3_ -> never forwarded as env
         "FOO=bar"  # normal var -> forwarded
     )
-    response = {"Id": "e90e34656806", "Warnings": []}
+    # the knobs are vendor-class-only: run the HostConfig plumbing on a
+    # vendor node (XRd consumes them exactly this way)
+    response = {
+        "Id": "e90e34656806",
+        "Warnings": [],
+        "Config": {"Entrypoint": None, "Cmd": [], "Volumes": None},
+    }
 
     with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
         with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
-            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu", environment=environment)
+            vm = VendorDockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                console_type="docker_exec",
+                environment=environment,
+            )
             await vm.create()
             data = mock.call_args[1]["data"]
             host_config = data["HostConfig"]
@@ -3328,15 +3377,28 @@ async def test_create_env_trailing_comma_still_parsed(compute_project, manager):
     """
     A trailing comma (environment composed from comma-separated lists) must
     not silently disable the knobs — the base parser strips it like the
-    vendor parser does.
+    vendor parser does. GNS3_SHM_SIZE is vendor-class-only, so the plumbing
+    runs on a vendor node.
     """
 
     environment = "GNS3_MASK_UDEV=1,\nGNS3_SHM_SIZE=256,"
-    response = {"Id": "e90e34656806", "Warnings": []}
+    response = {
+        "Id": "e90e34656806",
+        "Warnings": [],
+        "Config": {"Entrypoint": None, "Cmd": [], "Volumes": None},
+    }
 
     with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
         with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
-            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu", environment=environment)
+            vm = VendorDockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                console_type="docker_exec",
+                environment=environment,
+            )
             await vm.create()
             host_config = mock.call_args[1]["data"]["HostConfig"]
             assert host_config["ShmSize"] == 256 * 1024 * 1024

@@ -79,6 +79,30 @@ _SEED_NOT_IN_IMAGE = "not_in_image"  # the image provides nothing at the volume 
 _SEED_EMPTY = "empty"  # starts empty, but the image may still provide it
 
 
+# GNS3_* environment knobs honored only by vendor-class nodes (VendorDockerVM
+# and its IOL subclass; the class is selected by console_type=docker_exec or
+# the GNS3_UNIX_SOCKET_NIO= / GNS3_IOL_RUNNER= markers -- see
+# utils/docker_node_type.py). A standard node carrying any of them is refused
+# at create time instead of silently ignoring the entry. GNS3_SYSCTLS and the
+# GNS3_MASK_* knobs stay available to every class (the official FRR appliance,
+# a standard node, consumes GNS3_SYSCTLS); GNS3_UNIX_SOCKET_NIO and
+# GNS3_IOL_RUNNER are not in this set because they are class markers, not
+# knobs.
+_VENDOR_ONLY_ENV_KNOBS = frozenset(
+    {
+        "GNS3_SHM_SIZE",
+        "GNS3_DEVICES",
+        "GNS3_SKIP_INIT",
+        "GNS3_INTERFACE_NAMES",
+        "GNS3_RAISE_INTERFACES",
+        "GNS3_CONSOLE_CMD",
+        "GNS3_CONSOLE_RESIZE",
+        "GNS3_UNIX_SOCKET_DIR",
+        "GNS3_STOP_TIMEOUT",
+    }
+)
+
+
 class DockerVM(DockerKernelDatapathMixin, BaseNode):
     """
     Docker container implementation.
@@ -422,6 +446,10 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
     def host_bind_targets(self):
         """Container paths mounted directly from a host path via extra_volumes host binds."""
         return [bind.target for bind in self._host_binds]
+
+    # False on the plain class: the vendor-only GNS3_* environment knobs are
+    # refused here at create (see _VENDOR_ONLY_ENV_KNOBS).
+    _is_vendor_vm = False
 
     @property
     def privileged(self):
@@ -1398,6 +1426,24 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         # when set, so ordinary nodes keep the default Docker behaviour.
         # GNS3_SYSCTLS (parsed below) follows the same native-HostConfig-key
         # pattern: entries collected here, applied once after the loop.
+        # Vendor-only GNS3_* knobs on a standard node used to be silently
+        # ignored, which read as an image failure; refuse them outright
+        # instead. Vendor and IOL nodes consume them (XRd needs GNS3_DEVICES
+        # for /dev/fuse and a /dev/shm above the 64 MB Docker default).
+        if self._environment and not self._is_vendor_vm:
+            offenders = sorted(
+                {
+                    line.strip().rstrip(",").split("=", 1)[0]
+                    for line in self._environment.splitlines()
+                    if line.strip().rstrip(",").split("=", 1)[0] in _VENDOR_ONLY_ENV_KNOBS
+                }
+            )
+            if offenders:
+                raise DockerError(
+                    f"Environment keys {', '.join(offenders)} are vendor-only knobs and are refused "
+                    "on standard Docker nodes: they apply to vendor nodes (console_type=docker_exec, "
+                    "or the GNS3_UNIX_SOCKET_NIO= / GNS3_IOL_RUNNER= markers)"
+                )
         sysctls = {}
         if self._environment:
             for line in self._environment.splitlines():

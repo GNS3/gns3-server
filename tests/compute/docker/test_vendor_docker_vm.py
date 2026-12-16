@@ -207,6 +207,31 @@ def test_env_console_cmd_default_none(compute_project, manager):
 
 
 @pytest.mark.asyncio
+async def test_vendor_node_applies_shm_and_devices(compute_project, manager):
+
+    # GNS3_SHM_SIZE / GNS3_DEVICES are vendor-class knobs: applied as native
+    # HostConfig keys at create time (XRd consumes them exactly this way).
+    response = _create_response(None, entrypoint=["/init"])
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "srlinux"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = VendorDockerVM(
+                "srlinux-1",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "srlinux:latest",
+                console_type="docker_exec",
+                environment="GNS3_SHM_SIZE=1024\nGNS3_DEVICES=/dev/fuse",
+            )
+            await vm.create()
+            host_config = mock.call_args[1]["data"]["HostConfig"]
+            assert host_config["ShmSize"] == 1024 * 1024 * 1024
+            assert host_config["Devices"] == [
+                {"PathOnHost": "/dev/fuse", "PathInContainer": "/dev/fuse", "CgroupPermissions": "rwm"}
+            ]
+
+
+@pytest.mark.asyncio
 async def test_create_skip_init_omits_init_sh(compute_project, manager):
 
     response = _create_response(None, entrypoint=["/init"])

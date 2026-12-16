@@ -58,6 +58,11 @@ graph TB
 
 ## Mechanisms added (all generic, XRd is just the first consumer)
 
+Every knob below is honored by **vendor-class** nodes (classification key:
+`console_type: "docker_exec"`; see the applicability matrix in
+[docker-exec-console.md](./docker-exec-console.md)) — `GNS3_SYSCTLS` and the
+`GNS3_MASK_*` entries stay available to every class.
+
 | Mechanism | Interface | Effect | Where |
 |-----------|-----------|--------|-------|
 | shm size | `GNS3_SHM_SIZE=1024` (MB) in `environment` | native `HostConfig.ShmSize` at create time — works with or without init.sh | `docker_vm.py` `create()` |

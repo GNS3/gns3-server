@@ -115,6 +115,10 @@ class VendorDockerVM(DockerVM):
         # takes effect on the next (re)create instead of the next reload.
         self._parse_vendor_environment()
 
+    # Vendor nodes parse and honor the vendor-only GNS3_* environment knobs
+    # (see _VENDOR_ONLY_ENV_KNOBS in docker_vm); standard nodes refuse them.
+    _is_vendor_vm = True
+
     def _parse_vendor_environment(self):
         """
         (Re)parse the GNS3_* knobs from the current ``environment`` value,

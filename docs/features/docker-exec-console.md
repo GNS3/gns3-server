@@ -35,9 +35,26 @@ they let a vendor NOS run as a first-class GNS3 Docker router node.
 
 All are read from the node's `environment` field. Entries prefixed with
 `GNS3_` are **not** forwarded into the container (existing GNS3 behaviour), so
-they stay host-side configuration. The console-relevant ones (the full vendor
-set, incl. `GNS3_SHM_SIZE` / `GNS3_DEVICES` / `GNS3_MASK_UDEV` /
-`GNS3_STOP_TIMEOUT`, is documented in [vendor-nos-xrd.md](./vendor-nos-xrd.md)):
+they stay host-side configuration.
+
+### Which knobs apply to which node class
+
+The node class is selected once at creation time
+(`gns3server/utils/docker_node_type.py`): `console_type: "docker_exec"`
+selects the **vendor** class, an `GNS3_IOL_RUNNER=` environment entry selects
+**iol**, a `GNS3_UNIX_SOCKET_NIO=` environment entry also selects **vendor**,
+and everything else is **standard**. Toggling a marker on an existing node
+takes effect after the project is reloaded.
+
+| Knobs | Honored by |
+|-------|------------|
+| `GNS3_SHM_SIZE`, `GNS3_DEVICES` | **vendor** (and iol) only — refused on standard nodes at create. XRd needs `/dev/fuse` and a `/dev/shm` above the Docker default; the official XRd appliance is a vendor node, and standard nodes never had a legitimate consumer |
+| `GNS3_SKIP_INIT`, `GNS3_INTERFACE_NAMES`, `GNS3_RAISE_INTERFACES`, `GNS3_CONSOLE_CMD`, `GNS3_CONSOLE_RESIZE`, `GNS3_UNIX_SOCKET_DIR`, `GNS3_STOP_TIMEOUT` | **vendor** only — refused on standard nodes |
+| `GNS3_SYSCTLS`, `GNS3_MASK_UDEV`, `GNS3_MASK_SYSTEMD` | every class (the official FRR appliance is a standard node and consumes `GNS3_SYSCTLS`) |
+| `GNS3_IOL_MEMORY`, `GNS3_IOL_STARTUP_CONFIG` | **iol** only — see [iol-runner-docker.md](./iol-runner-docker.md) |
+
+The console-relevant knobs (the full vendor set, incl. the XRd mechanisms in
+[vendor-nos-xrd.md](./vendor-nos-xrd.md)):
 
 | Variable | Purpose |
 |----------|---------|
