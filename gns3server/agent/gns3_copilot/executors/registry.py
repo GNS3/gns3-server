@@ -48,7 +48,7 @@ class ExecutorNotFoundError(LookupError):
 
     def __init__(self, device_type: str):
         super().__init__(
-            f"no executor module registered for device type '{device_type}' (see the device_executors plugin directory)"
+            f"no executor module registered for device type '{device_type}' (builtin modules live in gns3server/agent/gns3_copilot/executors/builtin/)"
         )
 
 
