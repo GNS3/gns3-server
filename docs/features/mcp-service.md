@@ -109,7 +109,7 @@ Which tools a session sees depends on who authenticated. Two layers decide:
 
 A superadmin skips both layers and always sees every tool. When the privilege lookup itself fails (for example the database is unreachable), tools stay visible and the REST endpoints decide: visibility filtering is an experience layer, not the authority.
 
-Seven tools declare no privilege, so every authenticated user sees them: `project_list`, `user_privileges`, `user_quotas`, `compute_images`, `server_version`, `device_skill_get`, `injection_skill_get`. This explains a common surprise: the built-in `Administrators` and `Users` groups are created without privileges (`gns3server/db/models/users.py`), so a brand-new regular user starts with exactly these seven tools. Give the group a role to widen the set.
+Six tools declare no privilege, so every authenticated user sees them: `project_list`, `user_privileges`, `user_quotas`, `server_version`, `device_skill_get`, `injection_skill_get`. This explains a common surprise: the built-in `Administrators` and `Users` groups are created without privileges (`gns3server/db/models/users.py`), so a brand-new regular user starts with exactly these six tools. Give the group a role to widen the set.
 
 ```mermaid
 flowchart LR
@@ -145,7 +145,7 @@ Changes (privileges granted or revoked, whitelist edited, group membership) reac
 
 ## Available Tools
 
-**90 tools** across 13 categories:
+**89 tools** across 13 categories:
 
 ### Project (15)
 
@@ -232,13 +232,12 @@ Changes (privileges granted or revoked, whitelist edited, group membership) reac
 | `template_update` | Update a template |
 | `template_delete` | Delete a template |
 
-### Compute (3)
+### Compute (2)
 
 | Tool | Description |
 |------|-------------|
 | `compute_list` | List registered remote computes |
 | `compute_get` | Get compute details (requires UUID) |
-| `compute_images` | List emulator images on a compute |
 
 ### Snapshot (4)
 

@@ -48,16 +48,6 @@ def get_compute_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dic
     return conn.http_call("get", f"{conn.base_url}/computes/{compute_id}").json()
 
 
-def get_compute_images_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
-    emulator = params.get("emulator")
-    compute_id = params.get("compute_id") or "local"
-    if not emulator:
-        return {"error": "emulator is required (e.g. qemu, iou, docker)"}
-    conn = _get_connector(gns3_ctx)
-    images = conn.http_call("get", f"{conn.base_url}/computes/{compute_id}/{emulator}/images").json()
-    return {"images": images, "count": len(images)}
-
-
 COMPUTE_TOOLS = [
     {
         "name": "list_computes",
@@ -75,18 +65,5 @@ COMPUTE_TOOLS = [
             },
         },
         "handler": get_compute_handler,
-    },
-    {
-        "name": "get_compute_images",
-        "description": "List available images for an emulator on a compute node",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "emulator": {"type": "string", "description": "Emulator type (e.g. qemu, iou, docker)"},
-                "compute_id": {"type": "string", "description": "Compute ID (default: local)"},
-            },
-            "required": ["emulator"],
-        },
-        "handler": get_compute_images_handler,
     },
 ]

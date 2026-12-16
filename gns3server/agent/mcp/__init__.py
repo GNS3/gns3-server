@@ -109,7 +109,6 @@ from .appliances import (
 )
 from .computes import (
     get_compute_handler,
-    get_compute_images_handler,
     list_computes_handler,
 )
 from .console_exec import DEFAULT_TIMEOUT_S, DIRECT_LINES, FULL_LINES, MAX_TIMEOUT_S, console_exec
@@ -1322,31 +1321,6 @@ async def compute_get(
     for a registered remote compute.
     """
     return await asyncio.to_thread(_run_handler_sync, get_compute_handler, {"compute_id": compute_id})
-
-
-@mcp.tool()
-async def compute_images(
-    emulator: Annotated[str, Field(description="Emulator type (e.g. qemu, iou, docker)")],
-    compute_id: Annotated[
-        str,
-        Field(
-            description="Compute ID: 'local' (default) for the built-in local compute, or a compute UUID from compute_list"
-        ),
-    ] = "local",
-) -> list[dict[str, Any]]:
-    """List available images for an emulator on a compute node.
-
-    Accepts 'local' for the built-in local compute or a UUID from compute_list
-    for a registered remote compute.
-    """
-    return await asyncio.to_thread(
-        _run_handler_sync,
-        get_compute_images_handler,
-        {
-            "emulator": emulator,
-            "compute_id": compute_id,
-        },
-    )
 
 
 # ── Node file tools ────────────────────────────────────────────────────

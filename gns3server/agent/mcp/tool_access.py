@@ -147,7 +147,6 @@ TOOL_SPECS: dict[str, FrozenSet[str]] = {
     # computes, images, server info
     "compute_list": frozenset({"Compute.Audit"}),
     "compute_get": frozenset({"Compute.Audit"}),
-    "compute_images": frozenset(),
     "image_list": frozenset({"Image.Audit"}),
     "image_get": frozenset({"Image.Audit"}),
     "image_install": frozenset({"Image.Allocate"}),

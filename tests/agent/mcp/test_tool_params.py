@@ -87,7 +87,6 @@ HANDLER_FILES = {
     "delete_template_handler": "templates.py",
     "list_computes_handler": "computes.py",
     "get_compute_handler": "computes.py",
-    "get_compute_images_handler": "computes.py",
     "get_snapshots_handler": "snapshots.py",
     "create_snapshot_handler": "snapshots.py",
     "delete_snapshot_handler": "snapshots.py",

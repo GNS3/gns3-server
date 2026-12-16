@@ -980,22 +980,6 @@ class TestCompute:
             url = conn.http_call.call_args[0][1]
             assert url.endswith("/computes/4fcfb6b5-5b0b-4f43-bd5e-e8ae2a69c8e6")
 
-    def test_images_local_by_default(self, ctx):
-        from gns3server.agent.mcp.computes import get_compute_images_handler
-
-        with patch(f"{BASE}.{self.mod}._get_connector") as m:
-            conn = _mock_conn(["img1.qcow2"])
-            m.return_value = conn
-            result = get_compute_images_handler({"emulator": "qemu"}, ctx)
-            assert result["count"] == 1
-            url = conn.http_call.call_args[0][1]
-            assert url.endswith("/computes/local/qemu/images")
-
-    def test_images_requires_emulator(self, ctx):
-        from gns3server.agent.mcp.computes import get_compute_images_handler
-
-        assert "error" in get_compute_images_handler({}, ctx)
-
 
 # ── Marker (traffic-insight) ────────────────────────────────────────────
 
