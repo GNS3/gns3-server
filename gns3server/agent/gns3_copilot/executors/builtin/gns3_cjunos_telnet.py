@@ -25,14 +25,14 @@ SR Linux-style wisdom split applies here too: the gns3_cjunos_telnet
 driver layer carries the GNS3 console specifics — the two-state
 getty/bootstrap login, the config-mode escape in session_preparation
 (shared console inherits [edit]), and the echo-race-proof timing
-commit with marker validation — and the module drives it with the
-runner's three-step flow:
+commit — and the module drives it with the runner's three-step flow:
 
 * push into the candidate with exit_config_mode=False (a stock exit
   would trip the uncommitted-changes confirm),
-* apply with commit() — the driver reads back timing-based until the
-  'commit complete' marker and raises ValueError on a failure marker,
-  which becomes this device's failed entry,
+* apply with commit() — the driver reads back timing-based until a
+  terminal text (the 'commit complete' marker or the device's error
+  text) and returns the transcript; the commit outcome is data in the
+  output for the caller to judge, never a tool-level verdict,
 * leave [edit] via 'exit configuration-mode' (auto-answers the
   uncommitted-changes confirm should one ever appear).
 

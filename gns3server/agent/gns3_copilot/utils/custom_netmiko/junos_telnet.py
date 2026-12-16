@@ -161,11 +161,18 @@ class GNS3JuniperTelnet(JuniperBase):
         ``(?:base_prompt|[>#]\\s*$)`` whose base_prompt alternative is
         NOT anchored — the command echo (``admin@re0# commit``) matches
         it instantly, so on a slow console the read returns before mgd
-        finished and the "commit complete" marker is missing. Over
-        docker_exec consoles this raced intermittently. This override
-        keeps the parent's command-string construction but reads back
-        with read_channel_timing (wait-for-quiet), which is echo-race
-        free, then validates the commit marker.
+        finished and the transcript is truncated. Over docker_exec
+        consoles this raced intermittently. This override keeps the
+        parent's command-string construction but reads back with
+        read_channel_timing (wait-for-quiet), which is echo-race free.
+
+        The loop is a stop-reading criterion, not a verdict: reading
+        ends when a terminal text shows up (the commit marker, or an
+        error text), or the hard deadline passes. The returned
+        transcript carries the outcome — "commit complete" or the
+        device's error text — and interpreting it is the caller's
+        business, exactly like any other command's output (the SR
+        Linux commit() follows the same contract).
         """
         # Command-string construction mirrors JuniperBase.commit()
         command_string = "commit"
@@ -189,11 +196,12 @@ class GNS3JuniperTelnet(JuniperBase):
 
         output = self.config_mode()
         self.write_channel(command_string + self.RETURN)
-        # Loop reads until the commit marker (or an explicit device error)
-        # shows up, or the hard deadline passes. A single wait-for-quiet
+        # Loop reads until a terminal text (the commit marker, or an
+        # error text) shows up, or the hard deadline passes — a
+        # stop-reading criterion, not a verdict. A single wait-for-quiet
         # read is not enough: when mgd is busy the 2s quiet window can
-        # elapse BEFORE "commit complete" is printed, which would flag a
-        # successful commit as failed.
+        # elapse BEFORE "commit complete" is printed. The transcript is
+        # returned as-is either way.
         deadline = time.monotonic() + max(float(read_timeout), 60.0)
         while time.monotonic() < deadline:
             output += self.read_channel_timing(read_timeout=read_timeout, last_read=2.0)
@@ -201,8 +209,6 @@ class GNS3JuniperTelnet(JuniperBase):
                 break
             time.sleep(1.0)
 
-        if commit_marker not in output:
-            raise ValueError(f"Commit failed with the following errors:\n\n{output}")
         return output
 
     def _login_write(self, data: str) -> None:

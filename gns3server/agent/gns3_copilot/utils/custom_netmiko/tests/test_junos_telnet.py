@@ -334,18 +334,13 @@ class TestGNS3JuniperTelnetCommit(unittest.TestCase):
         self.assertIn("commit complete", out)
         instance.write_channel.assert_called_once_with("commit\r\n")
 
-    def test_commit_race_output_still_verified(self):
-        """Echo-only readback (the slow-console race) -> ValueError raised."""
-        instance = self._make("commit\n\n[edit]\nadmin@re0# commit \n")
-        with self.assertRaises(ValueError):
-            instance.commit()
-
-    def test_commit_failure_raises(self):
-        """Device commit error -> ValueError with the device text."""
-        instance = self._make("error: configuration check-out failed\n")
-        with self.assertRaises(ValueError) as ctx:
-            instance.commit()
-        self.assertIn("configuration check-out failed", str(ctx.exception))
+    def test_commit_failure_returns_transcript(self):
+        """Device commit error -> the transcript is returned as-is; the
+        outcome is data for the caller, never a tool-side verdict."""
+        instance = self._make("error: commit failed: daemon file propagation failed\n\n[edit]\nadmin@re0# \n")
+        out = instance.commit()
+        self.assertIn("commit failed", out)
+        self.assertIn("admin@re0#", out)
 
     def test_commit_marker_arrives_late(self):
         """mgd busy: first reads return quiet/echo only, marker arrives later
@@ -363,7 +358,7 @@ class TestGNS3JuniperTelnetCommit(unittest.TestCase):
         self.assertIn("commit complete", out)
 
     def test_commit_check_uses_marker(self):
-        """commit check -> sends 'commit check', validates check marker."""
+        """commit check -> sends 'commit check', stops on the check marker."""
         instance = self._make("configuration check succeeds\n")
         out = instance.commit(check=True)
         self.assertIn("configuration check succeeds", out)
