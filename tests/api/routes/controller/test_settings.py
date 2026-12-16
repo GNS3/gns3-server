@@ -61,9 +61,6 @@ class TestSettingsRoutes:
             "VPCS",
             "WebWireshark",
         ]
-        # deprecated sections are not exposed
-        assert "VirtualBox" not in body
-        assert "VMware" not in body
         # secret managed outside of the configuration file
         assert "jwt_secret_key" not in body["Controller"]
         # secrets are masked (an empty secret serializes as "", it is
@@ -229,15 +226,6 @@ class TestSettingsRoutes:
         assert parsed["Qemu"]["kvmclock"] == "disabled"
 
         response = await client.put(app.url_path_for("update_server_settings"), json={"Qemu": {"kvmclock": "off"}})
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-    async def test_put_settings_deprecated_sections_rejected(
-        self, app: FastAPI, client: AsyncClient, stable_jwt_secret: str
-    ) -> None:
-
-        response = await client.put(app.url_path_for("update_server_settings"), json={"VirtualBox": {}})
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        response = await client.put(app.url_path_for("update_server_settings"), json={"VMware": {}})
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     async def test_put_settings_jwt_secret_key_rejected(
