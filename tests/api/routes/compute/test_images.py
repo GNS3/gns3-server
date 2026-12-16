@@ -163,6 +163,27 @@ class TestImagesRoutes:
             # the tag and the digest pinned by the controller reach the manager
             assert mock.call_args[1] == {"image": "gns3/frr:latest", "digest": digest}
 
+    async def test_load_docker_image_emits_progress_events(self, app: FastAPI, compute_client: AsyncClient) -> None:
+        # the load endpoint reports started and completed events too, echoing
+        # the progress_id; the archive carries its own name, so the events
+        # only carry an image when the controller passed its name pin
+        with asyncio_patch("gns3server.compute.docker.Docker.load_image") as load_mock:
+            with asyncio_patch("gns3server.compute.notification_manager.NotificationManager.emit") as emit_mock:
+                response = await compute_client.post(
+                    app.url_path_for("compute:load_docker_image"),
+                    params={"progress_id": "up42"},
+                    content=b"docker-save-tar-bytes",
+                )
+                assert response.status_code == status.HTTP_204_NO_CONTENT
+                load_mock.assert_called_once()
+                assert [(c.args[0], c.args[1]["state"]) for c in emit_mock.call_args_list] == [
+                    ("docker.image.load", "started"),
+                    ("docker.image.load", "completed"),
+                ]
+                assert "image" not in emit_mock.call_args_list[0].args[1]
+                completed = emit_mock.call_args_list[-1].args[1]
+                assert completed["progress_id"] == "up42"
+
     async def test_load_docker_image_refuses_rootfs_tarball(self, app: FastAPI, compute_client: AsyncClient) -> None:
         # a rootfs filesystem tarball (here xz compressed, like the cEOS
         # distribution) is not a docker-save archive: the endpoint refuses it

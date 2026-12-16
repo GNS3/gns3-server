@@ -268,7 +268,8 @@ async def docker_load_image(
     The archive carries its own name (RepoTags): no image name is asked
     for. A rootfs filesystem tarball is refused — import it instead via
     POST /computes/{compute_id}/docker/images/import with an explicit
-    name.
+    name. The load is reported as docker.image.load notifications on
+    the controller notification stream, echoing the optional progress_id.
 
     Required privilege: Compute.Modify
     """

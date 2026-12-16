@@ -125,7 +125,9 @@ async def load_docker_image(
 
     The archive carries its own name (RepoTags): no image name is asked
     for. A rootfs filesystem tarball is refused — it is imported instead,
-    via POST /docker/images/import with an explicit name.
+    via POST /docker/images/import with an explicit name. The load is
+    reported as docker.image.load notifications: a started event and a
+    terminal completed or failed event, echoing the optional progress_id.
     """
 
     archive_format, stream = await detect_docker_archive_format(request.stream())
@@ -140,7 +142,24 @@ async def load_docker_image(
             "import it via POST /docker/images/import (or choose 'rootfs image' "
             "in the upload form).",
         )
-    await Docker.instance().load_image(stream, image=image, digest=digest)
+
+    def emit(state: str, event_image: Optional[str] = None, message: Optional[str] = None) -> None:
+        event = {"state": state}
+        if event_image is not None:
+            event["image"] = event_image
+        if message is not None:
+            event["message"] = message
+        if progress_id is not None:
+            event["progress_id"] = progress_id
+        NotificationManager.instance().emit("docker.image.load", event)
+
+    emit("started", image)
+    try:
+        await Docker.instance().load_image(stream, image=image, digest=digest)
+    except DockerError as e:
+        emit("failed", image, str(e))
+        raise
+    emit("completed", image)
 
 
 @router.post("/docker/images/import", status_code=status.HTTP_204_NO_CONTENT)
