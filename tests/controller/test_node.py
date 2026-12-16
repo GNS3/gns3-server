@@ -187,14 +187,14 @@ def test_name(compute, project):
     assert node.name == "PC2"
 
 
-def test_vmname(compute, project):
+def test_additional_properties(compute, project):
     """
     Additionnal properties should be add to the properties
     field
     """
 
-    node = Node(project, compute, "PC", node_id=str(uuid.uuid4()), node_type="virtualbox", vmname="test")
-    assert node.properties["vmname"] == "test"
+    node = Node(project, compute, "PC", node_id=str(uuid.uuid4()), node_type="qemu", ram=512)
+    assert node.properties["ram"] == 512
 
 
 def test_empty_properties(compute, project):
@@ -202,7 +202,7 @@ def test_empty_properties(compute, project):
     Empty properties need to be ignored
     """
     node = Node(
-        project, compute, "PC", node_id=str(uuid.uuid4()), node_type="virtualbox", aa="", bb=None, category=2, cc="xx"
+        project, compute, "PC", node_id=str(uuid.uuid4()), node_type="qemu", aa="", bb=None, category=2, cc="xx"
     )
     assert "aa" not in node.properties
     assert "bb" not in node.properties

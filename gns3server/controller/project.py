@@ -2530,7 +2530,6 @@ class Project:
                 os.path.dirname(path),
                 keep_compute_ids=True,
                 include_snapshots=True,
-                allow_all_nodes=True,
             )
             log.info(f"Exporting project to '{path}'")
             async with aiofiles.open(path, "wb") as f:

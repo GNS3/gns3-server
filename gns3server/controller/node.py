@@ -229,7 +229,7 @@ class Node:
         :returns: Boolean True if the node is always running
         like ethernet switch
         """
-        return self.node_type not in ("qemu", "docker", "dynamips", "vpcs", "vmware", "virtualbox", "iou")
+        return self.node_type not in ("qemu", "docker", "dynamips", "vpcs", "iou")
 
     @property
     def id(self):
@@ -946,8 +946,6 @@ class Node:
                 "bios_image",
                 "initrd",
                 "kernel_image",
-                # VMware-specific fields
-                "vmx_path",
             }
 
             for field in image_path_fields:
