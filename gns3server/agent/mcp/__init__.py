@@ -39,6 +39,7 @@ from urllib.parse import parse_qs
 from uuid import UUID
 
 import bcrypt
+import requests
 from fastapi import APIRouter
 from fastapi.responses import Response
 from mcp.server.mcpserver import MCPServer
@@ -445,21 +446,33 @@ def _gns3_ctx() -> dict[str, Any]:
 
 
 def _run_handler_sync(handler, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """Run a synchronous Gns3Connector handler in a thread."""
+    """Run a synchronous Gns3Connector handler in a thread.
+
+    Transport failures (connection refused, read timeout, HTTP error
+    status — every requests.RequestException) come back as an in-band
+    ``{"error": ...}`` result instead of escaping as an exception the
+    mcpserver framework would wrap into a bare "Error executing tool
+    ..." with the actionable facts (host, URL, reason) buried in the
+    server log. The tool result is the only channel the AI reads, so
+    the failure facts must be in it (upstream issue #3315).
+    """
     ctx = _gns3_ctx()
 
     def run(h, p):
         return h(p, ctx)
 
-    # Name-shaped project_id/node_id values become UUIDs before the handler
-    # runs; a name that matches nothing fails fast with the known names.
-    resolved_params, resolution_error = resolve_locators(params, run)
-    if resolved_params is None:
-        result = resolution_error
-    else:
-        result = handler(resolved_params, ctx)
-        # backstop for UUID transcription slips: "Did you mean ...?"
-        result = add_did_you_mean(result, resolved_params, run)
+    try:
+        # Name-shaped project_id/node_id values become UUIDs before the handler
+        # runs; a name that matches nothing fails fast with the known names.
+        resolved_params, resolution_error = resolve_locators(params, run)
+        if resolved_params is None:
+            result = resolution_error
+        else:
+            result = handler(resolved_params, ctx)
+            # backstop for UUID transcription slips: "Did you mean ...?"
+            result = add_did_you_mean(result, resolved_params, run)
+    except requests.RequestException as e:
+        result = {"error": f"{type(e).__name__}: {e}"}
     return [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)}]
 
 
