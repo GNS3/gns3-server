@@ -389,29 +389,11 @@ class TestComputeFeatures:
             assert hasattr(kwargs["data"], "__aiter__")
             assert response.status_code == status.HTTP_204_NO_CONTENT
 
-    async def test_compute_list_virtualbox_vms(self, app: FastAPI, client: AsyncClient) -> None:
+    def test_vm_inventory_routes_are_removed(self, app: FastAPI) -> None:
 
-        params = {"protocol": "http", "host": "localhost", "port": 4242, "user": "julien", "password": "secure"}
-        response = await client.post(app.url_path_for("get_computes"), json=params)
-        assert response.status_code == status.HTTP_201_CREATED
-        compute_id = response.json()["compute_id"]
-
-        with asyncio_patch("gns3server.controller.compute.Compute.forward", return_value=[]) as mock:
-            response = await client.get(app.url_path_for("virtualbox_vms", compute_id=compute_id))
-            mock.assert_called_with("GET", "virtualbox", "vms")
-            assert response.json() == []
-
-    async def test_compute_list_vmware_vms(self, app: FastAPI, client: AsyncClient) -> None:
-
-        params = {"protocol": "http", "host": "localhost", "port": 4243, "user": "julien", "password": "secure"}
-        response = await client.post(app.url_path_for("get_computes"), json=params)
-        assert response.status_code == status.HTTP_201_CREATED
-        compute_id = response.json()["compute_id"]
-
-        with asyncio_patch("gns3server.controller.compute.Compute.forward", return_value=[]) as mock:
-            response = await client.get(app.url_path_for("vmware_vms", compute_id=compute_id))
-            mock.assert_called_with("GET", "vmware", "vms")
-            assert response.json() == []
+        paths = app.openapi()["paths"]
+        assert any(path.endswith("/auto_idlepc") for path in paths)  # the paths of this application are listed
+        assert not any(path.endswith(("/virtualbox/vms", "/vmware/vms")) for path in paths)
 
     # async def test_compute_create_img(self, app: FastAPI, client: AsyncClient) -> None:
     #

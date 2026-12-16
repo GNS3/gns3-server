@@ -326,28 +326,6 @@ async def docker_delete_image(
     )
 
 
-@router.get("/{compute_id}/virtualbox/vms", response_model=List[schemas.ComputeVirtualBoxVM])
-async def virtualbox_vms(compute_id: Union[str, UUID]) -> List[schemas.ComputeVirtualBoxVM]:
-    """
-    Get VirtualBox VMs from a compute.
-    """
-
-    compute = Controller.instance().get_compute(str(compute_id))
-    result = await compute.forward("GET", "virtualbox", "vms")
-    return result
-
-
-@router.get("/{compute_id}/vmware/vms", response_model=List[schemas.ComputeVMwareVM])
-async def vmware_vms(compute_id: Union[str, UUID]) -> List[schemas.ComputeVMwareVM]:
-    """
-    Get VMware VMs from a compute.
-    """
-
-    compute = Controller.instance().get_compute(str(compute_id))
-    result = await compute.forward("GET", "vmware", "vms")
-    return result
-
-
 @router.post("/{compute_id}/dynamips/auto_idlepc", response_model=schemas.IdlePC)
 async def dynamips_autoidlepc(compute_id: Union[str, UUID], auto_idle_pc: schemas.AutoIdlePC):
     """

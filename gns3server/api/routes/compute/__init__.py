@@ -50,8 +50,6 @@ from . import (
     notifications,
     projects,
     qemu_nodes,
-    virtualbox_nodes,
-    vmware_nodes,
     vpcs_nodes,
 )
 from .dependencies.authentication import compute_authentication
@@ -215,11 +213,5 @@ compute_api.include_router(
 )
 
 compute_api.include_router(qemu_nodes.router, prefix="/projects/{project_id}/qemu/nodes", tags=["Qemu nodes"])
-
-compute_api.include_router(
-    virtualbox_nodes.router, prefix="/projects/{project_id}/virtualbox/nodes", tags=["VirtualBox nodes"]
-)
-
-compute_api.include_router(vmware_nodes.router, prefix="/projects/{project_id}/vmware/nodes", tags=["VMware nodes"])
 
 compute_api.include_router(vpcs_nodes.router, prefix="/projects/{project_id}/vpcs/nodes", tags=["VPCS nodes"])

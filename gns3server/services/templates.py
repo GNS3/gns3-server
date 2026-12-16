@@ -44,8 +44,6 @@ TEMPLATE_TYPE_TO_SCHEMA: dict[str, type[pydantic.BaseModel]] = {
     "docker": schemas.DockerTemplate,
     "dynamips": schemas.DynamipsTemplate,
     "vpcs": schemas.VPCSTemplate,
-    "virtualbox": schemas.VirtualBoxTemplate,
-    "vmware": schemas.VMwareTemplate,
     "iou": schemas.IOUTemplate,
     "qemu": schemas.QemuTemplate,
 }
@@ -56,8 +54,6 @@ TEMPLATE_TYPE_TO_UPDATE_SCHEMA: dict[str, type[pydantic.BaseModel]] = {
     "ethernet_switch": schemas.EthernetSwitchTemplateUpdate,
     "docker": schemas.DockerTemplateUpdate,
     "vpcs": schemas.VPCSTemplateUpdate,
-    "virtualbox": schemas.VirtualBoxTemplateUpdate,
-    "vmware": schemas.VMwareTemplateUpdate,
     "iou": schemas.IOUTemplateUpdate,
     "qemu": schemas.QemuTemplateUpdate,
 }
