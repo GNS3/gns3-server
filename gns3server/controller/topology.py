@@ -262,7 +262,7 @@ def _convert_2_1_0(topo, topo_path):
     Convert topologies from GNS3 2.1.x to 2.2
 
     Changes:
-     * Removed acpi_shutdown option from Qemu, VMware and VirtualBox
+     * Removed acpi_shutdown option from Qemu
 
     """
     topo["revision"] = 9
@@ -278,7 +278,7 @@ def _convert_2_1_0(topo, topo_path):
         if "console_type" in node and node["console_type"] is None:
             node["console_type"] = "none"
         if "properties" in node:
-            if node["node_type"] in ("qemu", "vmware", "virtualbox"):
+            if node["node_type"] == "qemu":
                 if "acpi_shutdown" in node["properties"]:
                     if node["properties"]["acpi_shutdown"] is True:
                         node["properties"]["on_close"] = "save_vm_state"
@@ -354,17 +354,12 @@ def _convert_2_0_0_alpha(topo, topo_path):
 
     Changes:
      * No more serial console
-     * No more option for VMware / VirtualBox remote console (always use telnet)
     """
     topo["revision"] = 6
     nodes = topo.get("topology", {}).get("nodes", [])
     for node in nodes:
         if node.get("console_type") == "serial":
             node["console_type"] = "telnet"
-        if node["node_type"] in ("vmware", "virtualbox"):
-            prop = node.get("properties")
-            if "enable_remote_console" in prop:
-                del prop["enable_remote_console"]
     return topo
 
 
@@ -514,16 +509,6 @@ def _convert_1_3_later(topo, topo_path):
                     node["properties"]["platform"] = "c3600"
             if "ram" not in node["properties"] and old_node["type"].startswith("C"):
                 node["properties"]["ram"] = PLATFORMS_DEFAULT_RAM[old_node["type"].lower()]
-        elif old_node["type"] == "VMwareVM":
-            node["node_type"] = "vmware"
-            node["properties"]["linked_clone"] = old_node.get("linked_clone", False)
-            if node["symbol"] is None:
-                node["symbol"] = ":/symbols/vmware_guest.svg"
-        elif old_node["type"] == "VirtualBoxVM":
-            node["node_type"] = "virtualbox"
-            node["properties"]["linked_clone"] = old_node.get("linked_clone", False)
-            if node["symbol"] is None:
-                node["symbol"] = ":/symbols/vbox_guest.svg"
         elif old_node["type"] == "IOUDevice":
             node["node_type"] = "iou"
             node["port_name_format"] = old_node.get("port_name_format", "Ethernet{segment0}/{port0}")

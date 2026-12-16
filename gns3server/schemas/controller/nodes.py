@@ -39,8 +39,6 @@ class NodeType(StrEnum):
     docker = "docker"
     dynamips = "dynamips"
     vpcs = "vpcs"
-    virtualbox = "virtualbox"
-    vmware = "vmware"
     iou = "iou"
     qemu = "qemu"
 

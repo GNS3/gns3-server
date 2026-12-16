@@ -34,8 +34,6 @@ from .templates import (
     IOUTemplate,
     QemuTemplate,
     Template,
-    VirtualBoxTemplate,
-    VMwareTemplate,
     VPCSTemplate,
 )
 from .users import MCPToolWhitelist, User, UserGroup, UserPreferences, user_group_map
@@ -65,8 +63,6 @@ __all__ = [
     "User",
     "UserGroup",
     "UserPreferences",
-    "VMwareTemplate",
     "VPCSTemplate",
-    "VirtualBoxTemplate",
     "user_group_map",
 ]
