@@ -46,24 +46,3 @@ def get_compute_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dic
     compute_id = params.get("compute_id") or "local"
     conn = _get_connector(gns3_ctx)
     return conn.http_call("get", f"{conn.base_url}/computes/{compute_id}").json()
-
-
-COMPUTE_TOOLS = [
-    {
-        "name": "list_computes",
-        "description": "List all compute nodes available to the server",
-        "parameters": {"type": "object", "properties": {}},
-        "handler": list_computes_handler,
-    },
-    {
-        "name": "get_compute",
-        "description": "Get detailed information about a compute node",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "compute_id": {"type": "string", "description": "Compute ID (default: local)"},
-            },
-        },
-        "handler": get_compute_handler,
-    },
-]
