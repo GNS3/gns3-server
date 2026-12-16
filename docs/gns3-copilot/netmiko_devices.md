@@ -10,16 +10,16 @@ See LICENSE file for licensing information.
 
 **Netmiko Version:** 4.6.0
 **Generated:** 2026-03-14 13:10:00
-**Last Updated:** 2026-03-14 (Added VPCS support)
+**Last Updated:** 2026-12-15 (Added FRR `gns3_frr_telnet` support)
 
 ---
 
 ## Summary
 
-- **Total Device Types:** 366
+- **Total Device Types:** 370
 - **SSH Devices:** 154
-- **Telnet Devices:** 55
-- **Custom Devices:** 3
+- **Telnet Devices:** 59
+- **Custom Devices:** 7
 
 ## Custom GNS3 Drivers
 
@@ -30,6 +30,10 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Huawei CE | `gns3_huawei_telnet_ce` | Huawei CloudEngine driver with no authentication |
 | Ruijie | `gns3_ruijie_telnet` | Ruijie OS enhanced driver with interactive command handling |
 | VPCS | `gns3_vpcs_telnet` | VPCS simulator driver with ANSI code stripping |
+| Juniper Junos | `gns3_cjunos_telnet` | Junos Evolved telnet serial console driver with state-machine login (bootstrap CLI / getty / mgd cold start) |
+| Nokia SR Linux | `gns3_nokia_srl_telnet` | SR Linux (sr_cli) telnet console driver on netmiko's native SR Linux semantics, with ANSI-tail-tolerant telnet login |
+| Arista cEOS | `gns3_arista_ceos_telnet` | cEOS docker_exec console driver; disconnect keeps the shared console session alive |
+| FRR (FRRouting) | `gns3_frr_telnet` | FRR vtysh telnet console driver; login heals a shell-shaped prompt back into vtysh, disconnect keeps vtysh alive |
 
 ## SSH Supported Devices
 
@@ -197,6 +201,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Adtran | `adtran_os_telnet` | Netmiko |
 | Apresia | `apresia_aeos_telnet` | Netmiko |
 | Arista | `arista_eos_telnet` | Netmiko |
+| Arista cEOS | `gns3_arista_ceos_telnet` | Custom ✨ (GNS3 Console) |
 | Aruba | `aruba_procurve_telnet` | Netmiko |
 | Audiocode | `audiocode_66_telnet` | Netmiko |
 | Audiocode | `audiocode_72_telnet` | Netmiko |
@@ -219,6 +224,7 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Extreme | `extreme_netiron_telnet` | Netmiko |
 | Extreme | `extreme_telnet` | Netmiko |
 | Fiberstore | `fiberstore_fsosv2_telnet` | Netmiko |
+| FRR (FRRouting) | `gns3_frr_telnet` | Custom ✨ (GNS3 Console) |
 | Generic | `generic_telnet` | Netmiko |
 | Generic | `generic_termserver_telnet` | Netmiko |
 | Genexis | `genexis_solt33_telnet` | Netmiko |
@@ -230,9 +236,11 @@ GNS3-Copilot includes custom Netmiko drivers optimized for GNS3 emulation:
 | Infinera | `infinera_packet_telnet` | Netmiko |
 | Ipinfusion | `ipinfusion_ocnos_telnet` | Netmiko |
 | Juniper | `juniper_junos_telnet` | Netmiko |
+| Juniper Junos | `gns3_cjunos_telnet` | Custom ✨ (GNS3 Evolved Console) |
 | Maipu (迈普) | `maipu_telnet` | Netmiko |
 | Nec | `nec_ix_telnet` | Netmiko |
 | Nokia | `nokia_sros_telnet` | Netmiko |
+| Nokia SR Linux | `gns3_nokia_srl_telnet` | Custom ✨ (GNS3 Console) |
 | Oneaccess | `oneaccess_oneos_telnet` | Netmiko |
 | Optilink | `optilink_eolt11444_telnet` | Netmiko |
 | Optilink | `optilink_eolt9702_telnet` | Netmiko |

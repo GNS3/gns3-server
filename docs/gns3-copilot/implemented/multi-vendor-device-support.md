@@ -104,9 +104,10 @@ VPCS output often contains ANSI terminal codes. The `_strip_ansi_codes()` method
 
 ### VPCS Tool Usage
 
-The VPCS driver is used by the `vpcs_config_set` tool:
-
-> File: `gns3server/agent/gns3_copilot/gns3_client/vpcs_commands.py`
+The VPCS driver is used by the `gns3_vpcs_telnet` executor module
+(`gns3server/agent/gns3_copilot/executors/builtin/gns3_vpcs_telnet.py`),
+dispatched by the `device_config_send` / `device_show_run` tools
+(the standalone `vpcs_config_set` tool was retired).
 
 **VPCS Connection Parameters:**
 

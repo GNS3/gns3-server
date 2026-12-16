@@ -61,7 +61,10 @@ class DockerBase(BaseModel):
     )
     environment: Optional[str] = Field(None, description="Docker environment variables")
     extra_hosts: Optional[str] = Field(None, description="Docker extra hosts (added to /etc/hosts)")
-    extra_volumes: Optional[List[str]] = Field(None, description="Additional directories to make persistent")
+    extra_volumes: Optional[List[str]] = Field(
+        None,
+        description="Additional directories to make persistent. An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
+    )
     extra_configs: Optional[List[ExtraConfig]] = Field(
         None, description="Configuration files injected into the container (bind-mounted read-only)"
     )
@@ -70,6 +73,10 @@ class DockerBase(BaseModel):
     )
     memory: Optional[int] = Field(None, ge=0, description="Maximum amount of memory the container can use in MB")
     cpus: Optional[float] = Field(None, ge=0, description="Maximum amount of CPU resources the container can use")
+    privileged: Optional[bool] = Field(
+        None,
+        description="Run the container in privileged mode. Unset runs privileged only for containers that skip GNS3 init.sh (systemd-based NOS images), and otherwise adds NET_ADMIN and SYS_ADMIN; false is the strict NET_ADMIN-only tier (no SYS_ADMIN, so images that need it to boot cannot run)",
+    )
     custom_adapters: Optional[List[CustomAdapter]] = Field(None, description="Custom adapters")
 
 

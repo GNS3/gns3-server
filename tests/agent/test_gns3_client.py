@@ -218,11 +218,12 @@ def test_device_ports_read_netmiko_field_and_ignore_legacy_tags(monkeypatch):
     assert "connection_options" not in hosts["R1"]
 
 
-def test_device_ports_reject_unsupported_device_type(monkeypatch):
+def test_device_ports_resolve_unknown_device_type(monkeypatch):
     """
-    A device type that cannot work over GNS3 console paths (e.g. an SSH-only
-    Netmiko type) yields a per-device error carrying the supported values,
-    instead of a host entry that would fail with an opaque Netmiko timeout.
+    Device-type admission lives in the executor-module registry: the ports
+    layer resolves any node with a valid console path, and a type without a
+    module fails later as a clean per-device dispatch error (covered by the
+    executor registry tests) instead of being rejected here.
     """
 
     pytest.importorskip("jwt", reason="ai-features extras not installed")
@@ -245,10 +246,8 @@ def test_device_ports_reject_unsupported_device_type(monkeypatch):
     monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
     hosts = get_gns3_device_port.get_device_ports_from_topology(["FW1"])
 
-    assert "error" in hosts["FW1"]
-    assert "fortinet" in hosts["FW1"]["error"]
-    assert "cisco_ios_telnet" in hosts["FW1"]["error"]  # supported values are listed
-    assert "connection_options" not in hosts["FW1"]
+    assert "error" not in hosts["FW1"]
+    assert hosts["FW1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "fortinet"
 
 
 def test_device_ports_require_cli_console_type(monkeypatch):

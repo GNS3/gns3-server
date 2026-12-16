@@ -246,19 +246,85 @@ async def docker_pull_image(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(has_privilege("Compute.Modify"))],
 )
-async def docker_load_image(compute_id: Union[str, UUID], request: Request) -> None:
+async def docker_load_image(
+    compute_id: Union[str, UUID],
+    request: Request,
+    image: Optional[str] = Query(
+        None,
+        pattern=r"^\S+$",
+        description="Name the controller pins for this image (internal: the key for the digest "
+        "translation). The archive itself carries the image name in its RepoTags.",
+    ),
+    digest: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
+    ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
+) -> None:
     """
-    Load a Docker image on a compute from a docker save tar stream.
+    Load a Docker image on a compute from a docker-save archive stream.
 
-    The tar archive (plain or gzip compressed) is streamed to the compute
-    and loaded into its Docker daemon, without buffering the whole file
-    in the controller memory.
+    The archive carries its own name (RepoTags): no image name is asked
+    for. A rootfs filesystem tarball is refused — import it instead via
+    POST /computes/{compute_id}/docker/images/import with an explicit
+    name. The load is reported as docker.image.load notifications on
+    the controller notification stream, echoing the optional progress_id.
 
     Required privilege: Compute.Modify
     """
 
     compute = Controller.instance().get_compute(str(compute_id))
-    await compute.http_query("POST", "/docker/images/load", data=request.stream(), timeout=None)
+    params = {
+        key: value
+        for key, value in {"image": image, "digest": digest, "progress_id": progress_id}.items()
+        if value is not None
+    }
+    await compute.http_query("POST", "/docker/images/load", data=request.stream(), params=params or None, timeout=None)
+
+
+@router.post(
+    "/{compute_id}/docker/images/import",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(has_privilege("Compute.Modify"))],
+)
+async def docker_import_image(
+    compute_id: Union[str, UUID],
+    request: Request,
+    image: str = Query(
+        ...,
+        pattern=DOCKER_IMAGE_NAME_PATTERN,
+        description="Repository and tag to give the imported image (a rootfs tarball carries no name of its own)",
+    ),
+    digest: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
+    ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
+) -> None:
+    """
+    Import a rootfs image on a compute from a tarball stream, with docker
+    import semantics.
+
+    The stream is forwarded to the compute without buffering the whole
+    file in the controller memory. The image name is required: it is the
+    name the node templates will reference, the same on every compute.
+    The import is reported on the controller notification stream as
+    docker.image.import events.
+
+    Required privilege: Compute.Modify
+    """
+
+    compute = Controller.instance().get_compute(str(compute_id))
+    params = {
+        key: value
+        for key, value in {"image": image, "digest": digest, "progress_id": progress_id}.items()
+        if value is not None
+    }
+    await compute.http_query(
+        "POST", "/docker/images/import", data=request.stream(), params=params or None, timeout=None
+    )
 
 
 @router.delete(

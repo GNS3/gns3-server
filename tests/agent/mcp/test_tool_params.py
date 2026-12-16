@@ -87,7 +87,6 @@ HANDLER_FILES = {
     "delete_template_handler": "templates.py",
     "list_computes_handler": "computes.py",
     "get_compute_handler": "computes.py",
-    "get_compute_images_handler": "computes.py",
     "get_snapshots_handler": "snapshots.py",
     "create_snapshot_handler": "snapshots.py",
     "delete_snapshot_handler": "snapshots.py",
@@ -114,7 +113,6 @@ HANDLER_FILES = {
     "install_images_handler": "images.py",
     "device_config_send_handler": "device_config.py",
     "device_show_run_handler": "device_config.py",
-    "vpcs_config_set_handler": "device_config.py",
     "device_skills_handler": "skills.py",
     "injection_skills_handler": "skills.py",
 }

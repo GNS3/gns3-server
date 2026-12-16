@@ -509,8 +509,8 @@ environment sets `FRR_PROFILE`, it declares no Netmiko device type, and it is no
 - **Persistence.** `/etc/frr` has to be a volume. The GNS3 `gns3/frr` image declares it; for another image add `/etc/frr`
   to the node's additional persistent directories (`configuration_frr_volume_required` otherwise).
 - **Startup.** The entry (device type `frr`, the text of `frr.conf`) is staged as `etc/frr/.gns3-startup.conf` at the first
-  start after a Wipe. `init.sh` installs it as `frr.conf` after it has seeded the volume from the image, then removes it.
-  Later restarts keep what the router saved (`write memory`).
+  start after a Wipe. The server seeds the volume from the image before the container is created; `init.sh` installs the
+  staged file as `frr.conf`, then removes it. Later restarts keep what the router saved (`write memory`).
 - **Export and capture.** While the node runs: `docker exec <container> vtysh -c "show running-config"`, which changes
   nothing in the guest. While it is stopped: the saved `frr.conf`. Live apply is not offered.
 - **Daemons.** The entry does not choose the daemons: they come from the image's `daemons` file or `FRR_PROFILE`. Commands

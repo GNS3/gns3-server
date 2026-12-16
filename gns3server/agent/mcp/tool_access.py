@@ -147,7 +147,6 @@ TOOL_SPECS: dict[str, FrozenSet[str]] = {
     # computes, images, server info
     "compute_list": frozenset({"Compute.Audit"}),
     "compute_get": frozenset({"Compute.Audit"}),
-    "compute_images": frozenset(),
     "image_list": frozenset({"Image.Audit"}),
     "image_get": frozenset({"Image.Audit"}),
     "image_install": frozenset({"Image.Allocate"}),
@@ -158,7 +157,6 @@ TOOL_SPECS: dict[str, FrozenSet[str]] = {
     # device configuration: netmiko over the console port, topology read over the API
     "device_config_send": frozenset({"Node.Audit"}),
     "device_show_run": frozenset({"Node.Audit"}),
-    "vpcs_config_set": frozenset({"Node.Audit"}),
     # local skill documentation, no endpoint
     "device_skill_get": frozenset(),
     "injection_skill_get": frozenset(),

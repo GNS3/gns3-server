@@ -629,6 +629,70 @@ class TestLink:
             assert redeemed is not None
 
 
+class TestLifecycleNoClientClock:
+    """Lifecycle endpoints block server-side until the transition
+    completes — a single slow node stop (cJunosEvolved: tens of seconds)
+    already exceeds the 30s client default, and the project-wide
+    endpoints wait for every node. They must call http_call with
+    timeout=None: no client clock, the server answers when done, like
+    the web UI (upstream issue #3315)."""
+
+    @staticmethod
+    def _run(ctx, mod, handler_name, params):
+        import importlib
+
+        handler = getattr(importlib.import_module(mod), handler_name)
+        with patch(f"{mod}._get_connector") as m:
+            conn = _mock_conn({"status": "ok"})
+            m.return_value = conn
+            result = handler(params, ctx)
+        return conn, result
+
+    @pytest.mark.parametrize(
+        ("mod", "handler_name", "url_suffix"),
+        [
+            (f"{BASE}.projects", "open_project_handler", "/projects/p1/open"),
+            (f"{BASE}.projects", "close_project_handler", "/projects/p1/close"),
+            (AH, "start_all_nodes_handler", "/projects/p1/nodes/start"),
+            (AH, "stop_all_nodes_handler", "/projects/p1/nodes/stop"),
+            (AH, "suspend_all_nodes_handler", "/projects/p1/nodes/suspend"),
+        ],
+    )
+    def test_no_client_clock(self, ctx, mod, handler_name, url_suffix):
+        conn, _ = self._run(ctx, mod, handler_name, {"project_id": "p1"})
+        call = conn.http_call.call_args
+        assert call.args[1].endswith(url_suffix)
+        assert call.kwargs["timeout"] is None
+
+    @pytest.mark.parametrize(
+        ("handler_name", "action", "label"),
+        [
+            ("start_node_handler", "start", "started"),
+            ("stop_node_handler", "stop", "stopped"),
+            ("suspend_node_handler", "suspend", "suspended"),
+        ],
+    )
+    def test_single_node_no_client_clock(self, ctx, handler_name, action, label):
+        conn, result = self._run(ctx, AH, handler_name, {"project_id": "p1", "node_id": "n1"})
+        assert result["message"] == f"Node n1 {label}"
+        call = conn.http_call.call_args
+        assert call.args[1].endswith(f"/projects/p1/nodes/n1/{action}")
+        assert call.kwargs["timeout"] is None
+
+    @pytest.mark.parametrize(
+        ("handler_name", "action"),
+        [("start_node_handler", "start"), ("stop_node_handler", "stop"), ("suspend_node_handler", "suspend")],
+    )
+    def test_node_ids_batch_no_client_clock(self, ctx, handler_name, action):
+        conn, result = self._run(ctx, AH, handler_name, {"project_id": "p1", "node_ids": ["n1", "n2"]})
+        assert [r["status"] for r in result] == ["success", "success"]
+        assert conn.http_call.call_count == 2
+        assert all(
+            c.args[1].endswith(f"/nodes/{nid}/{action}") for c, nid in zip(conn.http_call.call_args_list, ["n1", "n2"])
+        )
+        assert all(c.kwargs["timeout"] is None for c in conn.http_call.call_args_list)
+
+
 class TestJsonStringListArgs:
     """Models sometimes emit a list argument as a JSON string (node_ids
     '["a","b"]' instead of a real array, seen live with google_genai); the
@@ -829,6 +893,19 @@ class TestTemplate:
             result = list_templates_handler({"fields": ["does_not_exist"]}, ctx)
             assert "error" in result
 
+    def test_fields_whitelist_matches_template_base_schema(self):
+        # VALID_TEMPLATE_FIELDS is the projection contract of the template
+        # tools. Every TemplateBase field must be listed (subset, not
+        # equality: 'builtin'/'created_at'/'updated_at' are controller-added
+        # keys with no schema counterpart, and type-specific fields are
+        # intentionally not projected — template_get returns the full dict).
+        # netmiko_device_type sat in TemplateBase for months while missing
+        # here, exactly like the node-projection drift #3301 fixed.
+        from gns3server.agent.mcp.templates import VALID_TEMPLATE_FIELDS
+        from gns3server.schemas.controller.templates import TemplateBase
+
+        assert set(TemplateBase.model_fields) <= VALID_TEMPLATE_FIELDS
+
     def test_get(self, ctx):
         from gns3server.agent.mcp.templates import get_template_handler
 
@@ -902,22 +979,6 @@ class TestCompute:
             get_compute_handler({"compute_id": "4fcfb6b5-5b0b-4f43-bd5e-e8ae2a69c8e6"}, ctx)
             url = conn.http_call.call_args[0][1]
             assert url.endswith("/computes/4fcfb6b5-5b0b-4f43-bd5e-e8ae2a69c8e6")
-
-    def test_images_local_by_default(self, ctx):
-        from gns3server.agent.mcp.computes import get_compute_images_handler
-
-        with patch(f"{BASE}.{self.mod}._get_connector") as m:
-            conn = _mock_conn(["img1.qcow2"])
-            m.return_value = conn
-            result = get_compute_images_handler({"emulator": "qemu"}, ctx)
-            assert result["count"] == 1
-            url = conn.http_call.call_args[0][1]
-            assert url.endswith("/computes/local/qemu/images")
-
-    def test_images_requires_emulator(self, ctx):
-        from gns3server.agent.mcp.computes import get_compute_images_handler
-
-        assert "error" in get_compute_images_handler({}, ctx)
 
 
 # ── Marker (traffic-insight) ────────────────────────────────────────────

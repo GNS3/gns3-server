@@ -53,6 +53,7 @@ class TestSettingsRoutes:
         body = response.json()
         assert sorted(body.keys()) == [
             "Controller",
+            "Docker",
             "Dynamips",
             "IOU",
             "LDAP",
@@ -229,6 +230,32 @@ class TestSettingsRoutes:
         assert parsed["Qemu"]["kvmclock"] == "disabled"
 
         response = await client.put(app.url_path_for("update_server_settings"), json={"Qemu": {"kvmclock": "off"}})
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    async def test_put_settings_docker(
+        self, app: FastAPI, client: AsyncClient, config: Config, stable_jwt_secret: str
+    ) -> None:
+
+        response = await client.put(
+            app.url_path_for("update_server_settings"),
+            json={"Docker": {"allow_host_binds": True, "host_bind_roots": "/srv/lab;/opt/gns3/share"}},
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["Docker"]["allow_host_binds"] is True
+        assert response.json()["Docker"]["host_bind_roots"] == ["/srv/lab", "/opt/gns3/share"]
+        parsed = configparser.ConfigParser()
+        parsed.read(config._main_config_file)
+        assert parsed.getboolean("Docker", "allow_host_binds") is True
+        assert parsed["Docker"]["host_bind_roots"] == "/srv/lab;/opt/gns3/share"  # semicolon-separated
+
+        # a relative host_bind_root fails validation in update_config, the file is left untouched
+        response = await client.put(
+            app.url_path_for("update_server_settings"), json={"Docker": {"host_bind_roots": "srv/lab"}}
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+        # unknown Docker options are rejected at request validation
+        response = await client.put(app.url_path_for("update_server_settings"), json={"Docker": {"frobnicate": True}})
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     async def test_put_settings_deprecated_sections_rejected(

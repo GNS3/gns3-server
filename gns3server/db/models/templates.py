@@ -87,6 +87,7 @@ class DockerTemplate(Template):
     extra_configs = Column(JSON)
     memory = Column(Integer)
     cpus = Column(Float)
+    privileged = Column(Boolean)
     custom_adapters = Column(JSON)
 
     __mapper_args__ = {"polymorphic_identity": "docker", "polymorphic_load": "selectin"}
