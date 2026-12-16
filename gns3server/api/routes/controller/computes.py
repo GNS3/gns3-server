@@ -252,7 +252,8 @@ async def docker_load_image(
     image: Optional[str] = Query(
         None,
         pattern=r"^\S+$",
-        description="Tag of the image in the archive, or the repo:tag to give an imported rootfs tarball",
+        description="Name the controller pins for this image (internal: the key for the digest "
+        "translation). The archive itself carries the image name in its RepoTags.",
     ),
     digest: Optional[str] = Query(
         None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
@@ -262,15 +263,12 @@ async def docker_load_image(
     ),
 ) -> None:
     """
-    Load a Docker image on a compute from an archive stream.
+    Load a Docker image on a compute from a docker-save archive stream.
 
-    The archive (docker save or plain rootfs tarball, plain or compressed)
-    is streamed to the compute, which detects its format and loads or
-    imports it, without buffering the whole file in the controller memory.
-    A rootfs tarball is imported with docker import semantics; it is named
-    after its id unless the image query parameter provides one. The import
-    is reported on the controller notification stream as docker.image.import
-    events.
+    The archive carries its own name (RepoTags): no image name is asked
+    for. A rootfs filesystem tarball is refused — import it instead via
+    POST /computes/{compute_id}/docker/images/import with an explicit
+    name.
 
     Required privilege: Compute.Modify
     """
