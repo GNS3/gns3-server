@@ -27,6 +27,7 @@ from fastapi import APIRouter, Body, HTTPException, Path, Query, Request, status
 from fastapi.responses import FileResponse
 
 from gns3server.compute.docker import Docker
+from gns3server.compute.docker.docker_archive import ROOTFS, detect_docker_archive_format
 from gns3server.compute.docker.docker_error import DockerError
 from gns3server.compute.dynamips import Dynamips
 from gns3server.compute.iou import IOU
@@ -106,21 +107,116 @@ async def pull_docker_image(
 @router.post("/docker/images/load", status_code=status.HTTP_204_NO_CONTENT)
 async def load_docker_image(
     request: Request,
-    image: Optional[str] = Query(None, pattern=r"^\S+$", description="Tag of the image in the archive"),
+    image: Optional[str] = Query(
+        None,
+        pattern=r"^\S+$",
+        description="Name the controller pins for this image (internal: the key for the digest "
+        "translation). The archive itself carries the image name in its RepoTags.",
+    ),
     digest: Optional[str] = Query(
         None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
     ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
 ) -> None:
     """
-    Load a Docker image into the Docker daemon from a docker save tar stream.
+    Load a docker-save archive into the Docker daemon from a stream.
 
-    The optional image tag and digest let the compute remember which image the
-    controller pushed and how the local daemon identifies it (see
-    Docker.load_image).
+    The archive carries its own name (RepoTags): no image name is asked
+    for. A rootfs filesystem tarball is refused — it is imported instead,
+    via POST /docker/images/import with an explicit name. The load is
+    reported as docker.image.load notifications: a started event and a
+    terminal completed or failed event, echoing the optional progress_id.
     """
 
-    docker_manager = Docker.instance()
-    await docker_manager.load_image(request.stream(), image=image, digest=digest)
+    archive_format, stream = await detect_docker_archive_format(request.stream())
+    if archive_format == ROOTFS:
+        # finish receiving the body before answering: an early response
+        # while the client is still streaming races the remaining upload
+        async for _ in stream:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This is a rootfs filesystem tarball, not a docker-save archive: "
+            "import it via POST /docker/images/import (or choose 'rootfs image' "
+            "in the upload form).",
+        )
+
+    def emit(state: str, event_image: Optional[str] = None, message: Optional[str] = None) -> None:
+        event = {"state": state}
+        if event_image is not None:
+            event["image"] = event_image
+        if message is not None:
+            event["message"] = message
+        if progress_id is not None:
+            event["progress_id"] = progress_id
+        NotificationManager.instance().emit("docker.image.load", event)
+
+    emit("started", image)
+    try:
+        await Docker.instance().load_image(stream, image=image, digest=digest)
+    except DockerError as e:
+        emit("failed", image, str(e))
+        raise
+    emit("completed", image)
+
+
+@router.post("/docker/images/import", status_code=status.HTTP_204_NO_CONTENT)
+async def import_docker_image(
+    request: Request,
+    image: str = Query(
+        ...,
+        pattern=DOCKER_IMAGE_NAME_PATTERN,
+        description="Repository and tag to give the imported image, e.g. ceos:4.25.1F "
+        "(a rootfs tarball carries no name of its own)",
+    ),
+    digest: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
+    ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
+) -> None:
+    """
+    Import a plain rootfs filesystem tarball into the Docker daemon from a
+    stream, with docker import semantics.
+
+    A rootfs tarball carries no name of its own, so the image name is
+    required: pass the name the node templates will reference. The import
+    is reported as docker.image.import notifications: a started event and a
+    terminal completed or failed event, echoing the optional progress_id.
+    """
+
+    archive_format, stream = await detect_docker_archive_format(request.stream())
+    if archive_format != ROOTFS:
+        # finish receiving the body before answering (early-response race)
+        async for _ in stream:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This is a docker-save archive and it carries its own image name: "
+            "load it via POST /docker/images/load (or choose 'docker archive' "
+            "in the upload form).",
+        )
+
+    def emit(state: str, event_image: Optional[str] = None, message: Optional[str] = None) -> None:
+        event = {"state": state}
+        if event_image is not None:
+            event["image"] = event_image
+        if message is not None:
+            event["message"] = message
+        if progress_id is not None:
+            event["progress_id"] = progress_id
+        NotificationManager.instance().emit("docker.image.import", event)
+
+    emit("started", image)
+    try:
+        await Docker.instance().import_image(stream, image=image, digest=digest)
+    except DockerError as e:
+        emit("failed", image, str(e))
+        raise
+    emit("completed", image)
 
 
 @router.delete("/docker/images/{image:path}", status_code=status.HTTP_204_NO_CONTENT)

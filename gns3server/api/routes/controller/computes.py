@@ -246,19 +246,85 @@ async def docker_pull_image(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(has_privilege("Compute.Modify"))],
 )
-async def docker_load_image(compute_id: Union[str, UUID], request: Request) -> None:
+async def docker_load_image(
+    compute_id: Union[str, UUID],
+    request: Request,
+    image: Optional[str] = Query(
+        None,
+        pattern=r"^\S+$",
+        description="Name the controller pins for this image (internal: the key for the digest "
+        "translation). The archive itself carries the image name in its RepoTags.",
+    ),
+    digest: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
+    ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
+) -> None:
     """
-    Load a Docker image on a compute from a docker save tar stream.
+    Load a Docker image on a compute from a docker-save archive stream.
 
-    The tar archive (plain or gzip compressed) is streamed to the compute
-    and loaded into its Docker daemon, without buffering the whole file
-    in the controller memory.
+    The archive carries its own name (RepoTags): no image name is asked
+    for. A rootfs filesystem tarball is refused — import it instead via
+    POST /computes/{compute_id}/docker/images/import with an explicit
+    name. The load is reported as docker.image.load notifications on
+    the controller notification stream, echoing the optional progress_id.
 
     Required privilege: Compute.Modify
     """
 
     compute = Controller.instance().get_compute(str(compute_id))
-    await compute.http_query("POST", "/docker/images/load", data=request.stream(), timeout=None)
+    params = {
+        key: value
+        for key, value in {"image": image, "digest": digest, "progress_id": progress_id}.items()
+        if value is not None
+    }
+    await compute.http_query("POST", "/docker/images/load", data=request.stream(), params=params or None, timeout=None)
+
+
+@router.post(
+    "/{compute_id}/docker/images/import",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(has_privilege("Compute.Modify"))],
+)
+async def docker_import_image(
+    compute_id: Union[str, UUID],
+    request: Request,
+    image: str = Query(
+        ...,
+        pattern=DOCKER_IMAGE_NAME_PATTERN,
+        description="Repository and tag to give the imported image (a rootfs tarball carries no name of its own)",
+    ),
+    digest: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Image id reported by the controller host daemon"
+    ),
+    progress_id: Optional[str] = Query(
+        None, pattern=r"^\S+$", description="Client supplied id to correlate progress notifications"
+    ),
+) -> None:
+    """
+    Import a rootfs image on a compute from a tarball stream, with docker
+    import semantics.
+
+    The stream is forwarded to the compute without buffering the whole
+    file in the controller memory. The image name is required: it is the
+    name the node templates will reference, the same on every compute.
+    The import is reported on the controller notification stream as
+    docker.image.import events.
+
+    Required privilege: Compute.Modify
+    """
+
+    compute = Controller.instance().get_compute(str(compute_id))
+    params = {
+        key: value
+        for key, value in {"image": image, "digest": digest, "progress_id": progress_id}.items()
+        if value is not None
+    }
+    await compute.http_query(
+        "POST", "/docker/images/import", data=request.stream(), params=params or None, timeout=None
+    )
 
 
 @router.delete(
@@ -334,37 +400,3 @@ async def dynamips_autoidlepc(compute_id: Union[str, UUID], auto_idle_pc: schema
 
     controller = Controller.instance()
     return await controller.autoidlepc(str(compute_id), auto_idle_pc.platform, auto_idle_pc.image, auto_idle_pc.ram)
-
-
-@router.get("/{compute_id}/{emulator}/{endpoint_path:path}", deprecated=True)
-async def forward_get(compute_id: Union[str, UUID], emulator: str, endpoint_path: str) -> Any:
-    """
-    Forward a GET request to a compute.
-    Read the full compute API documentation for available routes.
-    """
-
-    compute = Controller.instance().get_compute(str(compute_id))
-    result = await compute.forward("GET", emulator, endpoint_path)
-    return result
-
-
-@router.post("/{compute_id}/{emulator}/{endpoint_path:path}", deprecated=True)
-async def forward_post(compute_id: Union[str, UUID], emulator: str, endpoint_path: str, compute_data: dict) -> Any:
-    """
-    Forward a POST request to a compute.
-    Read the full compute API documentation for available routes.
-    """
-
-    compute = Controller.instance().get_compute(str(compute_id))
-    return await compute.forward("POST", emulator, endpoint_path, data=compute_data)
-
-
-@router.put("/{compute_id}/{emulator}/{endpoint_path:path}", deprecated=True)
-async def forward_put(compute_id: Union[str, UUID], emulator: str, endpoint_path: str, compute_data: dict) -> Any:
-    """
-    Forward a PUT request to a compute.
-    Read the full compute API documentation for available routes.
-    """
-
-    compute = Controller.instance().get_compute(str(compute_id))
-    return await compute.forward("PUT", emulator, endpoint_path, data=compute_data)

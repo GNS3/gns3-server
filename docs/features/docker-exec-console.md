@@ -35,9 +35,26 @@ they let a vendor NOS run as a first-class GNS3 Docker router node.
 
 All are read from the node's `environment` field. Entries prefixed with
 `GNS3_` are **not** forwarded into the container (existing GNS3 behaviour), so
-they stay host-side configuration. The console-relevant ones (the full vendor
-set, incl. `GNS3_SHM_SIZE` / `GNS3_DEVICES` / `GNS3_MASK_UDEV` /
-`GNS3_STOP_TIMEOUT`, is documented in [vendor-nos-xrd.md](./vendor-nos-xrd.md)):
+they stay host-side configuration.
+
+### Which knobs apply to which node class
+
+The node class is selected once at creation time
+(`gns3server/utils/docker_node_type.py`): `console_type: "docker_exec"`
+selects the **vendor** class, an `GNS3_IOL_RUNNER=` environment entry selects
+**iol**, a `GNS3_UNIX_SOCKET_NIO=` environment entry also selects **vendor**,
+and everything else is **standard**. Toggling a marker on an existing node
+takes effect after the project is reloaded.
+
+| Knobs | Honored by |
+|-------|------------|
+| `GNS3_SHM_SIZE`, `GNS3_DEVICES` | **vendor** (and iol) only — refused on standard nodes at create. XRd needs `/dev/fuse` and a `/dev/shm` above the Docker default; the official XRd appliance is a vendor node, and standard nodes never had a legitimate consumer |
+| `GNS3_SKIP_INIT`, `GNS3_INTERFACE_NAMES`, `GNS3_RAISE_INTERFACES`, `GNS3_CONSOLE_CMD`, `GNS3_CONSOLE_RESIZE`, `GNS3_UNIX_SOCKET_DIR`, `GNS3_STOP_TIMEOUT` | **vendor** only — refused on standard nodes |
+| `GNS3_SYSCTLS`, `GNS3_MASK_UDEV`, `GNS3_MASK_SYSTEMD` | every class (the official FRR appliance is a standard node and consumes `GNS3_SYSCTLS`) |
+| `GNS3_IOL_MEMORY`, `GNS3_IOL_STARTUP_CONFIG` | **iol** only — see [iol-runner-docker.md](./iol-runner-docker.md) |
+
+The console-relevant knobs (the full vendor set, incl. the XRd mechanisms in
+[vendor-nos-xrd.md](./vendor-nos-xrd.md)):
 
 | Variable | Purpose |
 |----------|---------|
@@ -315,43 +332,73 @@ For SR Linux, persist `/etc/opt/srlinux` (config / AAA users / TLS certs) and
 `extra_volumes`. The image also declares its own `VOLUME` directories
 (e.g. `/opt/srlinux/appmgr`), which GNS3 persists automatically.
 
-## Volume persistence with `GNS3_SKIP_INIT`
+## Volume persistence
 
-This is the one place where skipping init.sh changes behaviour beyond boot:
-`/gns3/init.sh` normally performs the volume-persistence bridge, and without it
-**nothing writes through to the host** — the container writes to its overlay
-filesystem and the data is lost on stop.
-
-init.sh (as the entrypoint) is safe because it runs **before** the
-application: for each volume it seeds the host directory with the image's
-original files on first start, then `mount --bind /gns3volumes<path> <path>`
-bridges persistent storage into place.
-
-`VendorDockerVM` cannot use that position (the NOS must own its entrypoint),
-so the same persistence is established entirely **outside the container and
-before it exists**:
+Persistent volumes are bound **directly at their real in-container paths**
+and seeded **host-side, before the container is created** — the same
+mechanism for every Docker node, with or without `GNS3_SKIP_INIT`. Nothing
+in the container calls `mount(2)` anymore, so ordinary images run without
+privileged mode (see "Privileged mode" below).
 
 ```
 create() 之前:  host dir seeded from the image (docker create + docker cp, first time only)
 create() 时:    host ──Docker bind mount──▶ /etc/opt/srlinux   (direct, at the real path)
-启动:           NOS native entrypoint — the persisted config is visible from the first process
+启动:           the persisted config is visible from the first process
 ```
 
 1. **`_prepare_volumes()`** — host-side, at `create()` time (after the image
-   is present, before the container is created). For each persistent volume
-   whose host directory lacks the `.gns3_perms` marker, a throwaway
-   `docker create` container (nothing executes) is used as a `docker cp -a`
-   source to seed the host directory with the image's original content. The
-   marker is written after the copy attempt — a volume that has it (every
-   node that ever started, on any GNS3 version) is **never re-seeded**, so
-   saved configuration is never overwritten with factory content.
+   is present, before the container is created), in the base class. For each
+   persistent volume except `/etc/network` (GNS3 generates its skeleton
+   server-side) whose host directory lacks the `.gns3_perms` record, a
+   throwaway `docker create` container (nothing executes) is used as a
+   `docker cp -a` source to seed the host tree with the image's original
+   content — on the first seed the volume **directory itself** is copied, so
+   the image-native ownership and modes of its root (e.g. `700 ldap:ldap` on
+   osixia/openldap) land on the host tree. The record is written after the
+   copy attempt — a volume that has it (every node that ever started, on any
+   GNS3 version) is **never re-seeded**, so saved configuration is never
+   overwritten with factory content.
 
-2. **`_mount_binds()` override** — the volume binds target the **real
-   in-container paths** (`/etc/opt/srlinux`) instead of `/gns3volumes<volume>`.
-   With the content seeded first, the image's files are never shadowed by an
-   empty mount, and the NOS sees its persisted configuration from the very
-   first process — no post-start mount pass that could race the NOS reading
-   its startup config (see "History: the exec-bridge race" below).
+### The ownership contract
+
+The image's own startup logic must meet its volumes in the ownership the
+image expects (osixia/openldap's first-start bootstrap runs `slapadd` as
+`ldap`, uid 911, which can neither read nor write a server-owned mode-700
+volume — the node dies at "Load LDIFs" within seconds), while server-side
+features — startup-config staging, the file browser, export — need the
+trees writable by the server user. The bridge is the `.gns3_perms` record
+(`mode:uid:gid:path` lines, paths at their real in-container locations):
+
+- **create**: the seed copies the image's content and modes; `docker cp`
+  extracts as the invoking user, so the tree lands server-owned — the
+  server records it as-is. This server-owned window is deliberate: staging
+  writes (startup configs etc.) must succeed here.
+- **first start**: an all-server-uid record means the native owner was
+  never established — the restore runs it now, under root, in a one-shot
+  `docker run --user 0:0` helper mounted beside the tree (mounted at
+  `/hostvol` so the image's own directory owner can still be read at the
+  real path): derive the owner from the image, chown the whole tree, write
+  a fresh record (the record excludes itself and stays root-owned
+  world-readable). This is a precondition of the start — the restore
+  fails the start with the reason, it never degrades silently.
+- **later starts**: by then the record describes the native state and is
+  readable, and `init.sh` (fed the volume list via `GNS3_VOLUMES`)
+  re-applies it in-container before the image entrypoint — no helper
+  needed. Images that skip init.sh get the same apply from the helper
+  when their tree drifted.
+- **stop**: the existing server-uid pass records the (native) state and
+  chowns the tree to the server user — that is the state staging, browser
+  and export see while the node is stopped.
+
+Volumes the image does not provide carry a marker line in their record
+and stay server-owned for good. IOL opts out of the contract entirely
+(its runner maps the server uid itself).
+
+2. **`_mount_binds()`** — the volume binds target the **real in-container
+   paths** (`/etc/opt/srlinux`); there is no `/gns3volumes<volume>` aliasing
+   and no post-start mount pass that could race the NOS reading its startup
+   config (see "History: the exec-bridge race" below). With the content
+   seeded first, the image's files are never shadowed by an empty mount.
 
 3. **Container-side `_fix_permissions()` override** — runs the same busybox
    record/chmod/chown script **inside the container (as root) on the volume
@@ -376,14 +423,69 @@ volume out of `self._volumes`, and deletes the host-side skeleton directory
 the base class just created. Without `GNS3_SKIP_INIT` the mount is kept
 (behaviour matches the base class).
 
+### The deployed busybox
+
+GNS3 mounts a busybox into every container as `/gns3/bin/busybox`
+(bootstrap, `su`, and the ownership-contract `chmod`/`chown`); it must be
+a **static musl** build — a static glibc build dlopens the container's NSS
+modules and aborts on images whose glibc is older than the build's, which
+is what killed Ubuntu 16.04/18.04-based appliances at PID1. When the
+server prepares Docker resources it installs the binary to
+`<resources_path>/docker/bin/busybox` (default
+`~/.local/share/GNS3/docker/bin/busybox`, `Server.resources_path`
+overridable): one that passes validation (executable, no glibc symbols,
+runs on this host) is kept as-is; otherwise it is extracted from the
+`busybox:musl` image, pulled first when missing. **Offline hosts**: any
+static musl busybox manually placed at that path is accepted — obtain one
+on any online machine (`docker create busybox:musl` + `docker cp`) and
+copy it over. If extraction fails but a legacy (non-musl) binary is
+already in place, it is kept with a server-log warning so an offline
+upgrade never breaks a working deployment — note that on images with an
+older glibc such a binary's `su` can abort at PID1 (the exact failure the
+musl requirement exists for); replacing it with a musl build is the fix.
+
 ### Lifecycle summary
 
 | Phase | Normal Docker node | `VendorDockerVM` + `GNS3_SKIP_INIT` |
 |-------|--------------------|--------------------------------------|
-| create | — | `_prepare_volumes()` seeds host dirs from the image (first create only); volumes bound **directly** at their real paths |
-| start | init.sh seeds + bind-mounts + restores perms (in-container, before the app starts) | container-side `_fix_permissions` on the volume paths (skips dead containers, no restart) |
-| stop | container-side `_fix_permissions` on in-container paths (restarts an exited container) | container-side `_fix_permissions` on the volume paths (skips dead containers, no restart) |
-| volume config | `_mount_binds`: host → `/gns3volumes<path>` | `_mount_binds` override: host → `<path>` directly |
+| create | `_prepare_volumes()` seeds host dirs from the image (first create only); volumes bound **directly** at their real paths | same seeding; `/etc/network` dropped entirely |
+| start | container-side `_fix_permissions` on the volume paths | container-side `_fix_permissions` on the volume paths (skips dead containers, no restart) |
+| stop | container-side `_fix_permissions` on in-container paths | same as start |
+| volume config | `_mount_binds`: host → `<path>` directly | `_mount_binds` override: host → `<path>` directly (minus `/etc/network`) |
+
+### Privileged mode
+
+Containers run privileged only when it is still needed. The `privileged`
+template setting is a tri-state: `true` forces privileged mode, `false`
+forces a strict NET_ADMIN-only container with the default seccomp/AppArmor
+profiles, and unset (the default) resolves automatically — privileged only
+for containers that skip init.sh (systemd-based NOS images), otherwise
+NET_ADMIN + SYS_ADMIN. init.sh no longer mounts anything in-container, so
+ordinary images no longer need privileged mode, which closes the
+container→host filesystem access of GNS3 issue #1944 for the default case.
+
+The auto tier keeps SYS_ADMIN because some daemons raise it at startup (FRR
+zebra's `privs_init`). With SYS_ADMIN present, the default seccomp profile
+still refuses `mount(2)` — the #1944 host-filesystem vector — but allows
+`umount(2)` of the container's own mounts: a container user could unmount
+its persistent volumes and keep working against the overlay layer, silently
+losing configuration on restart (host files are untouched, and nothing can
+be mounted back). This is accepted for the auto tier; set
+`privileged=false` for the strict tier, where SYS_ADMIN is absent and
+`umount(2)` is refused too — at the cost that SYS_ADMIN-hungry images (FRR)
+cannot boot on it.
+
+Host path binds — `extra_volumes` entries of the form `host:container[:ro]` —
+are gated behind the `[Docker] allow_host_binds` server setting (default
+off): binding host paths is a template-level capability for trusted users.
+Enabling it means trusting template authors with the host filesystem — there
+are no path-level restrictions by default, because any writable location
+consumed by a host-side privileged process (cron entries, shell rc files,
+authorized keys) is an escalation path no denylist can close. Optionally,
+`[Docker] host_bind_roots` restricts sources to a list of directories
+(semicolon-separated in the configuration file; empty means any host path).
+Sources are compared after symlink resolution, by path components, so a
+symlink under an allowed root cannot escape it.
 
 ### Runtime ownership safety
 
@@ -561,6 +663,7 @@ ordering requirement left to verify when adopting a new NOS image.
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.8 | 2026-12-07 | De-privileging: persistent volumes are bound directly at their real in-container paths and seeded host-side at create time for every Docker node (the `_prepare_volumes` hook moved from the vendor subclass into the base class; `/etc/network` is generated server-side and never seeded). init.sh lost its volume mount loop — nothing in the container calls `mount(2)` anymore — and now only applies each volume's recorded native ownership (`.gns3_perms`, fed via `GNS3_VOLUMES`) before the image entrypoint; images that skip init.sh get the same restore from a one-shot helper container. The `privileged` template setting is a tri-state (true / false / unset = auto): unset runs privileged only for containers that skip init.sh (systemd NOS); plain images run with NET_ADMIN + SYS_ADMIN and the default seccomp/AppArmor profiles (SYS_ADMIN kept for images whose daemons raise it at startup, e.g. FRR zebra; mount(2) stays seccomp-blocked; umount(2) of the container's own mounts stays possible and is accepted — set `privileged=false` for the strict NET_ADMIN-only tier) — closing the container-to-host filesystem access of issue #1944 for the default case. Host path binds (`extra_volumes` entries `host:container[:ro]`) added behind the `[Docker] allow_host_binds` server setting (default off), optionally restricted to the directories listed in `[Docker] host_bind_roots`. Volumes whose in-image path is a symlink (XRd's `/xr-storage/config` → `/xr-storage-shadow/config`) are seeded through the link target, so the bound directory carries the image's content instead of a dangling link crashing `makedirs` at create. |
 | 1.7 | 2026-08-22 | SKIP_INIT volume persistence rebuilt: host-side seeding at create time (`docker create` + `docker cp -a`, marker-gated so saved config is never overwritten) and direct bind mounts at the real in-container paths replace the post-start `docker exec` bridge. Root cause: the exec bridge raced the NOS reading its startup config — SR Linux read `config.json` at ~2–4 s and booted factory whenever concurrent node starts (server restart + project reload) delayed the exec past that point, while single-node stop/start and XRd (systemd touches `/xr-storage` tens of seconds in) never lost the race. New `_prepare_volumes` hook on `DockerVM`; `_fix_permissions` now targets the volume paths directly. |
 | 1.6 | 2026-08-20 | Terminal geometry and size forwarding: WS binary control frames `{"cols","rows"}` → NAWS / asyncssh resize (controller now forwards binary frames; compute intercepts them); tall 511×10000 default kept for non-NAWS clients, applied post-creation and restored on last disconnect (client size racing exec creation wins over the default); new `GNS3_CONSOLE_RESIZE=0` knob for paging CLIs (XRd) where a browser resize would break concurrent netmiko sessions on the shared exec; documented the SR Linux flicker root cause (tall rows × CPR-answering client → ~2.4× re-emitted output; rows-driven, width-independent). |
 | 1.5 | 2026-08-13 | Add appliance (`gns3a`) packaging section: 35-adapter full-chassis design, the three server-side schema fixes (DockerConsoleType, ApplianceV1_6.custom_adapters, extra_volumes passthrough), and the symbol-theme caveat (any `:/symbols/` symbol is rewritten to the category default at load). |

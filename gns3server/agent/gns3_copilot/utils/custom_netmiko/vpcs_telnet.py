@@ -47,6 +47,8 @@ import time
 
 from netmiko.base_connection import BaseConnection
 
+from gns3server.agent.gns3_copilot.utils.custom_netmiko.console_errors import console_closed_error
+
 logger = logging.getLogger(__name__)
 
 # ANSI escape code pattern for stripping terminal formatting codes
@@ -168,6 +170,11 @@ class VPCSTelnet(BaseConnection):
                 if new_output:
                     return_msg += new_output
 
+            except (EOFError, OSError) as e:
+                # A dead console bridge is definitive: writes raise
+                # BrokenPipeError, reads hit EOF. Do not swallow that into
+                # "connection might still work" - raise a legible error.
+                raise console_closed_error("VPCS", self.host) from e
             except Exception as e:
                 logger.debug("Error during VPCS connection initialization: %s", e)
 
@@ -181,6 +188,10 @@ class VPCSTelnet(BaseConnection):
                 logger.info("VPCS prompt detected")
                 return return_msg
 
+        except (EOFError, OSError) as e:
+            # Definitive connection death while waiting for the prompt:
+            # surface it instead of returning a vacuous partial output.
+            raise console_closed_error("VPCS", self.host) from e
         except Exception as e:
             logger.debug("Error waiting for VPCS prompt: %s", e)
 

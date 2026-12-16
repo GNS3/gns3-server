@@ -46,6 +46,13 @@ def _get_connector(gns3_ctx: dict[str, Any]):
 
 # ── Tool handlers ──────────────────────────────────────────────────────────
 
+# Projection whitelist for the template tools' 'fields' parameter. Every
+# TemplateBase field (schemas.controller.templates) must be listed here —
+# the whitelist test turns a missing one into CI red, the same lockstep the
+# node projection got in #3301. 'builtin'/'created_at'/'updated_at' are
+# controller-added keys with no schema counterpart; type-specific fields
+# (docker environment, qemu hda_disk_image, ...) are deliberately absent —
+# template_get returns the full template dict without projection.
 VALID_TEMPLATE_FIELDS = {
     "template_id",
     "name",
@@ -56,6 +63,8 @@ VALID_TEMPLATE_FIELDS = {
     "template_type",
     "compute_id",
     "usage",
+    "netmiko_device_type",
+    "appliance_metadata",
     "tags",
     "builtin",
     "created_at",
@@ -63,6 +72,10 @@ VALID_TEMPLATE_FIELDS = {
 }
 
 TEMPLATE_DEFAULT_FIELDS = ["template_id", "name", "template_type", "category", "default_name_format"]
+
+# Derived description text for the MCP template_list tool, so the
+# "Available:" list can never drift from the enforced whitelist.
+TEMPLATE_FIELDS_HELP = ", ".join(sorted(VALID_TEMPLATE_FIELDS))
 
 
 def _filter_templates(templates, fields):

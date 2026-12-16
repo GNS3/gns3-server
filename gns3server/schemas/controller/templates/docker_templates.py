@@ -56,12 +56,19 @@ class DockerTemplateBase(TemplateBase):
         "1024x768", pattern="^[0-9]+x[0-9]+$", description="Console resolution for VNC"
     )
     extra_hosts: Optional[str] = Field("", description="Docker extra hosts (added to /etc/hosts)")
-    extra_volumes: Optional[List] = Field([], description="Additional directories to make persistent")
+    extra_volumes: Optional[List] = Field(
+        [],
+        description="Additional directories to make persistent. An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
+    )
     extra_configs: Optional[List[ExtraConfig]] = Field(
         default_factory=list, description="Configuration files injected into the container (bind-mounted read-only)"
     )
     memory: Optional[int] = Field(0, ge=0, description="Maximum amount of memory the container can use in MB")
     cpus: Optional[float] = Field(0, ge=0, description="Maximum amount of CPU resources the container can use")
+    privileged: Optional[bool] = Field(
+        None,
+        description="Run the container in privileged mode. Unset runs privileged only for containers that skip GNS3 init.sh (systemd-based NOS images), and otherwise adds NET_ADMIN and SYS_ADMIN; false is the strict NET_ADMIN-only tier (no SYS_ADMIN, so images that need it to boot cannot run)",
+    )
     custom_adapters: Optional[List[CustomAdapter]] = Field(default_factory=list, description="Custom adapters")
 
 

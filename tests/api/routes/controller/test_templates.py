@@ -228,12 +228,20 @@ class TestTemplateRoutes:
         assert "fortinet" in response.json()["message"]
 
     @pytest.mark.parametrize(
-        "device_type, stored", [("arista_eos_telnet", "arista_eos_telnet"), ("nokia_sros_telnet", None)]
+        "device_type, stored",
+        [
+            ("arista_eos_telnet", "arista_eos_telnet"),
+            # a stock telnet type is CAN-CONNECT over the console: kept even
+            # without an executor module (execution fails cleanly at dispatch)
+            ("nokia_sros_telnet", "nokia_sros_telnet"),
+            # SSH-only types cannot drive a telnet console: dropped
+            ("nokia_sros_ssh", None),
+        ],
     )
     async def test_appliance_template_netmiko_device_type(
         self, app: FastAPI, client: AsyncClient, device_type: str, stored: str
     ) -> None:
-        """An appliance install never fails over its device type: known types are kept, others dropped."""
+        """An appliance install never fails over its device type: console-capable types are kept, others dropped."""
 
         params = {
             "name": f"Appliance template {device_type}",

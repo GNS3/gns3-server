@@ -46,7 +46,7 @@ class ConfigConflictError(Exception):
 # List options written back to the configuration file as semicolon-separated
 # values; every other list option is comma-separated (must match the field
 # validators splitting them in gns3server.schemas.config).
-LIST_OPTION_SEPARATORS = {"additional_images_paths": ";"}
+LIST_OPTION_SEPARATORS = {"additional_images_paths": ";", "host_bind_roots": ";"}
 
 
 def parser_sections(parser: configparser.ConfigParser) -> dict[str, dict[str, str]]:

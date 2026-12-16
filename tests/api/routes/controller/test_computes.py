@@ -389,6 +389,29 @@ class TestComputeFeatures:
             assert hasattr(kwargs["data"], "__aiter__")
             assert response.status_code == status.HTTP_204_NO_CONTENT
 
+    async def test_compute_import_docker_image(self, app: FastAPI, client: AsyncClient, test_compute: Compute) -> None:
+        # the rootfs sibling of the load forward: the required image name and
+        # the optional digest ride along as query parameters
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            response = await client.post(
+                app.url_path_for("docker_import_image", compute_id=test_compute.compute_id),
+                params={"image": "ceos:4.25.1F", "digest": "sha256:" + "a" * 64},
+                content=b"rootfs tar data",
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            compute.http_query.assert_called_once()
+            args, kwargs = compute.http_query.call_args
+            assert args[0] == "POST"
+            assert args[1] == "/docker/images/import"
+            assert kwargs["params"] == {"image": "ceos:4.25.1F", "digest": "sha256:" + "a" * 64}
+            assert kwargs["timeout"] is None
+            # the request body must be streamed, not buffered
+            assert hasattr(kwargs["data"], "__aiter__")
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+
     def test_vm_inventory_routes_are_removed(self, app: FastAPI) -> None:
 
         paths = app.openapi()["paths"]

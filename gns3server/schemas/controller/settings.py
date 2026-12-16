@@ -27,11 +27,12 @@ a secret leak at worst.
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..config import (
     BuiltinSymbolTheme,
     ControllerSettings,
+    DockerSettings,
     DynamipsSettings,
     IOUSettings,
     LDAPSettings,
@@ -96,6 +97,7 @@ class SettingsResponse(BaseModel):
     Dynamips: DynamipsSettings
     IOU: IOUSettingsResponse
     Qemu: QemuSettings
+    Docker: DockerSettings
     WebWireshark: WebWiresharkSettings
 
 
@@ -206,6 +208,24 @@ class QemuSettingsUpdate(BaseModel):
     aavmf_firmware_dir: Optional[str] = None
 
 
+class DockerSettingsUpdate(BaseModel):
+    # root paths are validated when the merged settings are checked against
+    # DockerSettings in update_config (absolute paths, no ".." segments)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    allow_host_binds: Optional[bool] = None
+    host_bind_roots: Optional[List[str]] = None
+
+    @field_validator("host_bind_roots", mode="before")
+    @classmethod
+    def split_host_bind_roots(cls, v):
+        # the configuration file (and API consumers) use the semicolon-
+        # separated form; DockerSettings applies the same convention
+        if v and isinstance(v, str):
+            return v.split(";")
+        return v
+
+
 class WebWiresharkSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -250,6 +270,7 @@ class SettingsUpdate(BaseModel):
     Dynamips: Optional[DynamipsSettingsUpdate] = None
     IOU: Optional[IOUSettingsUpdate] = None
     Qemu: Optional[QemuSettingsUpdate] = None
+    Docker: Optional[DockerSettingsUpdate] = None
     WebWireshark: Optional[WebWiresharkSettingsUpdate] = None
 
 

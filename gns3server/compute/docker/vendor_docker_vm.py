@@ -59,6 +59,22 @@ class VendorDockerVM(DockerVM):
       no post-start mount pass that could race the NOS reading its config.
     * ``GNS3_INTERFACE_NAMES=mgmt0,e1-1,e1-2`` — rename injected interfaces
       (adapter order) instead of default ``eth{N}``.
+    * ``GNS3_RAISE_INTERFACES=1`` — set each injected interface admin-up
+      inside the container as soon as it lands in the namespace. For images
+      that never raise their ports themselves and count on the deployment
+      tool to do it (Juniper cJunosEvolved: its entrypoint scans for ``UP``
+      flags while collecting the WAN ports it hands to the data-plane
+      simulator, and gives up after a 300 s timeout when none are up).
+      GNS3's carrier semantics are untouched — the guest end is raised, the
+      root-namespace end stays down until a link attaches.
+    * ``extra_hosts`` (node/template property) — honored on skip_init
+      containers too. Docker does not generate /etc/hosts for containers
+      created with ``NetworkDisabled`` (GNS3's default: it wires the
+      adapters itself), so the file would be whatever the image ships — an
+      empty file on buildah-built images (Juniper cJunosEvolved), leaving
+      "localhost" unresolvable. When set, GNS3 writes what init.sh writes
+      for standard containers plus the extra hosts entries and binds it at
+      /etc/hosts.
     * ``GNS3_CONSOLE_CMD=/opt/srlinux/bin/sr_cli`` — command run inside the
       container by the ``docker_exec`` console (defaults to ``/bin/sh``).
     * ``GNS3_CONSOLE_RESIZE=0`` — ignore client-driven console resizes
@@ -91,10 +107,17 @@ class VendorDockerVM(DockerVM):
         super().__init__(*args, **kwargs)
 
         self._console_exec_writer = None
+        # One warning per start sequence when the raise exec fails (an image
+        # without the `ip` binary would otherwise spam one line per adapter).
+        self._raise_interfaces_warned = False
         # Parsed eagerly so _get_container_ifname can return the right name,
         # and re-parsed on every create() so a PUT to the node's environment
         # takes effect on the next (re)create instead of the next reload.
         self._parse_vendor_environment()
+
+    # Vendor nodes parse and honor the vendor-only GNS3_* environment knobs
+    # (see _VENDOR_ONLY_ENV_KNOBS in docker_vm); standard nodes refuse them.
+    _is_vendor_vm = True
 
     def _parse_vendor_environment(self):
         """
@@ -104,6 +127,7 @@ class VendorDockerVM(DockerVM):
 
         self._gns3_init = True
         self._interface_names = []
+        self._raise_interfaces = False
         self._console_cmd = None
         self._console_resize = True
         self._stop_timeout = 60
@@ -116,6 +140,8 @@ class VendorDockerVM(DockerVM):
                     self._gns3_init = _line.split("=", 1)[1].strip().lower() not in ("1", "true", "yes")
                 elif _line.startswith("GNS3_INTERFACE_NAMES="):
                     self._interface_names = [n.strip() for n in _line.split("=", 1)[1].split(",") if n.strip()]
+                elif _line.startswith("GNS3_RAISE_INTERFACES="):
+                    self._raise_interfaces = _line.split("=", 1)[1].strip().lower() in ("1", "true", "yes")
                 elif _line.startswith("GNS3_CONSOLE_CMD="):
                     self._console_cmd = _line.split("=", 1)[1].strip()
                 elif _line.startswith("GNS3_CONSOLE_RESIZE="):
@@ -154,20 +180,8 @@ class VendorDockerVM(DockerVM):
         /etc/network volume. It holds GNS3's own network config consumed by
         init.sh's `ifup`; init.sh never runs for SKIP_INIT containers (the
         NOS manages its own interfaces), so the mount would be dead weight.
-        Removes the bind, drops the volume from self._volumes (so
-        GNS3_VOLUMES and the vendor passes stay consistent) and deletes the
-        host-side skeleton directory the base class just created.
-
-        Additionally, the persistent volumes are bound directly at their
-        real in-container paths instead of /gns3volumes<volume>. With
-        init.sh skipped there is no in-container mount pass, so a volume
-        bound at /gns3volumes would only be moved into place by a post-start
-        ``docker exec`` — racing the NOS reading its startup configuration
-        (an SR Linux node booted factory whenever the exec lost that race,
-        e.g. on the concurrent node starts of a project reload). Binding at
-        the real path is safe because the content is seeded host-side before
-        the container is created (see _prepare_volumes): the image's files
-        are never shadowed by an empty mount.
+        Removes the bind, drops the volume from self._volumes and deletes
+        the host-side skeleton directory the base class just created.
         """
         binds = super()._mount_binds(image_info)
         if self._unix_socket_nio:
@@ -189,135 +203,49 @@ class VendorDockerVM(DockerVM):
                 )
         if self._gns3_init:
             return binds
-        binds = [b for b in binds if b.get("Target") != "/gns3volumes/etc/network"]
+        binds = [b for b in binds if b.get("Target") != "/etc/network"]
         self._volumes = [v for v in self._volumes if v != "/etc/network"]
         shutil.rmtree(os.path.join(self.working_dir, "etc", "network"), ignore_errors=True)
         with contextlib.suppress(OSError):
             os.rmdir(os.path.join(self.working_dir, "etc"))
 
-        # Re-target the volume binds from /gns3volumes<volume> to <volume>.
-        retargeted = []
-        for bind in binds:
-            target = bind.get("Target", "")
-            if target.startswith("/gns3volumes"):
-                volume = target[len("/gns3volumes") :]
-                if volume in self._volumes:
-                    bind = {**bind, "Target": volume}
-            retargeted.append(bind)
-        return retargeted
+        # Docker skips its managed /etc/hosts generation for containers
+        # created with NetworkDisabled (GNS3's default: it wires the adapters
+        # itself), so a skip_init container sees the image's own file — empty
+        # on buildah-built images (Juniper cJunosEvolved): "localhost" does
+        # not resolve, and the GNS3_EXTRA_HOSTS environment has no init.sh
+        # left to consume it. Write what init.sh would have written and bind
+        # it at /etc/hosts (writable, like the file init.sh creates).
+        if self._extra_hosts:
+            hosts_path = os.path.join(self.working_dir, "hosts")
+            with open(hosts_path, "w", encoding="utf-8") as f:
+                f.write(self._skip_init_hosts_content())
+            binds.append({"Type": "bind", "Source": hosts_path, "Target": "/etc/hosts"})
 
-    async def _prepare_volumes(self, image_info):
-        """
-        Override: for SKIP_INIT containers, seed every persistent volume's
-        host directory with the image's original content *before* the
-        container is created. This is the host-side replacement of init.sh's
-        first-copy: because the volume is then bound directly at its real
-        in-container path (see _mount_binds), the seed must exist first or
-        the NOS would boot with an empty config directory.
+        return binds
 
-        ``.gns3_perms`` doubles as the seeded marker: a volume that has it
-        (every node that ever started, on any GNS3 version) is never
-        re-seeded — a re-seed would overwrite the node's saved
-        configuration with the factory image content.
+    def _skip_init_hosts_content(self):
         """
-        if self._gns3_init:
-            return
-        volumes = self._persistent_volume_list(image_info, include_network_config=False)
-        to_seed = []
-        for volume in volumes:
-            host_dir = os.path.join(self.working_dir, os.path.relpath(volume, "/"))
-            os.makedirs(host_dir, exist_ok=True)
-            if not os.path.exists(os.path.join(host_dir, ".gns3_perms")):
-                to_seed.append((volume, host_dir))
-        if not to_seed:
-            return
-        seed_cid = await self._create_seed_container()
-        try:
-            for volume, host_dir in to_seed:
-                await self._seed_volume_from_container(seed_cid, volume, host_dir)
-                # Write the marker only after the copy attempt, mirroring
-                # init.sh: a volume without it is (re)seeded on the next
-                # create(), so a partial seed self-heals.
-                open(os.path.join(host_dir, ".gns3_perms"), "a").close()
-        finally:
-            await self._remove_seed_container(seed_cid)
-
-    async def _create_seed_container(self):
-        """
-        A throwaway ``docker create`` container (nothing executes) used as
-        the copy source for seeding persistent volumes with the image's
-        original content.
+        The /etc/hosts content init.sh writes for standard containers
+        (resources/init.sh ``[ -s /etc/hosts ]`` block) plus the extra hosts
+        entries, for skip_init containers that declare ``extra_hosts``.
         """
 
-        try:
-            process = await asyncio.subprocess.create_subprocess_exec(
-                "docker",
-                "create",
-                getattr(self, "_startup_restore_image", None) or self._image,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except OSError as e:
-            raise DockerError(f"Could not seed persistent volumes for '{self._name}': {e}")
-        stdout, stderr = await process.communicate()
-        if process.returncode != 0:
-            raise DockerError(
-                f"Could not create a seeding container for image '{self._image}': "
-                f"{stderr.decode(errors='replace').strip()}"
-            )
-        return stdout.decode().strip()
-
-    async def _seed_volume_from_container(self, seed_cid, volume, host_dir):
-        """
-        Copy one volume's original content from the seeding container to its
-        host directory with ``docker cp -a`` (preserves modes/ownership; no
-        dependency on tools inside the image).
-        """
-
-        try:
-            process = await asyncio.subprocess.create_subprocess_exec(
-                "docker",
-                "cp",
-                "-a",
-                f"{seed_cid}:{volume}/.",
-                host_dir + "/",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except OSError as e:
-            raise DockerError(f"Could not seed persistent volume '{volume}' for '{self._name}': {e}")
-        _, stderr = await process.communicate()
-        if process.returncode != 0:
-            # A path the image does not contain (e.g. XRd's /xr-storage-shadow)
-            # is not an error: the volume starts empty. Same tolerance as
-            # init.sh's first copy (cp -a ... 2>/dev/null).
-            log.info(
-                "Persistent volume '%s' on '%s' not seedable from image '%s' (%s); starting empty",
-                volume,
-                self._name,
-                self._image,
-                stderr.decode(errors="replace").strip(),
-            )
-            return
-        log.info("Seeded persistent volume '%s' for '%s' from image '%s'", volume, self._name, self._image)
-
-    async def _remove_seed_container(self, seed_cid):
-        """
-        Best-effort removal of the seeding container.
-        """
-
-        try:
-            process = await asyncio.subprocess.create_subprocess_exec(
-                "docker",
-                "rm",
-                "-f",
-                seed_cid,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except OSError:
-            return
-        await process.communicate()
+        lines = [
+            f"127.0.1.1\t{self._name}",
+            "127.0.0.1\tlocalhost",
+            "::1\tlocalhost ip6-localhost ip6-loopback",
+            "fe00::0\tip6-localnet",
+            "ff00::0\tip6-mcastprefix",
+            "ff02::1\tip6-allnodes",
+            "ff02::2\tip6-allrouters",
+        ]
+        extra = self._format_extra_hosts(self._extra_hosts)
+        if extra:
+            lines.append("# GNS3_EXTRA_HOSTS_START")
+            lines.extend(extra.splitlines())
+            lines.append("# GNS3_EXTRA_HOSTS_END")
+        return "\n".join(lines) + "\n"
 
     def _prepare_init_and_interface_env(self, params):
         """
@@ -343,6 +271,63 @@ class VendorDockerVM(DockerVM):
         if self._interface_names and adapter_number < len(self._interface_names):
             return self._interface_names[adapter_number]
         return f"eth{adapter_number}"
+
+    async def _create_veth(self, adapter_number, port_number=0):
+        """
+        Override: with GNS3_RAISE_INTERFACES, set the freshly injected
+        interface admin-up inside the container namespace (see the knob in
+        the class docstring). The root-namespace end is left alone, so the
+        carrier stays off until a link attaches.
+        """
+        await super()._create_veth(adapter_number, port_number)
+        if self._raise_interfaces:
+            await self._raise_container_interface(self._get_container_ifname(adapter_number))
+
+    async def _raise_container_interface(self, ifname):
+        """
+        Raise one injected interface inside the container, through the Docker
+        exec API (the interface's veth end already lives in the container's
+        namespace, where uBridge cannot reach it).
+
+        Fail-soft: a missing ``ip`` binary or a transient daemon error logs a
+        warning (once per start) and continues — the knob's consumers (NOS
+        entrypoints that scan for UP flags) surface the consequence
+        themselves, and a failed node start would hide the actual boot logs.
+        """
+        process = await asyncio.subprocess.create_subprocess_exec(
+            "docker",
+            "exec",
+            "-u",
+            "root",
+            self._cid,
+            "ip",
+            "link",
+            "set",
+            ifname,
+            "up",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with asyncio.timeout(30):
+                _, stderr = await process.communicate()
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            log.warning("Timed out raising interface '%s' in container '%s'", ifname, self._name)
+            return
+        if process.returncode != 0:
+            detail = stderr.decode(errors="replace").strip() or f"exit code {process.returncode}"
+            if self._raise_interfaces_warned:
+                log.debug("Could not raise interface '%s' in container '%s': %s", ifname, self._name, detail)
+            else:
+                self._raise_interfaces_warned = True
+                log.warning(
+                    "Could not raise interface '%s' in container '%s': %s (does the image ship the 'ip' binary?)",
+                    ifname,
+                    self._name,
+                    detail,
+                )
 
     def _unix_socket_host_dir(self):
         """
@@ -837,8 +822,13 @@ class _LazyExecTelnetServer(AsyncioTelnetServer):
             # a real terminal.
             if not self._upstream_alive():
                 log.info(f"{self._log_name}: client connected, (re)creating exec")
-                # close a half-dead writer before replacing it
-                if self._writer is not None and not self._writer.is_closing():
+                # close the old writer unconditionally before replacing it: a
+                # writer that already reports closing may still own a live
+                # docker exec process (a console command that never exits —
+                # a serial relay for example) whose lingering connection
+                # holds resources the new exec needs; a single-client qemu
+                # serial socket locks every later session out with silence.
+                if self._writer is not None:
                     with contextlib.suppress(Exception):
                         self._writer.close()
                 try:

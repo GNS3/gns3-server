@@ -35,11 +35,6 @@ Modifications must be tested with BOTH gns3-copilot AND MCP.
 import logging
 from typing import Any
 
-from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
-    supported_netmiko_device_types_help,
-    unsupported_netmiko_device_type_error,
-)
-
 logger = logging.getLogger(__name__)
 
 
@@ -144,22 +139,15 @@ def get_device_ports_from_topology(
                     platform = tag.split(":", 1)[1].strip()
 
             # Return an error if no device type is configured
-            # Using a default would cause command execution errors
+            # Using a default would cause command execution errors.
+            # Whether the type is EXECUTABLE is decided later by the
+            # executor-module registry (a type without a module fails its
+            # own device entry with a clean dispatch error there).
             if device_type is None:
                 error_msg = (
                     f"Device '{device_name}': no device type found. "
-                    f"Set the template/node 'netmiko_device_type' field (e.g. 'cisco_ios_telnet'). "
-                    f"Supported types: {supported_netmiko_device_types_help()}."
+                    f"Set the template/node 'netmiko_device_type' field (e.g. 'cisco_ios_telnet')."
                 )
-                logger.error(error_msg)
-                hosts_data[device_name] = {"error": error_msg}
-                continue
-
-            # Reject device types that cannot work over GNS3 console paths
-            # (e.g. SSH-only types connecting to a Telnet serial console)
-            # with a per-device error instead of an opaque Netmiko timeout.
-            error_msg = unsupported_netmiko_device_type_error(device_type, device_name=device_name)
-            if error_msg:
                 logger.error(error_msg)
                 hosts_data[device_name] = {"error": error_msg}
                 continue

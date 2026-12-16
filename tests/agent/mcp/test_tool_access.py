@@ -176,7 +176,6 @@ TOOL_ENDPOINTS: dict[str, list[tuple[str, str]]] = {
     "appliance_install": [("POST", "/appliances/{appliance_id}/install")],
     "compute_list": [("GET", "/computes")],
     "compute_get": [("GET", "/computes/{compute_id}")],
-    "compute_images": [("GET", "/computes/{compute_id}/{emulator}/{endpoint_path:path}")],
     "image_list": [("GET", "/images")],
     "image_get": [("GET", "/images/{image_path:path}")],
     "image_install": [("POST", "/images/install")],
@@ -190,7 +189,6 @@ TOOL_ENDPOINTS: dict[str, list[tuple[str, str]]] = {
     # topology read that resolves devices goes through the nodes endpoint
     "device_config_send": [("GET", "/projects/{project_id}/nodes")],
     "device_show_run": [("GET", "/projects/{project_id}/nodes")],
-    "vpcs_config_set": [("GET", "/projects/{project_id}/nodes")],
     # local skill documentation, no endpoint
     "device_skill_get": [],
     "injection_skill_get": [],

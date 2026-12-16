@@ -32,7 +32,7 @@ These tests cover:
 
 import os
 import uuid
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 import pytest_asyncio
@@ -157,6 +157,26 @@ def test_env_interface_names(compute_project, manager):
     assert vm._interface_names == ["mgmt0", "e1-1", "e1-2", "e1-3"]
 
 
+def test_env_raise_interfaces(compute_project, manager):
+
+    for value in ("1", "true", "yes"):
+        vm = _make_vm(compute_project, manager, environment=f"GNS3_RAISE_INTERFACES={value}")
+        assert vm._raise_interfaces is True, value
+
+
+def test_env_raise_interfaces_absent_defaults_off(compute_project, manager):
+
+    vm = _make_vm(compute_project, manager, environment="FOO=bar")
+    assert vm._raise_interfaces is False
+
+
+def test_env_raise_interfaces_disabled_by_explicit_value(compute_project, manager):
+
+    for value in ("0", "false", "no", ""):
+        vm = _make_vm(compute_project, manager, environment=f"GNS3_RAISE_INTERFACES={value}")
+        assert vm._raise_interfaces is False, value
+
+
 def test_env_console_cmd(compute_project, manager):
 
     vm = _make_vm(compute_project, manager, environment="GNS3_CONSOLE_CMD=/opt/srlinux/bin/sr_cli")
@@ -184,6 +204,31 @@ def test_env_console_cmd_default_none(compute_project, manager):
 # ---------------------------------------------------------------------------
 # create() — init.sh skip, GNS3_MAX_ETHERNET, /etc/network drop
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_vendor_node_applies_shm_and_devices(compute_project, manager):
+
+    # GNS3_SHM_SIZE / GNS3_DEVICES are vendor-class knobs: applied as native
+    # HostConfig keys at create time (XRd consumes them exactly this way).
+    response = _create_response(None, entrypoint=["/init"])
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "srlinux"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = VendorDockerVM(
+                "srlinux-1",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "srlinux:latest",
+                console_type="docker_exec",
+                environment="GNS3_SHM_SIZE=1024\nGNS3_DEVICES=/dev/fuse",
+            )
+            await vm.create()
+            host_config = mock.call_args[1]["data"]["HostConfig"]
+            assert host_config["ShmSize"] == 1024 * 1024 * 1024
+            assert host_config["Devices"] == [
+                {"PathOnHost": "/dev/fuse", "PathInContainer": "/dev/fuse", "CgroupPermissions": "rwm"}
+            ]
 
 
 @pytest.mark.asyncio
@@ -276,11 +321,39 @@ async def test_create_drops_etc_network_for_skip_init(compute_project, manager):
                 assert "/opt/srlinux/appmgr" in targets
                 assert "/etc/opt/srlinux" in targets
                 assert not any(t.startswith("/gns3volumes/") for t in targets)
-                # GNS3_VOLUMES env must also exclude /etc/network
-                vol_env = [v for v in sent["Env"] if v.startswith("GNS3_VOLUMES=")][0]
-                assert "/etc/network" not in vol_env
+                # GNS3_VOLUMES feeds the init.sh ownership-restore loop;
+                # skip-init images never run init.sh and get the host-side
+                # restore instead (see _ensure_native_volume_ownership)
+                assert "GNS3_VOLUMES=/opt/srlinux/appmgr:/etc/opt/srlinux" in sent["Env"]
                 # host skeleton dir removed
                 assert not os.path.exists(os.path.join(vm.working_dir, "etc", "network"))
+
+
+@pytest.mark.asyncio
+async def test_create_host_bind_passes_through_vendor_retarget(compute_project, manager):
+
+    from gns3server.config import Config
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = _create_response(None)
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "srlinux"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = VendorDockerVM(
+                "srlinux-1",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "srlinux:latest",
+                console_type="docker_exec",
+                extra_volumes=["/tmp/share:/data:ro"],
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            binds = {m["Target"]: m for m in sent["HostConfig"]["Mounts"]}
+            # the host bind is mounted directly at its real path, untouched
+            # by the /gns3volumes re-target, with its read-only flag intact
+            assert binds["/data"] == {"Type": "bind", "Source": "/tmp/share", "Target": "/data", "ReadOnly": True}
+            assert not any(t.startswith("/gns3volumes/data") for t in binds)
 
 
 @pytest.mark.asyncio
@@ -295,7 +368,92 @@ async def test_create_keeps_etc_network_without_skip_init(compute_project, manag
             await vm.create()
             sent = mock.call_args.kwargs["data"]
             targets = [m["Target"] for m in sent["HostConfig"]["Mounts"]]
-            assert "/gns3volumes/etc/network" in targets
+            assert "/etc/network" in targets
+            assert "/gns3volumes/etc/network" not in targets
+
+
+@pytest.mark.asyncio
+async def test_create_skip_init_with_extra_hosts_binds_etc_hosts(compute_project, manager):
+    """skip_init + extra_hosts: docker skips its managed /etc/hosts when the
+    container is created with NetworkDisabled, so GNS3 must bind one at
+    /etc/hosts with the init.sh block plus the extra hosts entries."""
+
+    response = _create_response(None)
+    seed_proc = MagicMock()
+    seed_proc.communicate = AsyncioMagicMock(return_value=(b"seedcid", b""))
+    seed_proc.returncode = 0
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "cjunosevolved"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            with patch("asyncio.subprocess.create_subprocess_exec", return_value=seed_proc):
+                vm = VendorDockerVM(
+                    "cjunos-1",
+                    str(uuid.uuid4()),
+                    compute_project,
+                    manager,
+                    "cjunosevolved:26.2R1.7-EVO",
+                    console_type="docker_exec",
+                    environment="GNS3_SKIP_INIT=1",
+                    extra_hosts="localhost:127.0.0.1\ngns3host:10.0.0.1",
+                )
+                await vm.create()
+                sent = mock.call_args.kwargs["data"]
+                hosts_mounts = [m for m in sent["HostConfig"]["Mounts"] if m["Target"] == "/etc/hosts"]
+                assert len(hosts_mounts) == 1
+                content = open(hosts_mounts[0]["Source"]).read()
+                assert "127.0.1.1\tcjunos-1" in content
+                assert "127.0.0.1\tlocalhost" in content
+                assert "10.0.0.1\tgns3host" in content
+                assert "# GNS3_EXTRA_HOSTS_START" in content
+
+
+@pytest.mark.asyncio
+async def test_create_skip_init_without_extra_hosts_does_not_bind_etc_hosts(compute_project, manager):
+
+    response = _create_response(None)
+    seed_proc = MagicMock()
+    seed_proc.communicate = AsyncioMagicMock(return_value=(b"seedcid", b""))
+    seed_proc.returncode = 0
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "srlinux"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            with patch("asyncio.subprocess.create_subprocess_exec", return_value=seed_proc):
+                vm = VendorDockerVM(
+                    "srlinux-1",
+                    str(uuid.uuid4()),
+                    compute_project,
+                    manager,
+                    "srlinux:latest",
+                    console_type="docker_exec",
+                    environment="GNS3_SKIP_INIT=1",
+                )
+                await vm.create()
+                # the bind only happens when the user opted into extra_hosts
+                sent = mock.call_args.kwargs["data"]
+                assert not any(m["Target"] == "/etc/hosts" for m in sent["HostConfig"]["Mounts"])
+                assert not os.path.exists(os.path.join(vm.working_dir, "hosts"))
+
+
+@pytest.mark.asyncio
+async def test_create_with_init_keeps_env_delivery_for_extra_hosts(compute_project, manager):
+    """With init.sh in the path, extra_hosts keeps the historical delivery
+    (GNS3_EXTRA_HOSTS env consumed by init.sh): no /etc/hosts bind."""
+
+    response = _create_response(None)
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "srlinux"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = VendorDockerVM(
+                "srlinux-1",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "srlinux:latest",
+                console_type="docker_exec",
+                extra_hosts="gns3host:10.0.0.1",
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert not any(m["Target"] == "/etc/hosts" for m in sent["HostConfig"]["Mounts"])
+            env = [v for v in sent["Env"] if v.startswith("GNS3_EXTRA_HOSTS=")]
+            assert env and "10.0.0.1\tgns3host" in env[0]
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +485,70 @@ async def test_move_to_ns_falls_back_to_eth(compute_project, manager):
     await vm._add_ubridge_connection(nio, 1)
     move_calls = [c for c in vm._ubridge_hypervisor.method_calls if "move_to_ns" in str(c)]
     assert call.send(f"docker move_to_ns {vm._veth_names(1, 0)[1]} 42 eth1") in move_calls
+
+
+# ---------------------------------------------------------------------------
+# GNS3_RAISE_INTERFACES — raise injected interfaces inside the container
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_raise_interfaces_execs_ip_link_set_up(compute_project, manager):
+    """Each injected interface is raised inside the container with
+    `ip link set <ifname> up` (guest end only; carrier semantics untouched)."""
+
+    vm = _make_vm(
+        compute_project,
+        manager,
+        environment="GNS3_SKIP_INIT=1\nGNS3_RAISE_INTERFACES=1\nGNS3_INTERFACE_NAMES=mgmt0,eth4,eth5,eth6",
+    )
+    vm._ubridge_hypervisor = MagicMock()
+    vm._namespace = 42
+    nio = manager.create_nio({"type": "nio_udp", "lport": 4242, "rport": 4343, "rhost": "127.0.0.1"})
+
+    proc = MagicMock()
+    proc.communicate = AsyncioMagicMock(return_value=(None, b""))
+    proc.returncode = 0
+
+    with patch("asyncio.subprocess.create_subprocess_exec", return_value=proc) as mock_exec:
+        await vm._add_ubridge_connection(nio, 0)
+        await vm._add_ubridge_connection(nio, 1)
+        assert mock_exec.call_count == 2
+        argvs = [c.args for c in mock_exec.call_args_list]
+        assert argvs[0] == ("docker", "exec", "-u", "root", vm._cid, "ip", "link", "set", "mgmt0", "up")
+        assert argvs[1] == ("docker", "exec", "-u", "root", vm._cid, "ip", "link", "set", "eth4", "up")
+
+
+@pytest.mark.asyncio
+async def test_raise_interfaces_failure_is_soft(compute_project, manager):
+    """A failing raise exec (no `ip` binary, daemon hiccup) must not fail the
+    node start: log and continue."""
+
+    vm = _make_vm(compute_project, manager, environment="GNS3_SKIP_INIT=1\nGNS3_RAISE_INTERFACES=1")
+    vm._ubridge_hypervisor = MagicMock()
+    vm._namespace = 42
+    nio = manager.create_nio({"type": "nio_udp", "lport": 4242, "rport": 4343, "rhost": "127.0.0.1"})
+
+    proc = MagicMock()
+    proc.communicate = AsyncioMagicMock(return_value=(None, b"exec: ip: not found\n"))
+    proc.returncode = 127
+
+    with patch("asyncio.subprocess.create_subprocess_exec", return_value=proc):
+        await vm._add_ubridge_connection(nio, 0)  # must not raise
+
+
+@pytest.mark.asyncio
+async def test_raise_interfaces_off_never_execs(compute_project, manager):
+    """Without the knob the veth path never spawns a docker exec."""
+
+    vm = _make_vm(compute_project, manager)  # no RAISE_INTERFACES knob
+    vm._ubridge_hypervisor = MagicMock()
+    vm._namespace = 42
+    nio = manager.create_nio({"type": "nio_udp", "lport": 4242, "rport": 4343, "rhost": "127.0.0.1"})
+
+    with patch("asyncio.subprocess.create_subprocess_exec") as mock_exec:
+        await vm._add_ubridge_connection(nio, 0)
+        mock_exec.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -453,19 +675,28 @@ async def test_prepare_volumes_seeds_unmarked_volume(compute_project, manager):
     image_info = {"Config": {"Volumes": {}}}
 
     with patch("asyncio.subprocess.create_subprocess_exec", return_value=_seed_proc()) as mock_exec:
-        await vm._prepare_volumes(image_info)
-        # docker create + docker cp + docker rm
-        assert mock_exec.call_count == 3
-        argvs = [c.args for c in mock_exec.call_args_list]
-        assert argvs[0][1:3] == ("create", "srlinux:latest")
-        assert argvs[1][1:4] == ("cp", "-a", "seedcid:/etc/opt/srlinux/.")
-        assert argvs[2][1:3] == ("rm", "-f")
-        host_dir = os.path.join(vm.working_dir, "etc", "opt", "srlinux")
-        assert os.path.exists(os.path.join(host_dir, ".gns3_perms"))
+        with patch.object(VendorDockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+            await vm._prepare_volumes(image_info)
+            # docker create + docker cp + docker rm
+            assert mock_exec.call_count == 3
+            argvs = [c.args for c in mock_exec.call_args_list]
+            assert argvs[0][1:3] == ("create", "srlinux:latest")
+            # first seed copies the volume DIRECTORY itself, so the image's
+            # original modes land on the host tree; the server-owned record
+            # written here marks the volume seeded and pending the ownership
+            # establishment that happens at the first start
+            assert argvs[1][1:4] == ("cp", "-a", "seedcid:/etc/opt/srlinux")
+            assert argvs[1][4] == os.path.join(vm.working_dir, "etc", "opt") + "/"
+            assert argvs[2][1:3] == ("rm", "-f")
+            helper.assert_not_awaited()
+            host_dir = os.path.join(vm.working_dir, "etc", "opt", "srlinux")
+            uid, gid = os.getuid(), os.getgid()
+            with open(os.path.join(host_dir, ".gns3_perms")) as f:
+                assert f"755:{uid}:{gid}:/etc/opt/srlinux" in f.read().split()
 
-        # a second create() must not re-seed (marker present): no docker CLI call
-        await vm._prepare_volumes(image_info)
-        assert mock_exec.call_count == 3
+            # a second create() must not re-seed (record present): no docker CLI call
+            await vm._prepare_volumes(image_info)
+            assert mock_exec.call_count == 3
 
 
 @pytest.mark.asyncio
@@ -510,15 +741,6 @@ async def test_prepare_volumes_tolerates_missing_image_path(compute_project, man
         assert calls["n"] == 3  # rm still ran (finally path)
     host_dir = os.path.join(vm.working_dir, "xr-storage-shadow")
     assert os.path.exists(os.path.join(host_dir, ".gns3_perms"))
-
-
-@pytest.mark.asyncio
-async def test_prepare_volumes_skips_without_skip_init(compute_project, manager):
-
-    vm = _make_vm(compute_project, manager)  # no SKIP_INIT
-    with patch("asyncio.subprocess.create_subprocess_exec", return_value=_seed_proc()) as mock_exec:
-        await vm._prepare_volumes({"Config": {"Volumes": {"/etc/opt/srlinux": None}}})
-        mock_exec.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -747,6 +969,24 @@ async def test_reconnect_closes_half_dead_writer(compute_project, manager):
     srv._writer = _live_writer()  # still open, but...
     srv._broadcast_task = MagicMock()
     srv._broadcast_task.done.return_value = True  # ...task ended
+
+    await srv.client_connected_hook()
+    srv._writer.close.assert_called_once()
+    srv._create_exec.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_closes_already_closing_writer(compute_project, manager):
+    """An already-closing writer must be closed too (regression: the old
+    guard skipped it, leaving the old docker exec process alive — a serial
+    relay that never exits then keeps holding the upstream, e.g. qemu's
+    single-client serial socket, and every recreated session sits silent)."""
+
+    srv = _make_lazy_server(compute_project, manager)
+    srv._exec_id = "old-exec"
+    srv._writer = _dead_writer()  # reports closing — previously skipped
+    srv._broadcast_task = MagicMock()
+    srv._broadcast_task.done.return_value = True
 
     await srv.client_connected_hook()
     srv._writer.close.assert_called_once()
