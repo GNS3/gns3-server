@@ -67,8 +67,6 @@ The following built-in utility templates are excluded as they are not actual net
 - `iou` - Cisco IOS on Unix
 - `qemu` - QEMU virtual machines
 - `docker` - Docker containers
-- `virtualbox` - VirtualBox VMs
-- `vmware` - VMware VMs
 
 **Use Cases:**
 - Discover available device types before creating nodes
