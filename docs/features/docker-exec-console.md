@@ -423,6 +423,27 @@ volume out of `self._volumes`, and deletes the host-side skeleton directory
 the base class just created. Without `GNS3_SKIP_INIT` the mount is kept
 (behaviour matches the base class).
 
+### The deployed busybox
+
+GNS3 mounts a busybox into every container as `/gns3/bin/busybox`
+(bootstrap, `su`, and the ownership-contract `chmod`/`chown`); it must be
+a **static musl** build — a static glibc build dlopens the container's NSS
+modules and aborts on images whose glibc is older than the build's, which
+is what killed Ubuntu 16.04/18.04-based appliances at PID1. When the
+server prepares Docker resources it installs the binary to
+`<resources_path>/docker/bin/busybox` (default
+`~/.local/share/GNS3/docker/bin/busybox`, `Server.resources_path`
+overridable): one that passes validation (executable, no glibc symbols,
+runs on this host) is kept as-is; otherwise it is extracted from the
+`busybox:musl` image, pulled first when missing. **Offline hosts**: any
+static musl busybox manually placed at that path is accepted — obtain one
+on any online machine (`docker create busybox:musl` + `docker cp`) and
+copy it over. If extraction fails but a legacy (non-musl) binary is
+already in place, it is kept with a server-log warning so an offline
+upgrade never breaks a working deployment — note that on images with an
+older glibc such a binary's `su` can abort at PID1 (the exact failure the
+musl requirement exists for); replacing it with a musl build is the fix.
+
 ### Lifecycle summary
 
 | Phase | Normal Docker node | `VendorDockerVM` + `GNS3_SKIP_INIT` |
