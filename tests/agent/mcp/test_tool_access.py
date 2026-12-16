@@ -176,7 +176,6 @@ TOOL_ENDPOINTS: dict[str, list[tuple[str, str]]] = {
     "appliance_install": [("POST", "/appliances/{appliance_id}/install")],
     "compute_list": [("GET", "/computes")],
     "compute_get": [("GET", "/computes/{compute_id}")],
-    "compute_images": [("GET", "/computes/{compute_id}/{emulator}/{endpoint_path:path}")],
     "image_list": [("GET", "/images")],
     "image_get": [("GET", "/images/{image_path:path}")],
     "image_install": [("POST", "/images/install")],
