@@ -72,6 +72,30 @@ class TestDrawingsRoutes:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["x"] == 42
 
+    async def test_update_drawing_with_full_object(self, app: FastAPI, client: AsyncClient, project: Project) -> None:
+        """
+        A drawing returned by GET, including read-only identifiers, can be edited and sent back with PUT.
+        """
+
+        params = {
+            "svg": '<svg height="210" width="500"><line x1="0" y1="0" x2="200" y2="200" style="stroke:rgb(255,0,0);stroke-width:2" /></svg>',
+            "x": 10,
+            "y": 20,
+            "z": 0,
+        }
+
+        response = await client.post(app.url_path_for("create_drawing", project_id=project.id), json=params)
+        drawing_id = response.json()["drawing_id"]
+        response = await client.get(app.url_path_for("get_drawing", project_id=project.id, drawing_id=drawing_id))
+        drawing = response.json()
+        drawing["x"] = 42
+        response = await client.put(
+            app.url_path_for("update_drawing", project_id=project.id, drawing_id=drawing_id), json=drawing
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["x"] == 42
+
     async def test_all_drawings(self, app: FastAPI, client: AsyncClient, project: Project) -> None:
 
         params = {
