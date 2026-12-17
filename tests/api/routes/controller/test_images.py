@@ -262,6 +262,12 @@ class TestImageRoutes:
         response = await client.delete(app.url_path_for("delete_image", image_path=image_name))
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
+    async def test_image_get_multiple_match(self, app: FastAPI, client: AsyncClient, qcow2_image: str) -> None:
+
+        image_name = os.path.basename(qcow2_image)
+        response = await client.get(app.url_path_for("get_image", image_path=image_name))
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
     async def test_image_delete_with_subdir(self, app: FastAPI, client: AsyncClient, qcow2_image: str) -> None:
 
         image_name = os.path.basename(qcow2_image)
