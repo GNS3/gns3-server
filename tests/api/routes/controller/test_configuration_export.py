@@ -123,7 +123,8 @@ class TestConfigurationExport:
         document = save_startup(store, node.id, "cisco_ios", "old", enabled=enabled)
         compute.post = AsyncMock(return_value=MagicMock(json=exported.model_dump(mode="json")))
         response = await client.post(
-            f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-export?save_to_set=true", json={}
+            f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-export?save_to_set=true&replace=true",
+            json={},
         )
         assert response.status_code == 200, response.text
         saved = store.read()
@@ -132,6 +133,19 @@ class TestConfigurationExport:
         assert saved.sets[0].nodes[UUID(node.id)].enabled is enabled
         assert "save_to_set" not in compute.post.await_args.kwargs["data"]
         assert compute.post.await_args.kwargs["data"]["backup"] is True
+
+    async def test_export_refuses_to_replace_saved_text_unless_confirmed(self, client, node, compute, exported):
+        from gns3server.services.configurations.sets.store import StartupStore
+
+        store = StartupStore(node.project)
+        save_startup(store, node.id, "cisco_ios", "old", enabled=False)
+        compute.post = AsyncMock(return_value=MagicMock(json=exported.model_dump(mode="json")))
+        response = await client.post(
+            f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-export?save_to_set=true", json={}
+        )
+        assert response.status_code == 409 and response.json()["message"] == "configuration_replace_unconfirmed"
+        compute.post.assert_not_awaited()
+        assert store.read().sets[0].nodes[UUID(node.id)].content == "old"
 
     @pytest.mark.parametrize(
         "metadata", [None, "", "linux", "linux_telnet", "linux_ssh", "cisco_ios", "unsupported_os"]
