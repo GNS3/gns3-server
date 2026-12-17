@@ -18,8 +18,7 @@
 """
 Schemas for the server settings endpoints (GET/PUT /v3/settings).
 
-The VirtualBox and VMware sections are deprecated and intentionally not
-exposed. Controller.jwt_secret_key is excluded everywhere: it is loaded
+Controller.jwt_secret_key is excluded everywhere: it is loaded
 from the secrets directory and overrides whatever the configuration file
 says, so exposing or writing it via the API would be useless at best and
 a secret leak at worst.

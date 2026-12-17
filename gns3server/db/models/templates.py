@@ -223,49 +223,6 @@ class QemuTemplate(Template):
     __mapper_args__ = {"polymorphic_identity": "qemu", "polymorphic_load": "selectin"}
 
 
-class VirtualBoxTemplate(Template):
-    __tablename__ = "virtualbox_templates"
-
-    template_id: Mapped[uuid.UUID] = template_id_column()
-    vmname = Column(String)
-    ram = Column(Integer)
-    linked_clone = Column(Boolean)
-    adapters = Column(Integer)
-    use_any_adapter = Column(Boolean)
-    adapter_type = Column(String)
-    first_port_name = Column(String)
-    port_name_format = Column(String)
-    port_segment_size = Column(Integer)
-    headless = Column(Boolean)
-    on_close = Column(String)
-    console_type = Column(String)
-    console_auto_start = Column(Boolean)
-    custom_adapters = Column(JSON)
-
-    __mapper_args__ = {"polymorphic_identity": "virtualbox", "polymorphic_load": "selectin"}
-
-
-class VMwareTemplate(Template):
-    __tablename__ = "vmware_templates"
-
-    template_id: Mapped[uuid.UUID] = template_id_column()
-    vmx_path = Column(String)
-    linked_clone = Column(Boolean)
-    first_port_name = Column(String)
-    port_name_format = Column(String)
-    port_segment_size = Column(Integer)
-    adapters = Column(Integer)
-    adapter_type = Column(String)
-    use_any_adapter = Column(Boolean)
-    headless = Column(Boolean)
-    on_close = Column(String)
-    console_type = Column(String)
-    console_auto_start = Column(Boolean)
-    custom_adapters = Column(JSON)
-
-    __mapper_args__ = {"polymorphic_identity": "vmware", "polymorphic_load": "selectin"}
-
-
 class VPCSTemplate(Template):
     __tablename__ = "vpcs_templates"
 

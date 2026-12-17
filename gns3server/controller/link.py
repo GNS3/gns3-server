@@ -859,13 +859,11 @@ class Link:
         for node in self._nodes:
             if node["node"].node_type in (
                 "vpcs",
-                "vmware",
                 "dynamips",
                 "qemu",
                 "iou",
                 "cloud",
                 "nat",
-                "virtualbox",
                 "docker",
                 # the brctl Ethernet switch applies filters on its per-port uBridge relays
                 "ethernet_switch",

@@ -421,9 +421,7 @@ def run_around_tests(monkeypatch, config, port_manager):
     config.settings.Server.ubridge_path = os.path.join(tmppath, "bin", "ubridge")
 
     # Prevent executions of the VM if we forgot to mock something
-    config.settings.VirtualBox.vboxmanage_path = tmppath
     config.settings.VPCS.vpcs_path = tmppath
-    config.settings.VMware.vmrun_path = tmppath
     config.settings.Dynamips.dynamips_path = tmppath
 
     # Force turn off KVM because it's not available on CI

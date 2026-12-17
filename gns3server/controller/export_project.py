@@ -43,7 +43,6 @@ async def export_project(
     include_images=False,
     include_snapshots=False,
     keep_compute_ids=False,
-    allow_all_nodes=False,
     reset_mac_addresses=False,
 ):
     """
@@ -58,7 +57,6 @@ async def export_project(
     :param include_images: save OS images to the zip file
     :param include_snapshots: save snapshots to the zip file
     :param keep_compute_ids: If false replace all compute IDs by local (standard behavior for .gns3project to make it portable)
-    :param allow_all_nodes: Allow all nodes type to be included in the zip even if not portable
     :param reset_mac_addresses: Reset MAC addresses for each node.
     """
 
@@ -81,7 +79,6 @@ async def export_project(
                 zstream,
                 include_images,
                 keep_compute_ids,
-                allow_all_nodes,
                 temporary_dir,
                 reset_mac_addresses,
             )
@@ -227,7 +224,7 @@ def _is_exportable(path, include_snapshots=False):
 
 
 async def _patch_project_file(
-    project, path, zstream, include_images, keep_compute_ids, allow_all_nodes, temporary_dir, reset_mac_addresses
+    project, path, zstream, include_images, keep_compute_ids, temporary_dir, reset_mac_addresses
 ):
     """
     Patch a project file (.gns3) to export a project.
@@ -256,15 +253,6 @@ async def _patch_project_file(
         if "nodes" in topology["topology"]:
             for node in topology["topology"]["nodes"]:
                 compute_id = node.get("compute_id", "local")
-
-                if node["node_type"] == "virtualbox" and node.get("properties", {}).get("linked_clone"):
-                    raise ControllerError(
-                        "Projects with a linked {} clone node cannot not be exported. Please use Qemu instead.".format(
-                            node["node_type"]
-                        )
-                    )
-                if not allow_all_nodes and node["node_type"] in ["virtualbox", "vmware"]:
-                    raise ControllerError("Projects with a {} node cannot be exported".format(node["node_type"]))
 
                 if not keep_compute_ids:
                     node["compute_id"] = "local"  # To make project portable all node by default run on local

@@ -33,7 +33,7 @@ from gns3server.compute.vpcs.vpcs_vm import VPCSVM
 from .dependencies.authentication import compute_authentication, ws_compute_authentication
 
 responses: dict[int | str, dict[str, Any]] = {
-    404: {"model": schemas.ErrorMessage, "description": "Could not find project or VMware node"}
+    404: {"model": schemas.ErrorMessage, "description": "Could not find project or VPCS node"}
 }
 
 router = APIRouter(responses=responses)
@@ -53,7 +53,7 @@ def dep_node(project_id: UUID, node_id: UUID) -> VPCSVM:
     "",
     response_model=schemas.VPCS,
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"model": schemas.ErrorMessage, "description": "Could not create VMware node"}},
+    responses={409: {"model": schemas.ErrorMessage, "description": "Could not create VPCS node"}},
     dependencies=[Depends(compute_authentication)],
 )
 async def create_vpcs_node(project_id: UUID, node_data: schemas.VPCSCreate) -> schemas.VPCS:

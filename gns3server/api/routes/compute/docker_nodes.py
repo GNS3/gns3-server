@@ -184,7 +184,7 @@ async def _update_docker_node(node_update, node):
 
     # A property change is applied by destroying and recreating the container,
     # so it discards whatever was written inside it. Refuse that while the
-    # container is up (like QEMU, IOU, Dynamips, VPCS, VirtualBox and VMware do
+    # container is up (like QEMU, IOU, Dynamips and VPCS do
     # for their own restart-requiring settings) instead of resetting a running
     # node behind the user's back. Nothing is applied before this check: a
     # refused update must leave the node exactly as it was.

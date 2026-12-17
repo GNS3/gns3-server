@@ -238,34 +238,6 @@ async def test_export_disallow_running(tmpdir, project, node):
 
 
 @pytest.mark.asyncio
-async def test_export_disallow_some_type(tmpdir, project):
-    """
-    Disallow export for some node type
-    """
-
-    path = project.path
-
-    topology = {"topology": {"nodes": [{"node_type": "vmware"}]}}
-
-    with open(os.path.join(path, "test.gns3"), "w+") as f:
-        json.dump(topology, f)
-
-    with pytest.raises(ControllerError):
-        with aiozipstream.ZipFile() as z:
-            await export_project(z, project, str(tmpdir))
-    with aiozipstream.ZipFile() as z:
-        await export_project(z, project, str(tmpdir), allow_all_nodes=True)
-
-    # VirtualBox is always disallowed
-    topology = {"topology": {"nodes": [{"node_type": "virtualbox", "properties": {"linked_clone": True}}]}}
-    with open(os.path.join(path, "test.gns3"), "w+") as f:
-        json.dump(topology, f)
-    with pytest.raises(ControllerError):
-        with aiozipstream.ZipFile() as z:
-            await export_project(z, project, str(tmpdir), allow_all_nodes=True)
-
-
-@pytest.mark.asyncio
 async def test_project_export_keeps_set_and_selection_revisions_together(tmpdir, project):
     store, selections = StartupStore(project), SelectionStore(project)
     saved, lab = store.create_set("Lab", revision=0)

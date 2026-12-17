@@ -953,10 +953,7 @@ async def test_duplicate(project, controller):
         compute, "test", None, node_type="vpcs", properties={"startup_config": "test.cfg"}
     )
 
-    # We allow node not allowed for standard import / export
-    remote_virtualbox = await project.add_node(
-        compute, "test", None, node_type="vmware", properties={"startup_config": "test.cfg"}
-    )
+    remote_qemu = await project.add_node(compute, "test", None, node_type="qemu", properties={"ram": 256})
 
     new_project = await project.duplicate(name="Hello", user="user1")
     assert new_project.id != project.id

@@ -166,25 +166,6 @@ class QemuSettings(BaseModel):
     model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
 
 
-class VirtualBoxSettings(BaseModel):
-    vboxmanage_path: Optional[str] = None
-    model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
-
-
-class VMwareSettings(BaseModel):
-    vmrun_path: Optional[str] = None
-    vmnet_start_range: int = Field(2, ge=1, le=255)
-    vmnet_end_range: int = Field(255, ge=1, le=255)
-    block_host_traffic: bool = False  # deprecated, will be removed in a future version
-    model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
-
-    @model_validator(mode="after")
-    def check_vmnet_port_range(self) -> "VMwareSettings":
-        if self.vmnet_end_range <= self.vmnet_start_range:
-            raise ValueError("vmnet_end_range must be > vmnet_start_range")
-        return self
-
-
 class WebWiresharkSettings(BaseModel):
     enabled: bool = Field(
         True, description="Enable the Web Wireshark feature (container-based Wireshark in the browser)"
@@ -477,6 +458,4 @@ class ServerConfig(BaseModel):
     IOU: IOUSettings = IOUSettings()
     Qemu: QemuSettings = QemuSettings()
     Docker: DockerSettings = DockerSettings()
-    VirtualBox: VirtualBoxSettings = VirtualBoxSettings()
-    VMware: VMwareSettings = VMwareSettings()
     WebWireshark: WebWiresharkSettings = WebWiresharkSettings()

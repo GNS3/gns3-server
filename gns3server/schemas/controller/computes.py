@@ -122,24 +122,6 @@ class Compute(DateTimeModelMixin, ComputeBase):
     model_config = ConfigDict(from_attributes=True)
 
 
-class ComputeVirtualBoxVM(BaseModel):
-    """
-    VirtualBox VM from compute.
-    """
-
-    vmname: str = Field(..., description="VirtualBox VM name")
-    ram: int = Field(..., description="VirtualBox VM memory")
-
-
-class ComputeVMwareVM(BaseModel):
-    """
-    VMware VM from compute.
-    """
-
-    vmname: str = Field(..., description="VMware VM name")
-    vmx_path: str = Field(..., description="Path to the vmx file")
-
-
 class ComputeDockerImage(BaseModel):
     """
     Docker image from compute.

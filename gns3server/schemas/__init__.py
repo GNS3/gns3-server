@@ -24,8 +24,6 @@ from .controller.computes import (
     ComputeCreate,
     ComputeDockerImage,
     ComputeUpdate,
-    ComputeVirtualBoxVM,
-    ComputeVMwareVM,
     IdlePC,
 )
 from .controller.drawings import Drawing
@@ -155,8 +153,6 @@ from .compute.nios import (
     MarkerToggle,
 )
 from .compute.qemu_nodes import Qemu, QemuCreate, QemuUpdate
-from .compute.virtualbox_nodes import VirtualBox, VirtualBoxCreate, VirtualBoxUpdate
-from .compute.vmware_nodes import VMware, VMwareCreate, VMwareUpdate
 from .compute.vpcs_nodes import VPCS, VPCSCreate, VPCSUpdate
 from .controller.capabilities import Capabilities
 from .controller.iou_license import IOULicense
@@ -216,8 +212,6 @@ from .controller.templates.ethernet_hub_templates import EthernetHubTemplate, Et
 from .controller.templates.ethernet_switch_templates import EthernetSwitchTemplate, EthernetSwitchTemplateUpdate
 from .controller.templates.iou_templates import IOUTemplate, IOUTemplateUpdate
 from .controller.templates.qemu_templates import QemuTemplate, QemuTemplateUpdate
-from .controller.templates.virtualbox_templates import VirtualBoxTemplate, VirtualBoxTemplateUpdate
-from .controller.templates.vmware_templates import VMwareTemplate, VMwareTemplateUpdate
 
 # Controller template schemas
 from .controller.templates.vpcs_templates import VPCSTemplate, VPCSTemplateUpdate
@@ -281,8 +275,6 @@ __all__ = [
     "ComputeStatistics",
     "ComputeStatisticsEntry",
     "ComputeUpdate",
-    "ComputeVMwareVM",
-    "ComputeVirtualBoxVM",
     "ConversationHistory",
     "Credentials",
     "Docker",
@@ -452,21 +444,11 @@ __all__ = [
     "UserPrivileges",
     "UserQuotaUsage",
     "UserUpdate",
-    "VMware",
-    "VMwareCreate",
-    "VMwareTemplate",
-    "VMwareTemplateUpdate",
-    "VMwareUpdate",
     "VPCSCreate",
     "VPCSTemplate",
     "VPCSTemplateUpdate",
     "VPCSUpdate",
     "Version",
-    "VirtualBox",
-    "VirtualBoxCreate",
-    "VirtualBoxTemplate",
-    "VirtualBoxTemplateUpdate",
-    "VirtualBoxUpdate",
     "WebWiresharkContainer",
     "WebWiresharkStatistics",
 ]

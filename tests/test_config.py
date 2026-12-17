@@ -126,28 +126,6 @@ def test_server_settings(settings: dict, exception_expected: bool):
         ServerConfig(**server_settings)
 
 
-@pytest.mark.parametrize(
-    "settings, exception_expected",
-    (
-        ({"vmnet_start_range": 0}, True),
-        ({"vmnet_start_range": 256}, True),
-        ({"vmnet_end_range": 0}, True),
-        ({"vmnet_end_range": 256}, True),
-        ({"vmnet_start_range": 2, "vmnet_end_range": 10}, False),
-        ({"vmnet_start_range": 5, "vmnet_end_range": 3}, True),
-    ),
-)
-def test_vmware_settings(settings: dict, exception_expected: bool):
-
-    vmware_settings = {"VMware": settings}
-
-    if exception_expected:
-        with pytest.raises(ValidationError):
-            ServerConfig(**vmware_settings)
-    else:
-        ServerConfig(**vmware_settings)
-
-
 def test_update_config_writes_ini_types(tmpdir):
 
     path = str(tmpdir / "server.conf")
