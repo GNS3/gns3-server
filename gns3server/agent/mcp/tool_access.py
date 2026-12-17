@@ -151,7 +151,6 @@ TOOL_SPECS: dict[str, FrozenSet[str]] = {
     "image_get": frozenset({"Image.Audit"}),
     "image_install": frozenset({"Image.Allocate"}),
     "image_delete": frozenset({"Image.Allocate"}),
-    "image_prune": frozenset({"Image.Allocate"}),
     "server_version": frozenset(),
     "server_statistics": frozenset({"Server.Audit"}),
     # device configuration: netmiko over the console port, topology read over the API
