@@ -35,6 +35,7 @@ from gns3server.compute.error import ImageMissingError
 from gns3server.compute.ubridge.ubridge_error import UbridgeNamespaceError
 from gns3server.config import Config
 from gns3server.schemas.config import DockerSettings
+from gns3server.schemas.controller.projects import Variable
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
 
@@ -546,6 +547,29 @@ async def test_create_with_project_variables(compute_project, manager):
             assert "VAR1=" in called_kwargs["data"]["Env"]
             assert "VAR2=VAL1" in called_kwargs["data"]["Env"]
             assert "VAR3=2xVAL1" in called_kwargs["data"]["Env"]
+    compute_project.variables = None
+
+
+@pytest.mark.asyncio
+async def test_create_with_project_variable_without_value(compute_project, manager):
+    """A variable with no value (model default None, or explicit null) is passed as an empty string."""
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+
+    compute_project.variables = [
+        Variable(name="LAB"),
+        {"name": "NULL", "value": None},
+        {"name": "REF", "value": "${LAB}x"},
+    ]
+
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu")
+            await vm.create()
+            env = mock.call_args[1]["data"]["Env"]
+            assert "LAB=" in env
+            assert "NULL=" in env
+            assert "REF=x" in env
     compute_project.variables = None
 
 

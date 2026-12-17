@@ -1557,11 +1557,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             if hasattr(var, "name"):
                 # Pydantic Variable object
                 var_name = var.name
-                var_value = getattr(var, "value", "")
+                var_value = getattr(var, "value", "") or ""
             else:
                 # Dictionary format
                 var_name = var.get("name", "")
-                var_value = var.get("value", "")
+                var_value = var.get("value", "") or ""
 
             formatted = self._format_env(variables, var_value)
             params["Env"].append(f"{var_name}={formatted}")
@@ -1643,11 +1643,11 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             if hasattr(variable, "name"):
                 # Pydantic Variable object
                 var_name = variable.name
-                var_value = getattr(variable, "value", "")
+                var_value = getattr(variable, "value", "") or ""
             else:
                 # Dictionary format
                 var_name = variable.get("name", "")
-                var_value = variable.get("value", "")
+                var_value = variable.get("value", "") or ""
 
             env = env.replace("${" + var_name + "}", var_value)
         return env
