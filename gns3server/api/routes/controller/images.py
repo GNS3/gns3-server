@@ -395,7 +395,12 @@ async def get_image(
     """
 
     image_path = urllib.parse.unquote(image_path)
-    image = await images_repo.get_image(image_path)
+    try:
+        image = await images_repo.get_image(image_path)
+    except MultipleResultsFound:
+        raise ControllerBadRequestError(
+            f"Image '{image_path}' matches multiple images. Please include the absolute path of the image"
+        )
     if not image:
         raise ControllerNotFoundError(f"Image '{image_path}' not found")
     return image
