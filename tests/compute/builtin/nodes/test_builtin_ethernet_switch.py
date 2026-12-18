@@ -351,6 +351,7 @@ async def test_shutdown_interface(switch):
     switch.updated = MagicMock()
     switch._nios[0].suspend = False
     switch._nios[1].suspend = False
+    switch.project.emit = MagicMock()
     console = EthernetSwitchConsole(switch).session()
     console.mode = "config"
 
@@ -359,6 +360,9 @@ async def test_shutdown_interface(switch):
     switch._ubridge_send.assert_awaited_with('link set "gns3test-0" down')
     assert switch.ports_mapping[0]["shutdown"] is True
     switch.updated.assert_called_once()  # the controller learns it, so it is saved with the project
+    # the web UI turns the label of the port red, and green again when the port is turned on
+    status = {"project_id": switch.project.id, "node_id": switch.id, "adapter_number": 0, "port_number": 0}
+    switch.project.emit.assert_called_with("node.interface_status", {**status, "status": "stopped"})
 
     await console.execute("interface Ethernet1")  # an absorbed anchor: its carrier goes down
     await console.execute("shutdown")
@@ -373,6 +377,10 @@ async def test_shutdown_interface(switch):
     assert "Ethernet0 is administratively down" in await console.execute("show interface Ethernet0")
     assert " shutdown\n" in await console.execute("show running-config")
 
+    await console.execute("interface Ethernet0")
+    await console.execute("no shutdown")
+    switch.project.emit.assert_called_with("node.interface_status", {**status, "status": "started"})
+    await console.execute("interface Ethernet1")
     await console.execute("no shutdown")
     switch._set_adapter_carrier.assert_awaited_with(0, True, 1)
     assert switch.ports_mapping[1]["shutdown"] is False

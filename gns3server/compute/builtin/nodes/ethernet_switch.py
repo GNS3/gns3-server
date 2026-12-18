@@ -743,6 +743,17 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         elif port_number in self._tap_by_port and not (wiring and up):
             # a relay port: its TAP is what the bridge sees
             await self._ubridge_send(f'link set "{self._tap_by_port[port_number]}" {"up" if up else "down"}')
+        # the web UI colours the port label of the link with this
+        self.project.emit(
+            "node.interface_status",
+            {
+                "project_id": self.project.id,
+                "node_id": self.id,
+                "adapter_number": 0,
+                "port_number": port_number,
+                "status": "stopped" if shutdown else "started",
+            },
+        )
 
     def interface_info(self, name):
         """
