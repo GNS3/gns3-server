@@ -85,10 +85,10 @@ class EmbedShell:
     _NOT_COMMANDS = {"run", "execute", "commands"}
 
     # Exceptions a command raises on purpose, their message is shown to the user
-    error_types = ()
+    error_types: tuple[type[Exception], ...] = ()
 
     # What ? says of a word that starts several commands, for example {"show": "Show information"}
-    group_help = {}
+    group_help: dict[str, str] = {}
 
     def __init__(self, welcome_message=None, prompt="> "):
         self._welcome_message = welcome_message
