@@ -67,6 +67,7 @@ from gns3server.utils.images import (
     default_images_directory,
     get_builtin_disks,
     read_image_info,
+    remove_checksum,
     write_image,
 )
 
@@ -548,6 +549,12 @@ async def delete_image(
             pass
         except OSError as e:
             raise ControllerError(f"Could not delete image file '{image.path}': {e}") from e
+        # do not leave the cached checksum sidecar behind: a different file
+        # re-uploaded under the same name must not inherit the old digest
+        try:
+            remove_checksum(path)
+        except OSError as e:
+            log.warning("Could not remove checksum sidecar of '%s': %s", path, e)
         if not await images_repo.delete_image_exact(image.image_id):
             raise ControllerError(f"Image '{image_path}' could not be deleted")
     try:

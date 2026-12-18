@@ -1179,19 +1179,19 @@ class Controller:
                 results["types_failed"].append({"image_type": image_type, "reason": str(e)})
                 continue
             if remote_entries and not whitelist:
-                # The controller holds no image of this type at all. Bulk
-                # deleting everything the compute has because the authority
-                # looks empty is how an unmounted controller image root
-                # becomes a mass deletion: report instead and let a human
-                # decide.
-                results["skipped"].extend(_image_entry_key(entry) for entry in remote_entries)
-                results["types_failed"].append(
-                    {
-                        "image_type": image_type,
-                        "reason": "Controller holds no image of this type; refusing to reconcile",
-                    }
+                # The controller genuinely holds no image of this type: every
+                # compute copy is a stray and follows the authority. The
+                # unmounted-image-root hazard is covered above by the images
+                # directory existence check, and the reference guard below
+                # still protects images a project or template needs. A mass
+                # deletion under this condition is unusual enough to shout
+                # about in the log.
+                log.warning(
+                    "Controller holds no %s image: reconciling compute '%s' will delete %d stray image(s) there",
+                    image_type,
+                    compute.id,
+                    len(remote_entries),
                 )
-                continue
             for entry in remote_entries:
                 key = _image_entry_key(entry)
                 if not key or key in whitelist:

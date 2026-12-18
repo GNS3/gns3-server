@@ -312,11 +312,16 @@ class TestImagesRoutes:
     async def test_delete_qemu_image(self, app: FastAPI, compute_client: AsyncClient) -> None:
 
         image_path = await self._write_image_file("QEMU", "test-delete.qcow2")
+        checksum_path = image_path + ".md5sum"
+        with open(checksum_path, "w") as f:
+            f.write("0" * 32)
         response = await compute_client.delete(
             app.url_path_for("compute:delete_qemu_image", filename="test-delete.qcow2")
         )
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not os.path.exists(image_path)
+        # the cached checksum sidecar must not survive the image
+        assert not os.path.exists(checksum_path)
 
     async def test_delete_qemu_image_in_subdirectory(self, app: FastAPI, compute_client: AsyncClient) -> None:
 

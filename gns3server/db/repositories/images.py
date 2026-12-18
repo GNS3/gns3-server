@@ -390,6 +390,15 @@ class ImagesRepository(BaseRepository):
                 except OSError as e:
                     errors.append(f"{path}: {e}")
                     continue
+                # do not leave the cached checksum sidecar behind: a different
+                # file re-uploaded under the same name must not inherit the old
+                # digest (local import: utils.images imports this module)
+                from gns3server.utils.images import remove_checksum
+
+                try:
+                    remove_checksum(path)
+                except OSError as e:
+                    log.warning("Could not remove checksum sidecar of '%s': %s", path, e)
                 if await self.delete_image_exact(image_id):
                     report.deleted.append(
                         PruneCandidate(

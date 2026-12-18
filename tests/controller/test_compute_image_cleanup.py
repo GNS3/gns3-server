@@ -114,18 +114,21 @@ class TestComputeImageReconciliation:
         assert reconciled[0]["skipped"] == ["lastcopy.qcow2"]
         assert reconciled[0]["deleted"] == []
 
-    async def test_reconcile_refuses_when_authority_is_empty(self, clean_controller, capture_notifications) -> None:
-        # the controller holds no image of this type at all: bulk deleting
-        # everything the compute has because the authority looks empty is
-        # how an unmounted controller image root becomes a mass deletion
+    async def test_reconcile_deletes_when_authority_is_empty(self, clean_controller, capture_notifications) -> None:
+        # the controller genuinely holds no image of this type (it deleted
+        # its last one, say): every compute copy is a stray and follows the
+        # authority. The unmounted-image-root hazard is covered by the
+        # images directory existence check, and the reference guard still
+        # protects images a project or template needs.
         compute = FakeCompute(remote={"qemu": [{"path": "stranded.qcow2", "filename": "stranded.qcow2"}]})
 
         await clean_controller._reconcile_compute_images(compute)
 
-        assert ("DELETE", "/qemu/images/stranded.qcow2") not in compute.queries
+        assert ("DELETE", "/qemu/images/stranded.qcow2") in compute.queries
         reconciled = [data for event, data in capture_notifications if event == "compute.images.reconciled"]
-        assert reconciled[0]["skipped"] == ["stranded.qcow2"]
-        assert "refusing to reconcile" in reconciled[0]["types_failed"][0]["reason"]
+        assert reconciled[0]["deleted"] == ["stranded.qcow2"]
+        assert reconciled[0]["skipped"] == []
+        assert reconciled[0]["types_failed"] == []
 
     async def test_reconcile_skipped_when_controller_images_directory_missing(
         self, clean_controller, monkeypatch

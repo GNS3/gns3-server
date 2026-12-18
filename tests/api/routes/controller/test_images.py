@@ -229,9 +229,15 @@ class TestImageRoutes:
         response = await client.post(app.url_path_for("upload_image", image_path=image_name), content=image_data)
         assert response.status_code == status.HTTP_201_CREATED
 
+        # a stale cached checksum sidecar must not survive the image
+        checksum_path = os.path.join(images_dir, "QEMU", image_name + ".md5sum")
+        with open(checksum_path, "w") as f:
+            f.write("0" * 32)
+
         response = await client.delete(app.url_path_for("delete_image", image_path=image_name))
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not os.path.exists(os.path.join(images_dir, "QEMU", image_name))
+        assert not os.path.exists(checksum_path)
 
     @pytest.mark.parametrize(
         "subdir, expected_result",
