@@ -885,11 +885,44 @@ async def test_capture_uses_the_nodes_current_driver_not_the_old_entrys(client, 
     result = export_result(node, Engine.qemu, Source.running, "running-config.cfg", ASA_TEXT.encode())
     compute.post = AsyncMock(return_value=MagicMock(json=result.model_dump(mode="json")))
     path = f"/v3/projects/{node.project.id}/startup-configurations"
-    response = await client.post(path + "/capture", json={"set_id": str(selected), "node_ids": [node.id]})
+    response = await client.post(
+        path + "/capture", json={"set_id": str(selected), "node_ids": [node.id], "replace": True}
+    )
     assert response.status_code == 202, response.text
     await asyncio.wait_for(state(node.project)["tasks"][response.json()["id"]], timeout=2)
     assert compute.post.await_args.kwargs["data"]["device_type"] == "cisco_asa"
     assert store.read().sets[0].nodes[UUID(node.id)].device_type == "cisco_asa"
+
+
+async def test_capture_refuses_to_replace_saved_text_unless_confirmed(client, startup_node, compute):
+    node = startup_node
+    store = StartupStore(node.project)
+    selected = store.read().selected
+    path = f"/v3/projects/{node.project.id}/startup-configurations/capture"
+    body = {"set_id": str(selected), "node_ids": [node.id]}
+    store.put_entry(
+        selected,
+        node.id,
+        StartupEntry(device_type="cisco_asa", content="hostname saved\n", enabled=False),
+        revision=0,
+    )
+    compute.post = AsyncMock()
+    with patch("gns3server.api.routes.controller.configurations.launch_capture", return_value={"id": "test"}) as launch:
+        response = await client.post(path, json=body)
+        assert response.status_code == 409 and response.json()["message"] == "configuration_replace_unconfirmed"
+        launch.assert_not_called()
+        assert (await client.post(path, json={**body, "replace": True})).status_code == 202
+        launch.assert_called_once()
+    # An entry with no text has nothing to lose, so no confirmation is needed.
+    store.put_entry(
+        selected,
+        node.id,
+        StartupEntry(device_type="cisco_asa", content="  \n", enabled=False),
+        revision=store.read().revision,
+    )
+    with patch("gns3server.api.routes.controller.configurations.launch_capture", return_value={"id": "test"}):
+        assert (await client.post(path, json=body)).status_code == 202
+    assert store.read().sets[0].nodes[UUID(node.id)].content == "  \n"
 
 
 async def test_a_set_export_is_refused_when_the_set_changed_since_it_was_confirmed(client, startup_node):

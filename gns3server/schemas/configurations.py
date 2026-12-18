@@ -259,6 +259,8 @@ class StartupDocument(ContractModel):
 class CaptureRequest(ContractModel):
     set_id: UUID
     node_ids: tuple[UUID, ...] = Field(default=(), max_length=1000)
+    # Without it, a capture that would replace saved text is refused (409 configuration_replace_unconfirmed).
+    replace: bool = Field(default=False, strict=True)
 
 
 class WipeRequest(ContractModel):
