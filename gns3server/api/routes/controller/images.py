@@ -557,6 +557,7 @@ async def delete_image(
             log.warning("Could not remove checksum sidecar of '%s': %s", path, e)
         if not await images_repo.delete_image_exact(image.image_id):
             raise ControllerError(f"Image '{image_path}' could not be deleted")
+        log.info(f"Image '{path}' ({image_type}) has been deleted")
     try:
         await Controller.instance().propagate_image_deletion(image_type, path)
     except Exception as e:  # propagation must never fail the local deletion

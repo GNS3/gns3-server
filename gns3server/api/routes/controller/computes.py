@@ -18,6 +18,7 @@
 API routes for computes.
 """
 
+import logging
 from typing import Any, List, Optional, Union, cast
 from uuid import UUID
 
@@ -44,6 +45,8 @@ from gns3server.utils.images import (
 
 from .dependencies.database import get_repository
 from .dependencies.rbac import has_privilege
+
+log = logging.getLogger(__name__)
 
 responses: dict[int | str, dict[str, Any]] = {404: {"model": schemas.ErrorMessage, "description": "Compute not found"}}
 
@@ -457,11 +460,13 @@ async def docker_delete_image(
         # the compute is unreachable: queue the deletion for the next
         # connection instead of failing the request
         Controller.instance().queue_docker_image_deletion(str(compute_id), image, force)
+        log.info(f"Docker image '{image}' deletion queued for compute '{compute_id}' (compute unreachable)")
         Controller.instance().notification.controller_emit(
             "docker.image.delete.queued",
             {"compute_id": str(compute_id), "image": image},
         )
         return
+    log.info(f"Docker image '{image}' has been deleted on compute '{compute_id}'")
     # tell the clients the image changed on this compute: they can refresh
     # their image lists, and the templates or nodes that referenced the
     # image can no longer start
