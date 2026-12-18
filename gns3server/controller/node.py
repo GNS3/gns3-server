@@ -852,6 +852,7 @@ class Node:
         Update the object with the remote node object
         """
 
+        ports_mapping = self._properties.get("ports_mapping")
         for key, value in response.items():
             if key == "console":
                 self._console = value
@@ -883,6 +884,10 @@ class Node:
             else:
                 self._properties[key] = value
         self._list_ports()
+        if ports_mapping is not None and self._properties.get("ports_mapping") != ports_mapping:
+            # the compute changed the ports by itself (the console of an Ethernet switch can shut a port down),
+            # and nothing else saves it
+            self._project.dump()
         for link in self._links:
             await link.node_updated(self)
 

@@ -1488,6 +1488,22 @@ async def test_parse_node_response(node):
 
 
 @pytest.mark.asyncio
+async def test_parse_node_response_saves_ports_changed_by_the_compute(node):
+    """
+    The console of an Ethernet switch can shut a port down: the compute tells it, and nothing else would save it.
+    """
+
+    node._properties["ports_mapping"] = [{"port_number": 0, "shutdown": False}]
+    node._project.dump = MagicMock()
+
+    await node.parse_node_response({"status": "started", "ports_mapping": [{"port_number": 0, "shutdown": False}]})
+    node._project.dump.assert_not_called()
+
+    await node.parse_node_response({"ports_mapping": [{"port_number": 0, "shutdown": True}]})
+    node._project.dump.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_port_link_survives_port_rebuild(node):
     """
     A node update rebuilds the port objects (every compute node.updated
