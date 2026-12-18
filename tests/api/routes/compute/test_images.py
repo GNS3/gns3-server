@@ -16,6 +16,7 @@
 
 import io
 import lzma
+import os
 import tarfile
 
 import pytest
@@ -23,6 +24,7 @@ from fastapi import FastAPI, status
 from httpx import AsyncClient
 
 from gns3server.compute.docker.docker_error import DockerError
+from gns3server.config import Config
 from tests.utils import asyncio_patch
 
 pytestmark = pytest.mark.asyncio
@@ -294,3 +296,65 @@ class TestImagesRoutes:
             )
             assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
             import_mock.assert_not_called()
+
+    async def _write_image_file(self, image_type_directory: str, filename: str) -> str:
+        """
+        Create a fake image file in an emulator images directory.
+        """
+
+        directory = os.path.join(Config.instance().settings.Server.images_path, image_type_directory)
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, filename)
+        with open(path, "wb") as f:
+            f.write(b"QFI\xfb\x00\x00\x00")
+        return path
+
+    async def test_delete_qemu_image(self, app: FastAPI, compute_client: AsyncClient) -> None:
+
+        image_path = await self._write_image_file("QEMU", "test-delete.qcow2")
+        response = await compute_client.delete(
+            app.url_path_for("compute:delete_qemu_image", filename="test-delete.qcow2")
+        )
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert not os.path.exists(image_path)
+
+    async def test_delete_qemu_image_in_subdirectory(self, app: FastAPI, compute_client: AsyncClient) -> None:
+
+        image_path = await self._write_image_file(os.path.join("QEMU", "subdir"), "test-delete.qcow2")
+        response = await compute_client.delete(
+            app.url_path_for("compute:delete_qemu_image", filename="subdir/test-delete.qcow2")
+        )
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert not os.path.exists(image_path)
+
+    async def test_delete_qemu_image_missing(self, app: FastAPI, compute_client: AsyncClient) -> None:
+
+        response = await compute_client.delete(
+            app.url_path_for("compute:delete_qemu_image", filename="not-there.qcow2")
+        )
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    async def test_delete_qemu_image_rejects_path_traversal(self, app: FastAPI, compute_client: AsyncClient) -> None:
+
+        # percent encoded so the client does not normalize the ".." segments
+        # away before the request reaches the server
+        image_path = await self._write_image_file("QEMU", "test-keep.qcow2")
+        response = await compute_client.delete("/v3/compute/qemu/images/test-keep.qcow2%2F..%2F..%2Fversion")
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert os.path.exists(image_path)
+
+    async def test_delete_dynamips_image(self, app: FastAPI, compute_client: AsyncClient) -> None:
+
+        image_path = await self._write_image_file("IOS", "test-delete.image")
+        response = await compute_client.delete(
+            app.url_path_for("compute:delete_dynamips_image", filename="test-delete.image")
+        )
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert not os.path.exists(image_path)
+
+    async def test_delete_iou_image(self, app: FastAPI, compute_client: AsyncClient) -> None:
+
+        image_path = await self._write_image_file("IOU", "test-delete.bin")
+        response = await compute_client.delete(app.url_path_for("compute:delete_iou_image", filename="test-delete.bin"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert not os.path.exists(image_path)

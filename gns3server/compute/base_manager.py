@@ -588,6 +588,21 @@ class BaseManager:
         except OSError as e:
             raise ComputeError(f"Could not write image '{filename}': {e}")
 
+    async def delete_image(self, filename):
+
+        directory = self.get_images_directory()
+        path = os.path.abspath(os.path.join(directory, *os.path.split(filename)))
+        if commonpath([directory, path]) != directory:
+            raise ComputeForbiddenError(f"Could not delete image: {filename}, '{path}' is forbidden")
+        if not os.path.isfile(path):
+            raise ComputeNotFoundError(f"Image '{filename}' not found")
+        log.info(f"Deleting image file '{path}'")
+        try:
+            os.remove(path)
+            remove_checksum(path)
+        except OSError as e:
+            raise ComputeError(f"Could not delete image '{filename}': {e}")
+
     def reset(self):
         """
         Reset module for tests

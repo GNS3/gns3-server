@@ -250,6 +250,17 @@ async def get_dynamips_images() -> List[dict]:
     return await dynamips_manager.list_images()
 
 
+@router.delete("/dynamips/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_dynamips_image(filename: str) -> None:
+    """
+    Delete a Dynamips IOS image.
+    """
+
+    filename = urllib.parse.unquote(filename)
+    dynamips_manager = Dynamips.instance()
+    await dynamips_manager.delete_image(filename)
+
+
 @router.post("/dynamips/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
 async def upload_dynamips_image(filename: str, request: Request) -> None:
     """
@@ -291,6 +302,17 @@ async def get_iou_images() -> List[dict]:
     return await iou_manager.list_images()
 
 
+@router.delete("/iou/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_iou_image(filename: str) -> None:
+    """
+    Delete an IOU image.
+    """
+
+    filename = urllib.parse.unquote(filename)
+    iou_manager = IOU.instance()
+    await iou_manager.delete_image(filename)
+
+
 @router.post("/iou/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
 async def upload_iou_image(filename: str, request: Request) -> None:
     """
@@ -326,6 +348,14 @@ async def get_qemu_images() -> List[dict]:
 
     qemu_manager = Qemu.instance()
     return await qemu_manager.list_images()
+
+
+@router.delete("/qemu/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_qemu_image(filename: str) -> None:
+
+    filename = urllib.parse.unquote(filename)
+    qemu_manager = Qemu.instance()
+    await qemu_manager.delete_image(filename)
 
 
 @router.post("/qemu/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
