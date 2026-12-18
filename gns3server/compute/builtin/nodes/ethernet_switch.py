@@ -81,6 +81,9 @@ _DEFAULT_AGEING_TIME = 300
 _STP_PORT_STATES = {0: "disabled", 1: "listening", 2: "learning", 3: "forwarding", 4: "blocking"}
 
 
+# the port modes as a Cisco switch names them, and as the ports mapping does
+_SWITCHPORT_MODES = {"access": "access", "trunk": "dot1q", "dot1q-tunnel": "qinq"}
+
 # modes of the console of a switch, as on a Cisco switch
 _MODE_USER = "user"  # Switch>
 _MODE_PRIVILEGED = "privileged"  # Switch#
@@ -110,6 +113,8 @@ class EthernetSwitchConsole(EmbedShell):
         "show": "Show information",
         "clear": "Reset functions",
         "configure": "Enter the configuration mode",
+        "switchport": "Set the switching characteristics of the port",
+        "no": "Negate a command",
         "mac": "MAC address table",
     }
 
@@ -190,6 +195,85 @@ class EthernetSwitchConsole(EmbedShell):
         self.mode, self._interface = _MODE_PRIVILEGED, None
         return ""
 
+    @shell_command("switchport mode", modes=(_MODE_CONFIG_INTERFACE,))
+    async def switchport_mode(self, mode):
+        """
+        Set the mode of the port: access, trunk or dot1q-tunnel
+        """
+
+        if mode not in _SWITCHPORT_MODES:
+            raise NodeError("Invalid mode, use access, trunk or dot1q-tunnel")
+        await self._node.set_port_mode(self._interface, _SWITCHPORT_MODES[mode])
+        return ""
+
+    @shell_command("switchport access vlan", modes=(_MODE_CONFIG_INTERFACE,))
+    async def switchport_access_vlan(self, vlan):
+        """
+        Set the VLAN of an access port, or of a dot1q-tunnel port
+        """
+
+        await self._set_vlan(vlan, ("access", "qinq"), "an access or dot1q-tunnel")
+        return ""
+
+    @shell_command("switchport trunk native vlan", modes=(_MODE_CONFIG_INTERFACE,))
+    async def switchport_trunk_native_vlan(self, vlan):
+        """
+        Set the native VLAN of a trunk port
+        """
+
+        await self._set_vlan(vlan, ("dot1q",), "a trunk")
+        return ""
+
+    async def _set_vlan(self, vlan, port_types, kind):
+        try:
+            number = int(vlan)
+        except ValueError:
+            number = 0
+        if not 1 <= number <= 4094:
+            raise NodeError("Invalid VLAN, use a number from 1 to 4094")
+        port = self._node.port_by_name(self._interface)
+        if port["type"] not in port_types:
+            raise NodeError(f"{port['name']} is not {kind} port, set its mode with switchport mode first")
+        await self._node.set_port_vlan(self._interface, number)
+
+    @shell_command(modes=(_MODE_CONFIG_INTERFACE,))
+    async def description(self, *text):
+        """
+        Set the description of the port
+        """
+
+        if not text:
+            raise NodeError("Usage: description <text>")
+        self._node.set_port_description(self._interface, " ".join(text))
+        return ""
+
+    @shell_command("no description", modes=(_MODE_CONFIG_INTERFACE,))
+    async def no_description(self):
+        """
+        Remove the description of the port
+        """
+
+        self._node.set_port_description(self._interface, None)
+        return ""
+
+    @shell_command(modes=(_MODE_CONFIG_INTERFACE,))
+    async def shutdown(self):
+        """
+        Turn the port off
+        """
+
+        await self._node.set_port_shutdown(self._interface, True)
+        return ""
+
+    @shell_command("no shutdown", modes=(_MODE_CONFIG_INTERFACE,))
+    async def no_shutdown(self):
+        """
+        Turn the port on
+        """
+
+        await self._node.set_port_shutdown(self._interface, False)
+        return ""
+
     @shell_command("show mac address-table")
     async def show_mac_address_table(self):
         """
@@ -226,6 +310,8 @@ class EthernetSwitchConsole(EmbedShell):
             lines += ["spanning-tree", "!"]
         for port in node.ports_mapping:
             lines.append(f"interface {port['name']}")
+            if port.get("description"):
+                lines.append(f" description {port['description']}")
             if port["type"] == "access":
                 lines += [" switchport mode access", f" switchport access vlan {port['vlan']}"]
             elif port["type"] == "dot1q":
@@ -234,6 +320,8 @@ class EthernetSwitchConsole(EmbedShell):
                 lines += [" switchport mode dot1q-tunnel", f" switchport access vlan {port['vlan']}"]
                 if port.get("ethertype", "0x8100").lower() != "0x8100":
                     lines.append(f" switchport dot1q ethertype {port['ethertype'].lower()}")
+            if port.get("shutdown"):
+                lines.append(" shutdown")
             lines.append("!")
         lines.append("end")
         return "\n".join(lines) + "\n"
@@ -264,6 +352,8 @@ class EthernetSwitchConsole(EmbedShell):
         words = [*super().completions(), *(f"show interface {name}" for name in names)]
         if self.mode in _CONFIG_MODES:
             words += [f"interface {name}" for name in names]
+        if self.mode == _MODE_CONFIG_INTERFACE:
+            words += [f"switchport mode {mode}" for mode in _SWITCHPORT_MODES]
         return sorted(words)
 
     async def show_interface(self, name):
@@ -275,6 +365,8 @@ class EthernetSwitchConsole(EmbedShell):
         lines = [f"{info['name']} is {info['state']}"]
         if info["mtu"]:
             lines.append(f"  MTU {info['mtu']} bytes")
+        if info["description"]:
+            lines.append(f"  Description: {info['description']}")
         if info["type"] == "access":
             lines.append(f"  Mode: access, VLAN {info['vlan']}")
         elif info["type"] == "dot1q":
@@ -529,9 +621,12 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         stopped. The other end of a UDP relay port cannot be seen, such a port is connected as long as it has a link.
 
         :param port_number: port number
-        :returns: not connected (no link), down (no carrier) or connected
+        :returns: administratively down (shut down), not connected (no link), down (no carrier) or connected
         """
 
+        settings = self._port_settings(port_number)
+        if settings and settings.get("shutdown"):
+            return "administratively down"  # whether a link is drawn or not, as on a Cisco switch
         if not self._nios.get(port_number):
             return "not connected"
         anchor = self._kernel_ports.get(port_number)
@@ -556,12 +651,105 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             raise NodeError(f"Unknown interface '{name}'")
         return port
 
+    async def set_port_shutdown(self, name, shutdown):
+        """
+        Turns a port off or on. The setting belongs to the ports mapping, so it is saved with the project.
+
+        :param name: name of the port
+        :param shutdown: True to turn it off
+        """
+
+        port = self.port_by_name(name)
+        port["shutdown"] = bool(shutdown)
+        await self._apply_port_state(port["port_number"])
+        self.updated()
+
+    async def set_port_mode(self, name, port_type):
+        """
+        Changes the mode of a port, in place on a running switch. The VLAN number stays: it is the VLAN of an access
+        port, the native VLAN of a trunk, and the outer VLAN of a QinQ port.
+
+        :param name: name of the port
+        :param port_type: access, dot1q or qinq
+        """
+
+        port = self.port_by_name(name)
+        if port["type"] == port_type:
+            return
+        previous_mapping = [dict(p) for p in self._ports_mapping]
+        port["type"] = port_type
+        port["ethertype"] = "0x8100"  # another ethertype is only for a QinQ port
+        try:
+            await self.update_port_settings(previous_mapping)
+        except Exception:
+            self._ports_mapping[:] = previous_mapping
+            raise
+        self.updated()
+
+    async def set_port_vlan(self, name, vlan):
+        """
+        Changes the VLAN of a port, in place on a running switch: the VLAN of an access port, the native VLAN of a
+        trunk, and the outer VLAN of a QinQ port.
+
+        :param name: name of the port
+        :param vlan: VLAN number
+        """
+
+        port = self.port_by_name(name)
+        if port["vlan"] == vlan:
+            return
+        previous_mapping = [dict(p) for p in self._ports_mapping]
+        port["vlan"] = vlan
+        try:
+            await self.update_port_settings(previous_mapping)
+        except Exception:
+            self._ports_mapping[:] = previous_mapping
+            raise
+        self.updated()
+
+    def set_port_description(self, name, description):
+        """
+        Sets the description of a port, which is saved with the project.
+
+        :param name: name of the port
+        :param description: the text, or None to remove it
+        """
+
+        port = self.port_by_name(name)
+        if description and len(description) > 200:
+            raise NodeError("The description is limited to 200 characters")
+        if description:
+            port["description"] = description
+        else:
+            port.pop("description", None)
+        self.updated()
+
+    async def _apply_port_state(self, port_number, nio=None, wiring=False):
+        """
+        Applies whether a port is up: the link is not suspended and the port is not shut down.
+
+        :param nio: the NIO of the port, when it is not registered yet
+        :param wiring: the port is being wired, nothing has to be done for a port that stays up
+        """
+
+        nio = nio or self._nios.get(port_number)
+        if nio is None:
+            return
+        settings = self._port_settings(port_number)
+        shutdown = bool(settings and settings.get("shutdown"))
+        up = not nio.suspend and not shutdown
+        if port_number in self._kernel_ports:
+            await self._set_adapter_carrier(0, up, port_number)
+        elif port_number in self._tap_by_port and not (wiring and up):
+            # a relay port: its TAP is what the bridge sees
+            await self._ubridge_send(f'link set "{self._tap_by_port[port_number]}" {"up" if up else "down"}')
+
     def interface_info(self, name):
         """
         Gathers what is known about one port of the switch.
 
         :param name: name of the port, the case does not matter
-        :returns: dictionary with the keys name, type, vlan, ethertype, state, stp, macs (None if the table
+        :returns: dictionary with the keys name, type, vlan, ethertype, state, shutdown, description, stp, macs (None if the table
                   cannot be read) and statistics (None if the link is down)
         :raises NodeError: if there is no such port
         """
@@ -575,6 +763,8 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             "vlan": port["vlan"],
             "ethertype": port.get("ethertype", "0x8100"),
             "state": self.link_state(number),
+            "shutdown": bool(port.get("shutdown")),
+            "description": port.get("description"),
             "mtu": None,
             "stp": None,
             "macs": None,
@@ -996,6 +1186,7 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             await self._ubridge_send(f'bridge start_capture {ubridge_bridge} "{nio.pcap_output_file}"')
         await self._ubridge_send(f"bridge start {ubridge_bridge}")
         self._tap_by_port[port_number] = tap
+        await self._apply_port_state(port_number, nio, wiring=True)
 
     # ------------------------------------------------------------------ #
     # kernel datapath: absorb the peer's anchor (fast path)
@@ -1096,7 +1287,7 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             await self._apply_port_stp(anchor)
             await self._apply_port_vlan(port_settings, anchor)
             await self._kernel_attach(anchor, nio)
-            await self._set_adapter_carrier(0, not nio.suspend, port_number)
+            await self._apply_port_state(port_number, nio)
         except (NodeError, UbridgeError):
             self._kernel_ports.pop(port_number, None)
             with contextlib.suppress(UbridgeError):
@@ -1206,7 +1397,7 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             # and the carrier the suspend flag drives. No re-joining, no
             # VLAN re-programming (the port mode did not change).
             await self._kernel_update(anchor, nio)
-            await self._set_adapter_carrier(0, not nio.suspend, port_number)
+            await self._apply_port_state(port_number, nio)
             return
         ubridge_bridge = self._ubridge_bridge_name(port_number)
         await self._ubridge_apply_filters(ubridge_bridge, nio.filters)
@@ -1337,6 +1528,8 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
                     "VLAN reconfiguration skipped"
                 )
                 continue
+            if bool(old_settings.get("shutdown")) != bool(new_settings.get("shutdown")):
+                await self._apply_port_state(port_number)
             await self._reconfigure_port_vlan(iface, old_settings, new_settings)
 
     # ------------------------------------------------------------------ #

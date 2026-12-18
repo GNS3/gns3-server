@@ -201,6 +201,11 @@ def test_link_state(switch, tmp_path):
     assert switch.link_state(1) == "connected"
     (tmp_path / "peer-anchor" / "carrier").write_text("0\n")
     assert switch.link_state(1) == "down"
+    (tmp_path / "peer-anchor" / "carrier").write_text("1\n")
+    switch._ports_mapping[1]["shutdown"] = True
+    assert switch.link_state(1) == "administratively down"
+    switch._ports_mapping[2]["shutdown"] = True
+    assert switch.link_state(2) == "administratively down"  # also without a link
 
 
 @pytest.mark.asyncio
@@ -211,6 +216,7 @@ async def test_console_modes(switch):
     # user mode: no privileged and no configuration command
     assert console.prompt() == "sw1> "
     assert "Unknown command 'configure'" in await console.execute("configure terminal")
+    assert "shutdown" not in await console.execute("help")
     assert "Unknown command 'clear'" in await console.execute("clear mac address-table")
     assert console.context_help("") == (
         "  enable  Turn on the privileged commands\n"
@@ -244,7 +250,17 @@ async def test_console_modes(switch):
     assert "Unknown interface 'nope'" in await console.execute("interface nope")
     await console.execute("interface ethernet0")
     assert console.prompt() == "sw1(config-if)# "
-    assert "interface" in console.context_help("")  # another port can be configured from here
+    assert "no shutdown" in await console.execute("help")
+    interface_help = console.context_help("")
+    assert all(word in interface_help for word in ("shutdown", "no", "switchport", "description"))
+    assert "interface" in interface_help  # another port can be configured from here
+    assert console.context_help("switchport mode ") == "  access\n  dot1q-tunnel\n  trunk\n"
+    assert console.context_help("switchport access vlan ") == "  <vlan>\n"
+    assert "shutdown" in console.context_help("no ")
+    # a ? in the text of a description is a character
+    assert console.question_mark_is_text("description what") is True
+    assert console.question_mark_is_text("description ") is False
+    assert console.question_mark_is_text("switchport mode ") is False
 
     # each client has its own mode
     assert other_client.prompt() == "sw1> "
@@ -324,3 +340,99 @@ async def test_clear_mac_address_table(switch, tmp_path):
         'brctl setageing "gns3test" 1',
         'brctl setageing "gns3test" 300',
     ]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_interface(switch):
+    switch._kernel_ports = {1: "gns3test-1"}
+    del switch._tap_by_port[1]
+    switch._set_adapter_carrier = AsyncMock()
+    switch._ubridge_send = AsyncMock()
+    switch.updated = MagicMock()
+    switch._nios[0].suspend = False
+    switch._nios[1].suspend = False
+    console = EthernetSwitchConsole(switch).session()
+    console.mode = "config"
+
+    await console.execute("interface Ethernet0")  # a relay port: its TAP goes down
+    assert await console.execute("shutdown") == ""
+    switch._ubridge_send.assert_awaited_with('link set "gns3test-0" down')
+    assert switch.ports_mapping[0]["shutdown"] is True
+    switch.updated.assert_called_once()  # the controller learns it, so it is saved with the project
+
+    await console.execute("interface Ethernet1")  # an absorbed anchor: its carrier goes down
+    await console.execute("shutdown")
+    switch._set_adapter_carrier.assert_awaited_with(0, False, 1)
+
+    assert await console.execute("show interface status") == (
+        "Port       Mode    VLAN  Link\n"
+        "Ethernet0  access  10    administratively down\n"
+        "Ethernet1  dot1q   1     administratively down\n"
+        "Ethernet2  qinq    20    not connected\n"
+    )
+    assert "Ethernet0 is administratively down" in await console.execute("show interface Ethernet0")
+    assert " shutdown\n" in await console.execute("show running-config")
+
+    await console.execute("no shutdown")
+    switch._set_adapter_carrier.assert_awaited_with(0, True, 1)
+    assert switch.ports_mapping[1]["shutdown"] is False
+
+    # a suspended link stays down when the port is turned on
+    switch._nios[1].suspend = True
+    await console.execute("no shutdown")
+    switch._set_adapter_carrier.assert_awaited_with(0, False, 1)
+
+
+@pytest.mark.asyncio
+async def test_switchport_commands(switch):
+    switch.update_port_settings = AsyncMock()
+    switch.updated = MagicMock()
+    console = EthernetSwitchConsole(switch).session()
+    console.mode = "config-if"
+    console._interface = "Ethernet0"
+
+    # the mode changes in place on the running bridge, the VLAN number stays
+    assert await console.execute("switchport mode trunk") == ""
+    assert switch.ports_mapping[0]["type"] == "dot1q" and switch.ports_mapping[0]["vlan"] == 10
+    previous = switch.update_port_settings.await_args.args[0]
+    assert previous[0]["type"] == "access"
+    switch.updated.assert_called_once()
+
+    await console.execute("switchport mode dot1q-tunnel")
+    assert switch.ports_mapping[0]["type"] == "qinq"
+    assert "Invalid mode" in await console.execute("switchport mode hybrid")
+    assert switch.ports_mapping[0]["type"] == "qinq"
+
+    # a failure leaves the port as it was
+    switch.update_port_settings.side_effect = NodeError("no")
+    assert await console.execute("switchport mode access") == "no\n"
+    assert switch.ports_mapping[0]["type"] == "qinq"
+    assert await console.execute("switchport access vlan 22") == "no\n"
+    assert switch.ports_mapping[0]["vlan"] == 10
+    switch.update_port_settings.side_effect = None
+
+    assert await console.execute("description uplink to Switch2") == ""
+    assert switch.ports_mapping[0]["description"] == "uplink to Switch2"
+    assert "  Description: uplink to Switch2\n" in await console.execute("show interface Ethernet0")
+    assert " description uplink to Switch2\n" in await console.execute("show running-config")
+    assert await console.execute("description") == "Usage: description <text>\n"
+    assert "limited to 200" in await console.execute("description " + "x" * 201)
+    assert await console.execute("no description") == ""
+    assert "description" not in switch.ports_mapping[0]
+
+    # the VLAN: a QinQ port takes the access command too
+    switch.updated.reset_mock()
+    assert await console.execute("switchport access vlan 30") == ""
+    assert switch.ports_mapping[0]["vlan"] == 30
+    assert switch.update_port_settings.await_args.args[0][0]["vlan"] == 10  # the reconcile diffs old and new
+    switch.updated.assert_called_once()
+    assert "is not a trunk port" in await console.execute("switchport trunk native vlan 5")
+
+    console._interface = "Ethernet1"  # a trunk
+    assert await console.execute("switchport trunk native vlan 99") == ""
+    assert switch.ports_mapping[1]["vlan"] == 99
+    assert "is not an access or dot1q-tunnel port" in await console.execute("switchport access vlan 5")
+
+    for bad in ("0", "4095", "abc"):
+        assert await console.execute(f"switchport access vlan {bad}") == "Invalid VLAN, use a number from 1 to 4094\n"
+    assert await console.execute("switchport access vlan") == "Usage: switchport access vlan <vlan>\n"
