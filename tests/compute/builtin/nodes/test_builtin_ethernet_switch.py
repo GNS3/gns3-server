@@ -201,3 +201,51 @@ def test_link_state(switch, tmp_path):
     assert switch.link_state(1) == "connected"
     (tmp_path / "peer-anchor" / "carrier").write_text("0\n")
     assert switch.link_state(1) == "down"
+
+
+@pytest.mark.asyncio
+async def test_console_modes(switch):
+    console = EthernetSwitchConsole(switch).session()
+    other_client = EthernetSwitchConsole(switch).session()
+
+    # user mode: no privileged and no configuration command
+    assert console.prompt() == "sw1> "
+    assert "Unknown command 'configure'" in await console.execute("configure terminal")
+    assert console.context_help("") == (
+        "  enable  Turn on the privileged commands\n"
+        "  exit    Close the console\n"
+        "  help    Show the available commands\n"
+        "  show    Show information\n"
+    )
+    assert "show" in console.context_help("sh") and "enable" not in console.context_help("sh")
+    show_help = console.context_help("show ")
+    assert all(word in show_help for word in ("interface", "mac", "spanning-tree", "vlan"))
+    assert "  mac            MAC address table\n" in show_help  # a word that only leads to others has a description
+    assert console.context_help("show mac ") == "  address-table  Show the MAC address table\n"
+    assert console.context_help("nope ") == "% Unrecognized command\n"
+
+    await console.execute("enable")
+    assert console.prompt() == "sw1# "
+    assert "configure" in console.context_help("") and "enable" not in console.context_help("")
+
+    await console.execute("configure terminal")
+    assert console.prompt() == "sw1(config)# "
+    config_help = console.context_help("")
+    assert "interface" in config_help and "end" in config_help and "configure" not in config_help
+    assert "  Ethernet0\n" in console.context_help("interface ")
+    assert "Unknown interface 'nope'" in await console.execute("interface nope")
+    await console.execute("interface ethernet0")
+    assert console.prompt() == "sw1(config-if)# "
+    assert "interface" in console.context_help("")  # another port can be configured from here
+
+    # each client has its own mode
+    assert other_client.prompt() == "sw1> "
+
+    # exit goes back one level (also from the privileged mode), end goes back to the privileged mode, and the user
+    # mode closes the console
+    assert console.exit_mode() is False and console.prompt() == "sw1(config)# "
+    await console.execute("interface Ethernet1")
+    await console.execute("end")
+    assert console.prompt() == "sw1# "
+    assert console.exit_mode() is False and console.prompt() == "sw1> "  # as asked, not as a Cisco switch
+    assert console.exit_mode() is True

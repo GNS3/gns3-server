@@ -78,6 +78,14 @@ _GROUP_FWD_MASK_STP = 0xFFFC
 _STP_PORT_STATES = {0: "disabled", 1: "listening", 2: "learning", 3: "forwarding", 4: "blocking"}
 
 
+# modes of the console of a switch, as on a Cisco switch
+_MODE_USER = "user"  # Switch>
+_MODE_PRIVILEGED = "privileged"  # Switch#
+_MODE_CONFIG = "config"  # Switch(config)#
+_MODE_CONFIG_INTERFACE = "config-if"  # Switch(config-if)#
+_CONFIG_MODES = (_MODE_CONFIG, _MODE_CONFIG_INTERFACE)
+
+
 def _table(headers, rows):
     """Lays out rows of text in columns."""
 
@@ -97,6 +105,7 @@ class EthernetSwitchConsole(EmbedShell):
 
     group_help = {
         "show": "Show information",
+        "configure": "Enter the configuration mode",
         "mac": "MAC address table",
     }
 
@@ -105,11 +114,77 @@ class EthernetSwitchConsole(EmbedShell):
             welcome_message="Welcome to GNS3 builtin Ethernet switch.\n\nType help for available commands\n"
         )
         self._node = node
+        self.mode = _MODE_USER
+        self._interface = None  # the port being configured in the interface mode
 
     def prompt(self):
         """The name of the switch, like the host name in front of the commands of a Cisco switch."""
 
-        return f"{'-'.join(self._node.name.split())}> "
+        suffix = {
+            _MODE_USER: ">",
+            _MODE_PRIVILEGED: "#",
+            _MODE_CONFIG: "(config)#",
+            _MODE_CONFIG_INTERFACE: "(config-if)#",
+        }[self.mode]
+        return f"{'-'.join(self._node.name.split())}{suffix} "
+
+    def exit_mode(self):
+        if self.mode == _MODE_CONFIG_INTERFACE:
+            self.mode, self._interface = _MODE_CONFIG, None
+            return False
+        if self.mode in (_MODE_CONFIG, _MODE_PRIVILEGED):
+            self.mode = _MODE_PRIVILEGED if self.mode == _MODE_CONFIG else _MODE_USER
+            return False
+        return True
+
+    def exit_help(self):
+        return "Close the console" if self.mode == _MODE_USER else "Go back one level"
+
+    @shell_command(modes=(_MODE_USER,))
+    async def enable(self):
+        """
+        Turn on the privileged commands
+        """
+
+        self.mode = _MODE_PRIVILEGED
+        return ""
+
+    @shell_command(modes=(_MODE_PRIVILEGED,))
+    async def disable(self):
+        """
+        Turn off the privileged commands
+        """
+
+        self.mode = _MODE_USER
+        return ""
+
+    @shell_command("configure terminal", modes=(_MODE_PRIVILEGED,))
+    async def configure_terminal(self):
+        """
+        Enter the configuration mode
+        """
+
+        self.mode = _MODE_CONFIG
+        return "Enter configuration commands, one per line. End with the end command.\n"
+
+    @shell_command(modes=_CONFIG_MODES)
+    async def interface(self, name):
+        """
+        Configure a port
+        """
+
+        self._interface = self._node.port_by_name(name)["name"]
+        self.mode = _MODE_CONFIG_INTERFACE
+        return ""
+
+    @shell_command(modes=_CONFIG_MODES)
+    async def end(self):
+        """
+        Leave the configuration mode
+        """
+
+        self.mode, self._interface = _MODE_PRIVILEGED, None
+        return ""
 
     @shell_command("show mac address-table")
     async def show_mac_address_table(self):
@@ -125,6 +200,12 @@ class EthernetSwitchConsole(EmbedShell):
             for entry in entries
         ]
         return _table(("Port", "Mac", "VLAN", "Age"), rows)
+
+    def completions(self):
+        words = super().completions()
+        if self.mode in _CONFIG_MODES:
+            words += [f"interface {port['name']}" for port in self._node.ports_mapping]
+        return sorted(words)
 
     @shell_command("show interface status")
     async def show_interface_status(self):
@@ -353,6 +434,18 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
                 return "connected" if f.read().strip() == "1" else "down"
         except OSError:
             return "down"
+
+    def port_by_name(self, name):
+        """
+        :param name: name of the port, the case does not matter
+        :returns: the settings of the port
+        :raises NodeError: if there is no such port
+        """
+
+        port = next((p for p in self._ports_mapping if p["name"].lower() == name.lower()), None)
+        if port is None:
+            raise NodeError(f"Unknown interface '{name}'")
+        return port
 
     def stp_info(self):
         """
