@@ -18,12 +18,22 @@
 import asyncio
 import json
 import os
+import shutil
 import socket
 import uuid
 from unittest.mock import MagicMock
 
 import pytest
-from watchdog.events import DirCreatedEvent, FileCreatedEvent
+from watchdog.events import (
+    DirCreatedEvent,
+    DirDeletedEvent,
+    DirModifiedEvent,
+    DirMovedEvent,
+    FileCreatedEvent,
+    FileDeletedEvent,
+    FileModifiedEvent,
+    FileMovedEvent,
+)
 
 from gns3server.controller import _ProjectsDirectoryEventHandler
 from gns3server.controller.compute import Compute
@@ -127,6 +137,22 @@ async def test_load_projects_skip_unexpected_errors(controller, projects_dir):
     mock_load_project.assert_called_with(os.path.join(projects_dir, "broken_project", "broken.gns3"), load=False)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ControllerError("invalid topology"), NotImplementedError("unsupported project")])
+async def test_load_projects_logs_incompatible_project(controller, projects_dir, caplog, error):
+
+    project_dir = os.path.join(projects_dir, "broken_project")
+    os.makedirs(project_dir)
+    project_file = os.path.join(project_dir, "broken.gns3")
+    with open(project_file, "w") as f:
+        f.write("")
+
+    with asyncio_patch("gns3server.controller.Controller.load_project", side_effect=error):
+        await controller.load_projects()
+
+    assert f"Could not load project from '{project_file}': {error}" in caplog.text
+
+
 def _write_topology_file(path, project_id, name):
     with open(path, "w+") as f:
         json.dump(
@@ -140,6 +166,40 @@ def _write_topology_file(path, project_id, name):
             },
             f,
         )
+
+
+@pytest.mark.asyncio
+async def test_invalid_legacy_topology_backup_does_not_schedule_rescan(controller, projects_dir, monkeypatch, caplog):
+
+    project_dir = os.path.join(projects_dir, "legacy")
+    os.makedirs(project_dir)
+    project_file = os.path.join(project_dir, "legacy.gns3")
+    _write_topology_file(project_file, str(uuid.uuid4()), "legacy")
+    with open(project_file) as f:
+        topology = json.load(f)
+    topology["revision"] = 9
+    topology["topology"]["nodes"] = [{"node_type": "virtualbox"}]
+    with open(project_file, "w") as f:
+        json.dump(topology, f)
+
+    controller._notify_projects_directory_event = MagicMock()
+    handler = _ProjectsDirectoryEventHandler(controller, projects_dir)
+    copy = shutil.copy
+
+    def copy_and_notify(src, dst):
+        result = copy(src, dst)
+        handler.on_modified(FileModifiedEvent(dst))
+        handler.on_modified(DirModifiedEvent(project_dir))
+        return result
+
+    monkeypatch.setattr("gns3server.controller.topology.shutil.copy", copy_and_notify)
+    await controller.load_projects()
+
+    assert os.path.exists(project_file + ".backup9")
+    with open(project_file) as f:
+        assert json.load(f)["revision"] == 9
+    assert "virtualbox" in caplog.text
+    controller._notify_projects_directory_event.assert_not_called()
 
 
 def test_save_removes_iou_license_when_content_is_empty(controller, config):
@@ -207,6 +267,30 @@ def test_projects_directory_event_handler_filters_events(controller):
     # Deep subdirectory creation should be ignored
     handler.on_created(DirCreatedEvent("/projects/project1/captures"))
     assert controller._notify_projects_directory_event.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "method,event,expected",
+    [
+        ("on_modified", DirModifiedEvent("/projects/project1"), False),
+        ("on_modified", FileModifiedEvent("/projects/project1/project1.gns3.backup9"), False),
+        ("on_modified", FileModifiedEvent("/projects/project1/project1.gns3"), True),
+        ("on_deleted", FileDeletedEvent("/projects/project1/project1.gns3"), True),
+        ("on_moved", FileMovedEvent("/elsewhere/project1.gns3", "/projects/project1/project1.gns3"), True),
+        ("on_deleted", DirDeletedEvent("/projects/project1"), True),
+        ("on_moved", DirMovedEvent("/elsewhere/project1", "/projects/project1"), True),
+        ("on_moved", DirMovedEvent("/projects/project1", "/elsewhere/project1"), True),
+        ("on_deleted", DirDeletedEvent("/projects/project1/captures"), False),
+    ],
+)
+def test_projects_directory_event_handler_changes(controller, method, event, expected):
+
+    controller._notify_projects_directory_event = MagicMock()
+    handler = _ProjectsDirectoryEventHandler(controller, "/projects")
+
+    getattr(handler, method)(event)
+
+    assert controller._notify_projects_directory_event.call_count == int(expected)
 
 
 @pytest.mark.asyncio
