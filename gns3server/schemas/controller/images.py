@@ -53,6 +53,16 @@ class ImageBase(BaseModel):
 class Image(DateTimeModelMixin, ImageBase):
     model_config = ConfigDict(from_attributes=True)
 
+    templates_count: int = Field(
+        default=0,
+        description="Number of templates using this image. Computed at read time, not persisted",
+    )
+    used_by_projects: bool = Field(
+        default=False,
+        description="Whether a node in any project (opened or closed) references this image. "
+        "Computed at read time, not persisted",
+    )
+
 
 class ImageTemplateResult(BaseModel):
     status: Literal["created", "skipped"]
