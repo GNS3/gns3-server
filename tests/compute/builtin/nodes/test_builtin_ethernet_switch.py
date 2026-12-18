@@ -1,0 +1,184 @@
+#!/usr/bin/env python
+#
+# Copyright (C) 2026 GNS3 Technologies Inc.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+import struct
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from gns3server.compute.builtin.nodes import ethernet_switch
+from gns3server.compute.builtin.nodes.ethernet_switch import EthernetSwitch, EthernetSwitchConsole
+from gns3server.compute.error import NodeError
+
+
+def _fdb_entry(mac, kernel_port, is_local=0, ageing=0):
+    """One entry of the bridge's brforward file."""
+
+    return bytes.fromhex(mac.replace(":", "")) + struct.pack("=BBIBBH", kernel_port & 0xFF, is_local, ageing, 0, 0, 0)
+
+
+@pytest.fixture
+def switch(compute_project, tmp_path, monkeypatch):
+    """A started switch whose bridge is a fake sysfs directory."""
+
+    ports = [
+        {"port_number": 0, "name": "Ethernet0", "type": "access", "vlan": 10},
+        {"port_number": 1, "name": "Ethernet1", "type": "dot1q", "vlan": 1},
+        {"port_number": 2, "name": "Ethernet2", "type": "qinq", "vlan": 20},
+    ]
+    node = EthernetSwitch("sw1", str(uuid.uuid4()), compute_project, MagicMock(), ports=ports)
+    node._bridge_name = "gns3test"
+    node._bridge_created = True
+    node._tap_by_port = {0: "gns3test-0", 1: "gns3test-1"}
+    node._nios = {0: MagicMock(), 1: MagicMock()}
+
+    bridge = tmp_path / "gns3test"
+    for kernel_port, interface in ((1, "gns3test-0"), (2, "gns3test-1")):
+        (bridge / "brif" / interface).mkdir(parents=True)
+        (bridge / "brif" / interface / "port_no").write_text(f"0x{kernel_port:x}\n")
+    (bridge / "brforward").write_bytes(
+        _fdb_entry("aa:bb:cc:00:00:02", 2, ageing=1250)
+        + _fdb_entry("aa:bb:cc:00:00:01", 1, ageing=300)
+        + _fdb_entry("02:00:00:00:00:99", 1, is_local=1)
+    )
+    monkeypatch.setattr(ethernet_switch, "_SYSFS_NET", str(tmp_path))
+    return node
+
+
+def test_mac_table(switch):
+    assert switch.mac_table() == [
+        {"mac": "aa:bb:cc:00:00:01", "port_number": 0, "port_name": "Ethernet0", "vlan": 10, "age": 3},
+        {"mac": "aa:bb:cc:00:00:02", "port_number": 1, "port_name": "Ethernet1", "vlan": None, "age": 12},
+    ]
+
+
+def test_mac_table_switch_not_started(compute_project):
+    node = EthernetSwitch("sw1", str(uuid.uuid4()), compute_project, MagicMock())
+    with pytest.raises(NodeError, match="not started"):
+        node.mac_table()
+
+
+@pytest.mark.asyncio
+async def test_console_commands(switch):
+    console = EthernetSwitchConsole(switch)
+
+    assert await console.show_mac_address_table() == (
+        "Port       Mac                VLAN  Age\n"
+        "Ethernet0  aa:bb:cc:00:00:01  10    3\n"
+        "Ethernet1  aa:bb:cc:00:00:02  -     12\n"
+    )
+    assert await console.show_interface_status() == (
+        "Port       Mode    VLAN  Link\n"
+        "Ethernet0  access  10    connected\n"
+        "Ethernet1  dot1q   1     connected\n"
+        "Ethernet2  qinq    20    not connected\n"
+    )
+    assert await console.show_vlan() == (
+        "VLAN  Ports\n"
+        "1     Ethernet1 (native)\n"
+        "10    Ethernet0\n"
+        "20    Ethernet2 (qinq)\n"
+        "\n"
+        "Trunk ports carry all the VLANs: Ethernet1\n"
+    )
+    assert "show mac address-table" in await console.execute("help")
+    assert "show interface status" in await console.execute("help")
+    assert "Unknown command 'show'" in await console.execute("show interfaces")
+    assert await console.execute("show mac address-table") == await console.show_mac_address_table()
+
+    # the prompt is the name of the switch, also after it is renamed
+    assert console.prompt() == "sw1> "
+    switch.name = "Core Switch"
+    assert console.prompt() == "Core-Switch> "
+    assert await console.execute("show vlan") == await console.show_vlan()
+
+
+@pytest.mark.asyncio
+async def test_console_follows_console_type(compute_project):
+    manager = MagicMock()
+    manager.port_manager.console_host = "127.0.0.1"
+    node = EthernetSwitch("sw1", str(uuid.uuid4()), compute_project, manager, console_type="telnet")
+
+    with patch.object(ethernet_switch, "EmbedShellServer") as server_class:
+        server = server_class.return_value
+        server.start = AsyncMock()
+        server.stop = AsyncMock()
+
+        await node.apply_console()
+        server.start.assert_awaited_once_with("127.0.0.1", node.console)
+
+        node._console_type = "none"
+        await node.apply_console()
+        server.stop.assert_awaited_once()
+
+
+def test_console_is_available_once_started(switch):
+    # The switch status stays "stopped" internally, but its console must work once it is started.
+    assert not switch.is_running_for_console()
+    switch._started = True
+    assert switch.is_running_for_console()
+
+
+def _fake_stp(node, tmp_path, root_port):
+    bridge = tmp_path / "gns3test"
+    (bridge / "bridge").mkdir(exist_ok=True)
+    (bridge / "bridge" / "bridge_id").write_text("8000.aabbccddee01\n")
+    (bridge / "bridge" / "root_id").write_text("8000.aabbccddee00\n" if root_port else "8000.aabbccddee01\n")
+    (bridge / "bridge" / "root_port").write_text(f"{root_port}\n")
+    (bridge / "bridge" / "root_path_cost").write_text("100\n" if root_port else "0\n")
+    for interface, state in (("gns3test-0", 3), ("gns3test-1", 4)):
+        (bridge / "brif" / interface / "state").write_text(f"{state}\n")
+        (bridge / "brif" / interface / "path_cost").write_text("100\n")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def test_link_state(switch, tmp_path):
+    # Ethernet0 is a relay port (a UDP link): the other end cannot be seen
+    assert switch.link_state(0) == "connected"
+    assert switch.link_state(2) == "not connected"  # no link
+
+    # Ethernet1 is wired to a kernel interface, which has the carrier of the node at the other end
+    switch._kernel_ports = {1: "peer-anchor"}
+    del switch._tap_by_port[1]
+    assert switch.link_state(1) == "down"  # the interface does not exist: the peer is not started
+    (tmp_path / "peer-anchor").mkdir()
+    (tmp_path / "peer-anchor" / "carrier").write_text("1\n")
+    assert switch.link_state(1) == "connected"
+    (tmp_path / "peer-anchor" / "carrier").write_text("0\n")
+    assert switch.link_state(1) == "down"
+
+
+
+

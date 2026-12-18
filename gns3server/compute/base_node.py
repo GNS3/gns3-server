@@ -564,6 +564,13 @@ class BaseNode:
         await self.stop_wrap_console()
         await self.start_wrap_console()
 
+    def is_running_for_console(self):
+        """
+        Whether the node is running, so a console can be opened (nodes may override it).
+        """
+
+        return self.status == "started"
+
     async def start_websocket_console(self, websocket):
         """
         Connect to console using Websocket.
@@ -575,7 +582,7 @@ class BaseNode:
             f"New client {websocket.client.host}:{websocket.client.port}  has connected to compute console WebSocket"
         )
 
-        if self.status != "started":
+        if not self.is_running_for_console():
             await websocket.close(code=1000)
             log.warning(f"Cannot open console WebSocket: node {self.name} is not started")
             return

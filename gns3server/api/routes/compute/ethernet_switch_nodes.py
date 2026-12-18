@@ -26,7 +26,7 @@ import os
 from typing import Any, Union
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, WebSocket, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
@@ -34,11 +34,17 @@ from gns3server import schemas
 from gns3server.compute.builtin import Builtin
 from gns3server.compute.builtin.nodes.ethernet_switch import EthernetSwitch
 
+from .dependencies.authentication import ws_compute_authentication
+
 responses: dict[int | str, dict[str, Any]] = {
     404: {"model": schemas.ErrorMessage, "description": "Could not find project or Ethernet switch node"}
 }
 
 router = APIRouter(responses=responses)
+
+# The console WebSocket authenticates itself (ws_compute_authentication), so it is kept out of the router
+# that is protected by the HTTP authentication.
+ws_router = APIRouter(responses=responses)
 
 
 def dep_node(project_id: UUID, node_id: UUID) -> EthernetSwitch:
@@ -126,6 +132,7 @@ async def update_ethernet_switch(
             raise
     if "console_type" in data:
         node.console_type = data["console_type"]
+        await node.apply_console()
     node.updated()
     return node.asdict()
 
@@ -368,3 +375,15 @@ async def rebuild_ethernet_switch_marker(
         rebuild_data.enabled,
     )
     return {"marker_name": marker_name}
+
+
+@ws_router.websocket("/{node_id}/console/ws")
+async def console_ws(
+    websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: EthernetSwitch = Depends(dep_node)
+) -> None:
+    """
+    Console WebSocket, the controller connects to it to give a client the switch console.
+    """
+
+    if websocket:
+        await node.start_websocket_console(websocket)

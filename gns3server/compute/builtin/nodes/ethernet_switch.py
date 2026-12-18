@@ -40,8 +40,10 @@ the ``brctl`` VLAN primitives here -- see ``_apply_port_vlan``.
 import contextlib
 import logging
 import os
+import struct
 
 from gns3server.compute.ubridge.ubridge_error import UbridgeError
+from gns3server.utils.asyncio.embed_shell import EmbedShell, EmbedShellServer, shell_command
 
 from ...base_node import BaseNode
 from ...error import NodeError
@@ -59,6 +61,102 @@ _SUPPORTED_VLAN_ETHERTYPE = {"0x8100", "0x88a8"}
 _QINQ_ETHERTYPE = "0x88a8"
 
 
+# Where the kernel publishes its network interfaces
+_SYSFS_NET = "/sys/class/net"
+
+# One entry of a bridge's ``brforward`` file (struct __fdb_entry in <linux/if_bridge.h>)
+_FDB_ENTRY_SIZE = 16
+
+
+
+def _table(headers, rows):
+    """Lays out rows of text in columns."""
+
+    widths = [max(len(str(row[i])) for row in [headers, *rows]) for i in range(len(headers))]
+    lines = ["  ".join(str(cell).ljust(widths[i]) for i, cell in enumerate(row)).rstrip() for row in [headers, *rows]]
+    return "\n".join(lines) + "\n"
+
+
+class EthernetSwitchConsole(EmbedShell):
+    """
+    Console of an Ethernet switch.
+
+    :param node: the Ethernet switch
+    """
+
+    error_types = (NodeError,)
+
+    group_help = {
+        "show": "Show information",
+        "mac": "MAC address table",
+    }
+
+    def __init__(self, node):
+        super().__init__(
+            welcome_message="Welcome to GNS3 builtin Ethernet switch.\n\nType help for available commands\n"
+        )
+        self._node = node
+
+    def prompt(self):
+        """The name of the switch, like the host name in front of the commands of a Cisco switch."""
+
+        return f"{'-'.join(self._node.name.split())}> "
+
+    @shell_command("show mac address-table")
+    async def show_mac_address_table(self):
+        """
+        Show the MAC address table
+        """
+
+        entries = self._node.mac_table()
+        if not entries:
+            return "The MAC address table is empty\n"
+        rows = [
+            (entry["port_name"], entry["mac"], entry["vlan"] if entry["vlan"] is not None else "-", entry["age"])
+            for entry in entries
+        ]
+        return _table(("Port", "Mac", "VLAN", "Age"), rows)
+
+    @shell_command("show interface status")
+    async def show_interface_status(self):
+        """
+        Show the ports, their mode and the state of their link
+        """
+
+        rows = []
+        for port in self._node.ports_mapping:
+            rows.append(
+                (
+                    port["name"],
+                    port["type"],
+                    port["vlan"],
+                    self._node.link_state(port["port_number"]),
+                )
+            )
+        return _table(("Port", "Mode", "VLAN", "Link"), rows)
+
+    async def show_vlan(self):
+        """
+        Show the ports of each VLAN
+        """
+
+        vlans = {}
+        trunks = []
+        for port in self._node.ports_mapping:
+            label = port["name"]
+            if port["type"] == "dot1q":
+                label += " (native)"
+                trunks.append(port["name"])
+            elif port["type"] == "qinq":
+                label += " (qinq)"
+            vlans.setdefault(int(port["vlan"]), []).append(label)
+        rows = [(vlan, ", ".join(ports)) for vlan, ports in sorted(vlans.items())]
+        result = _table(("VLAN", "Ports"), rows)
+        if trunks:
+            result += f"\nTrunk ports carry all the VLANs: {', '.join(trunks)}\n"
+        return result
+
+
 class EthernetSwitch(KernelDatapathMixin, BaseNode):
     """
     Ethernet switch.
@@ -73,8 +171,9 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
     def __init__(self, name, node_id, project, manager, console=None, console_type=None, ports=None):
 
         super().__init__(name, node_id, project, manager, console=console, console_type=console_type or "none")
-        # The switch has no console; ``console_type="none"`` makes BaseNode skip
-        # reserving a TCP console port entirely.
+        # With ``console_type="none"`` (the default) BaseNode reserves no console port;
+        # with ``telnet`` the port serves the switch's command shell.
+        self._console_server = None
         self._ubridge_require_privileged_access = True
 
         self._nios = {}
@@ -154,22 +253,6 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
                 raise NodeError("Cannot change the port count of a switch that is already connected.")
             self._ports_mapping = self._normalize_ports(ports)
 
-    @property
-    def console(self):
-        return self._console
-
-    @console.setter
-    def console(self, console):
-        self._console = console
-
-    @property
-    def console_type(self):
-        return self._console_type
-
-    @console_type.setter
-    def console_type(self, console_type):
-        self._console_type = console_type
-
     def asdict(self):
 
         return {
@@ -183,6 +266,101 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             # The switch is always-on once created (a kernel bridge), like the ESW.
             "status": "started",
         }
+
+    def link_state(self, port_number):
+        """
+        The state of the link of a port, as a switch tells it.
+
+        A port wired to a kernel interface (the TAP or veth of a VPCS, a Docker container, a QEMU VM or another switch)
+        has the carrier of that interface, which follows the node at the other end: it is lost when that node is
+        stopped. The other end of a UDP relay port cannot be seen, such a port is connected as long as it has a link.
+
+        :param port_number: port number
+        :returns: not connected (no link), down (no carrier) or connected
+        """
+
+        if not self._nios.get(port_number):
+            return "not connected"
+        anchor = self._kernel_ports.get(port_number)
+        if anchor is None:
+            return "connected"
+        try:
+            with open(f"{_SYSFS_NET}/{anchor}/carrier") as f:
+                # reading the carrier of an interface that is down is an error, which is also "down"
+                return "connected" if f.read().strip() == "1" else "down"
+        except OSError:
+            return "down"
+
+    def is_running_for_console(self):
+        """
+        The switch reports a "stopped" status internally (see ``_started``), so use its own flag.
+        """
+
+        return self._started
+
+    def _check_bridge(self):
+        """
+        :raises NodeError: if the switch has no kernel bridge, or it was removed from the host behind our back
+        """
+
+        if not self._bridge_name or not self._bridge_created:
+            raise NodeError("The switch is not started")
+        if not os.path.isdir(f"{_SYSFS_NET}/{self._bridge_name}"):
+            raise NodeError(f"The kernel bridge {self._bridge_name} of the switch does not exist, restart the switch")
+
+    def mac_table(self):
+        """
+        Reads the MAC address table the kernel bridge has learned.
+
+        The kernel keeps at most 256 entries in the file it exposes for this. The table does not say which VLAN
+        an address was learned in, so the VLAN is only given for access ports, which carry a single VLAN.
+
+        :returns: list of dictionaries with the keys mac, port_number, port_name, vlan and age (in seconds),
+                  sorted by port
+        """
+
+        self._check_bridge()
+        bridge = f"{_SYSFS_NET}/{self._bridge_name}"
+
+        # kernel port number -> interface name
+        interfaces = {}
+        try:
+            for interface in os.listdir(f"{bridge}/brif"):
+                with open(f"{bridge}/brif/{interface}/port_no") as f:
+                    interfaces[int(f.read().strip(), 16)] = interface
+            with open(f"{bridge}/brforward", "rb") as f:
+                data = f.read()
+        except OSError as e:
+            raise NodeError(f"Cannot read the MAC address table: {e}")
+
+        # interface name -> port number of the switch
+        ports = {tap: number for number, tap in self._tap_by_port.items()}
+        ports.update({anchor: number for number, anchor in self._kernel_ports.items()})
+
+        entries = []
+        for offset in range(0, len(data) - _FDB_ENTRY_SIZE + 1, _FDB_ENTRY_SIZE):
+            entry = data[offset : offset + _FDB_ENTRY_SIZE]
+            mac = ":".join(f"{byte:02x}" for byte in entry[0:6])
+            is_local = entry[7]
+            if is_local:
+                # the address of one of the bridge's own interfaces, not a device behind the switch
+                continue
+            kernel_port = entry[6] | (entry[12] << 8)
+            (ageing,) = struct.unpack_from("=I", entry, 8)
+            interface = interfaces.get(kernel_port)
+            port_number = ports.get(interface)
+            settings = self._port_settings(port_number) if port_number is not None else None
+            entries.append(
+                {
+                    "mac": mac,
+                    "port_number": port_number,
+                    "port_name": settings["name"] if settings else (interface or str(kernel_port)),
+                    "vlan": int(settings["vlan"]) if settings and settings["type"] == "access" else None,
+                    "age": ageing // 100,  # the kernel counts in 1/100 s
+                }
+            )
+        entries.sort(key=lambda e: (e["port_number"] is None, e["port_number"] or 0, e["mac"]))
+        return entries
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -220,6 +398,29 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
                         self._started = False
                         raise e
             self._started = True
+            await self.apply_console()
+
+    async def apply_console(self):
+        """
+        Starts, restarts or stops the console shell so it matches ``console_type`` and ``console``.
+        """
+
+        await self._stop_console()
+        if self._console_type != "telnet" or not self._console:
+            return
+        server = EmbedShellServer(EthernetSwitchConsole(self))
+        try:
+            await server.start(self._manager.port_manager.console_host, self._console)
+        except OSError as e:
+            raise NodeError(f'Cannot start the console of Ethernet switch "{self._name}" on port {self._console}: {e}')
+        self._console_server = server
+        log.info(f'Ethernet switch "{self._name}" [{self._id}] console started on port {self._console}')
+
+    async def _stop_console(self):
+
+        server, self._console_server = self._console_server, None
+        if server:
+            await server.stop()
 
     async def _ensure_bridge(self):
         """
@@ -298,6 +499,7 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         Closes this switch: release UDP ports, tear down the kernel bridge, stop uBridge.
         """
 
+        await self._stop_console()
         if not (await super().close()):
             return False
 
