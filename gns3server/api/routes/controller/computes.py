@@ -18,7 +18,7 @@
 API routes for computes.
 """
 
-from typing import Any, List, Optional, Union
+from typing import Any, List, Optional, Union, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, status
@@ -202,14 +202,55 @@ async def delete_compute(
     await rbac_repo.delete_all_ace_starting_with_path(f"/computes/{compute_id}")
 
 
-@router.get("/{compute_id}/docker/images", response_model=List[schemas.ComputeDockerImage])
-async def docker_get_images(compute_id: Union[str, UUID]) -> List[schemas.ComputeDockerImage]:
+async def _docker_templates_referencing(templates_repo: TemplatesRepository, image: str, compute_id: str) -> list:
+    """
+    Docker templates whose image is the given one, matched through the
+    canonical image name spelling. A template pinned to another compute
+    cannot run this compute's copy of the image, so it is not counted.
+    """
+
+    canonical_image = canonical_docker_image_name(image)
+    return [
+        template
+        for template in await templates_repo.get_templates()
+        if isinstance(template, models.DockerTemplate)
+        and template.image
+        and (cast(Optional[str], template.compute_id) is None or str(template.compute_id) == compute_id)
+        and canonical_docker_image_name(str(template.image)) == canonical_image
+    ]
+
+
+@router.get(
+    "/{compute_id}/docker/images",
+    response_model=List[schemas.ComputeDockerImage],
+    dependencies=[Depends(has_privilege("Compute.Audit"))],
+)
+async def docker_get_images(
+    compute_id: Union[str, UUID],
+    templates_repo: TemplatesRepository = Depends(get_repository(TemplatesRepository)),
+) -> List[schemas.ComputeDockerImage]:
     """
     Get Docker images from a compute.
+
+    Required privilege: Compute.Audit
     """
 
     compute = Controller.instance().get_compute(str(compute_id))
     result = await compute.forward("GET", "docker", "images")
+    # one pass over the templates: count them per canonical image name;
+    # templates pinned to another compute cannot run this compute's copy
+    # of the image, so they are not counted here
+    templates_by_image: dict = {}
+    for template in await templates_repo.get_templates():
+        if (
+            isinstance(template, models.DockerTemplate)
+            and template.image
+            and (cast(Optional[str], template.compute_id) is None or str(template.compute_id) == str(compute_id))
+        ):
+            canonical = canonical_docker_image_name(str(template.image))
+            templates_by_image[canonical] = templates_by_image.get(canonical, 0) + 1
+    for image in result:
+        image["templates_count"] = templates_by_image.get(canonical_docker_image_name(image["image"]), 0)
     return result
 
 
@@ -358,13 +399,8 @@ async def docker_delete_image(
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
 
-    canonical_image = canonical_docker_image_name(image)
     referencing_templates = [
-        str(template.name)
-        for template in await templates_repo.get_templates()
-        if isinstance(template, models.DockerTemplate)
-        and template.image
-        and canonical_docker_image_name(str(template.image)) == canonical_image
+        str(template.name) for template in await _docker_templates_referencing(templates_repo, image, str(compute_id))
     ]
 
     if referencing_templates and not force:

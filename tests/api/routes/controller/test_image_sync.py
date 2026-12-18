@@ -70,10 +70,13 @@ class TestImageSyncRoutes:
         response = await client.post("/v3/images/upload/protected.qcow2", content=QCOW)
         assert response.status_code == 201
         path = response.json()["path"]
+        response = await client.post("/v3/images/prune/preview")
+        assert response.status_code == 200
+        prune_token = response.json()["prune_token"]
         with patch("gns3server.api.routes.controller.images.os.remove", side_effect=PermissionError("denied")):
             response = await client.delete("/v3/images/protected.qcow2")
             assert response.status_code == 409
-            response = await client.delete("/v3/images/prune")
+            response = await client.request("DELETE", "/v3/images/prune", json={"prune_token": prune_token})
             assert response.status_code == 409
         assert os.path.exists(path)
         assert await ImagesRepository(db_session).get_image(path) is not None
