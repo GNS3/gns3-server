@@ -74,6 +74,9 @@ _FDB_ENTRY_SIZE = 16
 _GROUP_FWD_MASK_TRANSPARENT = 0xFFFD
 _GROUP_FWD_MASK_STP = 0xFFFC
 
+# the ageing time of the learned MAC addresses of a kernel bridge, in seconds, when it cannot be read
+_DEFAULT_AGEING_TIME = 300
+
 # state of a bridge port in the spanning tree, as the kernel numbers them
 _STP_PORT_STATES = {0: "disabled", 1: "listening", 2: "learning", 3: "forwarding", 4: "blocking"}
 
@@ -105,6 +108,7 @@ class EthernetSwitchConsole(EmbedShell):
 
     group_help = {
         "show": "Show information",
+        "clear": "Reset functions",
         "configure": "Enter the configuration mode",
         "mac": "MAC address table",
     }
@@ -201,11 +205,94 @@ class EthernetSwitchConsole(EmbedShell):
         ]
         return _table(("Port", "Mac", "VLAN", "Age"), rows)
 
+    @shell_command("clear mac address-table", modes=(_MODE_PRIVILEGED,))
+    async def clear_mac_address_table(self):
+        """
+        Remove the learned MAC addresses
+        """
+
+        await self._node.clear_mac_table()
+        return "The MAC address table was cleared\n"
+
+    @shell_command("show running-config")
+    async def show_running_config(self):
+        """
+        Show the configuration of the switch
+        """
+
+        node = self._node
+        lines = ["!", f"hostname {'-'.join(node.name.split())}", "!"]
+        if node.stp:
+            lines += ["spanning-tree", "!"]
+        for port in node.ports_mapping:
+            lines.append(f"interface {port['name']}")
+            if port["type"] == "access":
+                lines += [" switchport mode access", f" switchport access vlan {port['vlan']}"]
+            elif port["type"] == "dot1q":
+                lines += [" switchport mode trunk", f" switchport trunk native vlan {port['vlan']}"]
+            else:
+                lines += [" switchport mode dot1q-tunnel", f" switchport access vlan {port['vlan']}"]
+                if port.get("ethertype", "0x8100").lower() != "0x8100":
+                    lines.append(f" switchport dot1q ethertype {port['ethertype'].lower()}")
+            lines.append("!")
+        lines.append("end")
+        return "\n".join(lines) + "\n"
+
+    @shell_command("show interface trunk")
+    async def show_interface_trunk(self):
+        """
+        Show the trunk ports
+        """
+
+        trunks = [port for port in self._node.ports_mapping if port["type"] == "dot1q"]
+        if not trunks:
+            return "There is no trunk port\n"
+        status = {}
+        for port in trunks:
+            state = self._node.link_state(port["port_number"])
+            status[port["name"]] = "trunking" if state == "connected" else state
+        modes = _table(
+            ("Port", "Mode", "Encapsulation", "Status", "Native vlan"),
+            [(port["name"], "on", "802.1q", status[port["name"]], port["vlan"]) for port in trunks],
+        )
+        # a trunk of the Linux bridge carries every VLAN
+        allowed = _table(("Port", "Vlans allowed on trunk"), [(port["name"], "1-4094") for port in trunks])
+        return f"{modes}\n{allowed}"
+
     def completions(self):
-        words = super().completions()
+        names = [port["name"] for port in self._node.ports_mapping]
+        words = [*super().completions(), *(f"show interface {name}" for name in names)]
         if self.mode in _CONFIG_MODES:
-            words += [f"interface {port['name']}" for port in self._node.ports_mapping]
+            words += [f"interface {name}" for name in names]
         return sorted(words)
+
+    async def show_interface(self, name):
+        """
+        Show the details of one port
+        """
+
+        info = self._node.interface_info(name)
+        lines = [f"{info['name']} is {info['state']}"]
+        if info["mtu"]:
+            lines.append(f"  MTU {info['mtu']} bytes")
+        if info["type"] == "access":
+            lines.append(f"  Mode: access, VLAN {info['vlan']}")
+        elif info["type"] == "dot1q":
+            lines.append(f"  Mode: dot1q trunk, native VLAN {info['vlan']}")
+        else:
+            lines.append(f"  Mode: qinq, VLAN {info['vlan']}, ethertype {info['ethertype']}")
+        if info["stp"]:
+            lines.append(f"  Spanning tree: {info['stp']['state']}, {info['stp']['role']}, cost {info['stp']['cost']}")
+        if info["macs"] is not None:
+            lines.append(f"  MAC addresses learned: {info['macs']}")
+        if info["statistics"]:
+            stats = info["statistics"]
+            for label, prefix in (("Received", "rx"), ("Sent", "tx")):
+                lines.append(
+                    f"  {label}: {stats[prefix + '_packets']} packets, {stats[prefix + '_bytes']} bytes, "
+                    f"{stats[prefix + '_errors']} errors, {stats[prefix + '_dropped']} dropped"
+                )
+        return "\n".join(lines) + "\n"
 
     @shell_command("show interface status")
     async def show_interface_status(self):
@@ -303,6 +390,7 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         # Every link added to the switch starts it, and a project opening adds several at once: two starts
         # must not overlap, the second would stop the uBridge of the first and take its bridge with it.
         self._start_lock = asyncio.Lock()
+        self._clear_lock = asyncio.Lock()
 
         if ports is None:
             # 8 access ports in VLAN 1 by default, matching the historical ESW.
@@ -411,6 +499,27 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         if self._stp:
             await self._ubridge_send(f'brctl setportgroupfwd "{self._bridge_name}" "{interface}" {_GROUP_FWD_MASK_STP}')
 
+    async def clear_mac_table(self):
+        """
+        Removes the learned MAC addresses.
+
+        uBridge cannot flush the table of a kernel bridge, but the kernel purges the entries that are older than the
+        ageing time as soon as it changes: the time is cut to one second, until the entries have expired.
+        """
+
+        self._check_bridge()
+        async with self._clear_lock:
+            try:
+                with open(f"{_SYSFS_NET}/{self._bridge_name}/bridge/ageing_time") as f:
+                    ageing = max(1, round(int(f.read().strip()) / 100))  # the kernel counts in 1/100 s
+            except (OSError, ValueError):
+                ageing = _DEFAULT_AGEING_TIME
+            await self._ubridge_send(f'brctl setageing "{self._bridge_name}" 1')
+            try:
+                await asyncio.sleep(2)
+            finally:
+                await self._ubridge_send(f'brctl setageing "{self._bridge_name}" {ageing}')
+
     def link_state(self, port_number):
         """
         The state of the link of a port, as a switch tells it.
@@ -446,6 +555,56 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         if port is None:
             raise NodeError(f"Unknown interface '{name}'")
         return port
+
+    def interface_info(self, name):
+        """
+        Gathers what is known about one port of the switch.
+
+        :param name: name of the port, the case does not matter
+        :returns: dictionary with the keys name, type, vlan, ethertype, state, stp, macs (None if the table
+                  cannot be read) and statistics (None if the link is down)
+        :raises NodeError: if there is no such port
+        """
+
+        port = self.port_by_name(name)
+        number = port["port_number"]
+        interface = self._tap_by_port.get(number) or self._kernel_ports.get(number)
+        info = {
+            "name": port["name"],
+            "type": port["type"],
+            "vlan": port["vlan"],
+            "ethertype": port.get("ethertype", "0x8100"),
+            "state": self.link_state(number),
+            "mtu": None,
+            "stp": None,
+            "macs": None,
+            "statistics": None,
+        }
+        if interface:
+            # the MTU of the interface behind the port, the switch has no setting of its own
+            try:
+                with open(f"{_SYSFS_NET}/{interface}/mtu") as f:
+                    info["mtu"] = int(f.read().strip())
+            except (OSError, ValueError):
+                pass
+        try:
+            info["macs"] = sum(1 for entry in self.mac_table() if entry["port_number"] == number)
+            stp = self.stp_info()
+            if stp:
+                info["stp"] = next((p for p in stp["ports"] if p["port_number"] == number), None)
+        except NodeError:
+            pass  # the switch is not started, or its bridge is gone: the other details are still shown
+        if self._nios.get(number) and interface:
+            try:
+                info["statistics"] = {}
+                for direction in ("rx", "tx"):
+                    for counter in ("packets", "bytes", "errors", "dropped"):
+                        key = f"{direction}_{counter}"
+                        with open(f"{_SYSFS_NET}/{interface}/statistics/{key}") as f:
+                            info["statistics"][key] = int(f.read().strip())
+            except (OSError, ValueError):
+                info["statistics"] = None
+        return info
 
     def stp_info(self):
         """

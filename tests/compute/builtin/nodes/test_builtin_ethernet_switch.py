@@ -18,7 +18,7 @@
 import asyncio
 import struct
 import uuid
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -211,6 +211,7 @@ async def test_console_modes(switch):
     # user mode: no privileged and no configuration command
     assert console.prompt() == "sw1> "
     assert "Unknown command 'configure'" in await console.execute("configure terminal")
+    assert "Unknown command 'clear'" in await console.execute("clear mac address-table")
     assert console.context_help("") == (
         "  enable  Turn on the privileged commands\n"
         "  exit    Close the console\n"
@@ -219,19 +220,26 @@ async def test_console_modes(switch):
     )
     assert "show" in console.context_help("sh") and "enable" not in console.context_help("sh")
     show_help = console.context_help("show ")
+    assert "  running-config  Show the configuration of the switch\n" in show_help
     assert all(word in show_help for word in ("interface", "mac", "spanning-tree", "vlan"))
-    assert "  mac            MAC address table\n" in show_help  # a word that only leads to others has a description
+    assert "clear" not in show_help
+    assert "  mac             MAC address table\n" in show_help  # a word that only leads to others has a description
     assert console.context_help("show mac ") == "  address-table  Show the MAC address table\n"
+    interface_help = console.context_help("show interface ")
+    assert "  Ethernet0\n" in interface_help and "  status" in interface_help and "  trunk" in interface_help
     assert console.context_help("nope ") == "% Unrecognized command\n"
 
     await console.execute("enable")
     assert console.prompt() == "sw1# "
+    assert "  clear      Reset functions\n" in console.context_help("")
     assert "configure" in console.context_help("") and "enable" not in console.context_help("")
+    assert console.context_help("clear mac address-table ") == "  <cr>\n"
 
     await console.execute("configure terminal")
     assert console.prompt() == "sw1(config)# "
     config_help = console.context_help("")
     assert "interface" in config_help and "end" in config_help and "configure" not in config_help
+    assert "clear" not in config_help and "enable" not in config_help
     assert "  Ethernet0\n" in console.context_help("interface ")
     assert "Unknown interface 'nope'" in await console.execute("interface nope")
     await console.execute("interface ethernet0")
@@ -249,3 +257,70 @@ async def test_console_modes(switch):
     assert console.prompt() == "sw1# "
     assert console.exit_mode() is False and console.prompt() == "sw1> "  # as asked, not as a Cisco switch
     assert console.exit_mode() is True
+
+
+@pytest.mark.asyncio
+async def test_show_interface(switch, tmp_path):
+    console = EthernetSwitchConsole(switch)
+    stats = tmp_path / "gns3test" / "brif" / "gns3test-0" / "statistics"
+    stats.mkdir(parents=True)
+    (stats.parent / "mtu").write_text("65521\n")
+    for name, value in (("packets", 10), ("bytes", 2000), ("errors", 0), ("dropped", 1)):
+        (stats / f"rx_{name}").write_text(f"{value}\n")
+        (stats / f"tx_{name}").write_text(f"{value * 2}\n")
+    # the counters are those of the interface, which sysfs also exposes under its own name
+    switch._tap_by_port[0] = "gns3test-0"
+    (tmp_path / "gns3test-0").symlink_to(tmp_path / "gns3test" / "brif" / "gns3test-0")
+
+    assert await console.execute("show interface ethernet0") == (
+        "Ethernet0 is connected\n"
+        "  MTU 65521 bytes\n"
+        "  Mode: access, VLAN 10\n"
+        "  MAC addresses learned: 1\n"
+        "  Received: 10 packets, 2000 bytes, 0 errors, 1 dropped\n"
+        "  Sent: 20 packets, 4000 bytes, 0 errors, 2 dropped\n"
+    )
+    assert await console.execute("show interface Ethernet2") == (
+        "Ethernet2 is not connected\n  Mode: qinq, VLAN 20, ethertype 0x8100\n  MAC addresses learned: 0\n"
+    )
+    assert await console.execute("show interface nope") == "Unknown interface 'nope'\n"
+    assert await console.execute("show interface") == "Usage: show interface <name>\n"
+    assert "show interface Ethernet1" in console.completions()
+
+    # the configuration and the trunks of the switch
+    switch._stp = True
+    switch._ports_mapping[2]["ethertype"] = "0x88A8"
+    assert await console.execute("show running-config") == (
+        "!\nhostname sw1\n!\nspanning-tree\n!\n"
+        "interface Ethernet0\n switchport mode access\n switchport access vlan 10\n!\n"
+        "interface Ethernet1\n switchport mode trunk\n switchport trunk native vlan 1\n!\n"
+        "interface Ethernet2\n switchport mode dot1q-tunnel\n switchport access vlan 20\n"
+        " switchport dot1q ethertype 0x88a8\n!\nend\n"
+    )
+    assert await console.execute("show interface trunk") == (
+        "Port       Mode  Encapsulation  Status    Native vlan\n"
+        "Ethernet1  on    802.1q         trunking  1\n"
+        "\n"
+        "Port       Vlans allowed on trunk\n"
+        "Ethernet1  1-4094\n"
+    )
+    switch._ports_mapping[1]["type"] = "access"
+    assert await console.execute("show interface trunk") == "There is no trunk port\n"
+
+
+@pytest.mark.asyncio
+async def test_clear_mac_address_table(switch, tmp_path):
+    (tmp_path / "gns3test" / "bridge").mkdir()
+    (tmp_path / "gns3test" / "bridge" / "ageing_time").write_text("30000\n")  # 300 s, in 1/100 s
+    switch._ubridge_send = AsyncMock()
+    console = EthernetSwitchConsole(switch)
+    console.mode = "privileged"  # the command needs the privileged mode
+
+    with patch.object(ethernet_switch.asyncio, "sleep", new=AsyncMock()):
+        assert await console.execute("clear mac address-table") == "The MAC address table was cleared\n"
+
+    # the entries are aged out with a short time, which is then put back
+    assert [c.args[0] for c in switch._ubridge_send.await_args_list] == [
+        'brctl setageing "gns3test" 1',
+        'brctl setageing "gns3test" 300',
+    ]
