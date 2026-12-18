@@ -74,6 +74,7 @@ class EthernetSwitchBase(BaseModel):
     ports_mapping: Optional[List[EthernetSwitchPort]] = None
     console: Optional[int] = Field(None, gt=0, le=65535, description="Console TCP port")
     console_type: Optional[TelnetConsoleType] = Field(None, description="Console type")
+    stp: Optional[bool] = Field(None, description="Enable the spanning tree protocol (STP), to block loops")
 
 
 class EthernetSwitchCreate(EthernetSwitchBase):

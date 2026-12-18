@@ -68,6 +68,15 @@ _SYSFS_NET = "/sys/class/net"
 # One entry of a bridge's ``brforward`` file (struct __fdb_entry in <linux/if_bridge.h>)
 _FDB_ENTRY_SIZE = 16
 
+# Link-local multicast addresses (01:80:C2:00:00:xx) a bridge port forwards instead of consuming. uBridge gives
+# its ports 0xfffd: all of them but the pause frames, so the switch is transparent to LLDP or LACP. Bit 0 is the
+# spanning tree address, a port forwarding it never takes part in the protocol, so STP needs that bit cleared.
+_GROUP_FWD_MASK_TRANSPARENT = 0xFFFD
+_GROUP_FWD_MASK_STP = 0xFFFC
+
+# state of a bridge port in the spanning tree, as the kernel numbers them
+_STP_PORT_STATES = {0: "disabled", 1: "listening", 2: "learning", 3: "forwarding", 4: "blocking"}
+
 
 def _table(headers, rows):
     """Lays out rows of text in columns."""
@@ -135,6 +144,22 @@ class EthernetSwitchConsole(EmbedShell):
             )
         return _table(("Port", "Mode", "VLAN", "Link"), rows)
 
+    @shell_command("show spanning-tree")
+    async def show_spanning_tree(self):
+        """
+        Show the spanning tree state of the switch and of its ports
+        """
+
+        info = self._node.stp_info()
+        if info is None:
+            return "Spanning tree is disabled on this switch\n"
+        if info["is_root"]:
+            root = "this switch is the root bridge"
+        else:
+            root = f"root bridge {info['root_id']}, cost {info['root_path_cost']}"
+        rows = [(port["name"], port["role"], port["state"], port["cost"]) for port in info["ports"]]
+        return f"Bridge {info['bridge_id']}, {root}\n\n" + _table(("Port", "Role", "State", "Cost"), rows)
+
     async def show_vlan(self):
         """
         Show the ports of each VLAN
@@ -168,9 +193,11 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
     :param ports: initial switch ports
     """
 
-    def __init__(self, name, node_id, project, manager, console=None, console_type=None, ports=None):
+    def __init__(self, name, node_id, project, manager, console=None, console_type=None, ports=None, stp=False):
 
         super().__init__(name, node_id, project, manager, console=console, console_type=console_type or "none")
+        # spanning tree protocol: blocks the ports that would make a loop, off like on the historical ESW
+        self._stp = bool(stp)
         # With ``console_type="none"`` (the default) BaseNode reserves no console port;
         # with ``telnet`` the port serves the switch's command shell.
         self._console_server = None
@@ -266,9 +293,42 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             "ports_mapping": self._ports_mapping,
             "console": self.console,
             "console_type": self.console_type,
+            "stp": self._stp,
             # The switch is always-on once created (a kernel bridge), like the ESW.
             "status": "started",
         }
+
+    @property
+    def stp(self):
+        """
+        :returns: True if the spanning tree protocol is enabled
+        """
+
+        return self._stp
+
+    async def set_stp(self, enabled):
+        """
+        Enables or disables the spanning tree protocol, also on a running switch.
+
+        :param enabled: True to enable it
+        """
+
+        self._stp = bool(enabled)
+        if self._bridge_created:
+            await self._ubridge_send(f'brctl stp "{self._bridge_name}" {"on" if self._stp else "off"}')
+            mask = _GROUP_FWD_MASK_STP if self._stp else _GROUP_FWD_MASK_TRANSPARENT
+            for interface in [*self._tap_by_port.values(), *self._kernel_ports.values()]:
+                # a port that is not joined yet (deferred link) gets its mask when it joins
+                with contextlib.suppress(UbridgeError):
+                    await self._ubridge_send(f'brctl setportgroupfwd "{self._bridge_name}" "{interface}" {mask}')
+
+    async def _apply_port_stp(self, interface):
+        """
+        Lets a port that has just joined the bridge take part in the spanning tree.
+        """
+
+        if self._stp:
+            await self._ubridge_send(f'brctl setportgroupfwd "{self._bridge_name}" "{interface}" {_GROUP_FWD_MASK_STP}')
 
     def link_state(self, port_number):
         """
@@ -293,6 +353,63 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
                 return "connected" if f.read().strip() == "1" else "down"
         except OSError:
             return "down"
+
+    def stp_info(self):
+        """
+        Reads the spanning tree state of the kernel bridge.
+
+        :returns: None if the protocol is disabled, otherwise a dictionary with the keys bridge_id, root_id,
+                  root_path_cost, is_root and ports (name, role, state and cost of each port)
+        """
+
+        self._check_bridge()
+        if not self._stp:
+            return None
+        bridge = f"{_SYSFS_NET}/{self._bridge_name}"
+
+        def read(path):
+            with open(path) as f:
+                return f.read().strip()
+
+        ports = {tap: number for number, tap in self._tap_by_port.items()}
+        ports.update({anchor: number for number, anchor in self._kernel_ports.items()})
+        try:
+            bridge_id = read(f"{bridge}/bridge/bridge_id")
+            root_id = read(f"{bridge}/bridge/root_id")
+            root_port = int(read(f"{bridge}/bridge/root_port"))
+            root_path_cost = int(read(f"{bridge}/bridge/root_path_cost"))
+            infos = []
+            for interface in os.listdir(f"{bridge}/brif"):
+                number = ports.get(interface)
+                if number is None:
+                    continue  # not a port of this switch, such as a cascade link
+                kernel_port = int(read(f"{bridge}/brif/{interface}/port_no"), 16)
+                state = _STP_PORT_STATES.get(int(read(f"{bridge}/brif/{interface}/state")), "unknown")
+                if kernel_port == root_port:
+                    role = "root"
+                elif state == "blocking":
+                    role = "alternate"
+                else:
+                    role = "designated"
+                infos.append(
+                    {
+                        "port_number": number,
+                        "name": self._port_settings(number)["name"],
+                        "role": role,
+                        "state": state,
+                        "cost": int(read(f"{bridge}/brif/{interface}/path_cost")),
+                    }
+                )
+        except (OSError, ValueError) as e:
+            raise NodeError(f"Cannot read the spanning tree state: {e}")
+        infos.sort(key=lambda port: port["port_number"])
+        return {
+            "bridge_id": bridge_id,
+            "root_id": root_id,
+            "root_path_cost": root_path_cost,
+            "is_root": bridge_id == root_id,
+            "ports": infos,
+        }
 
     def is_running_for_console(self):
         """
@@ -464,6 +581,8 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         # ``brctl create`` leaves the bridge DOWN; bring it UP so it forwards.
         await self._ubridge_send(f'link set "{self._bridge_name}" up')
         await self._ubridge_send(f'brctl vlanfiltering "{self._bridge_name}" on')
+        if self._stp:
+            await self._ubridge_send(f'brctl stp "{self._bridge_name}" on')
         self._bridge_created = True
         await self._apply_bridge_proto_if_needed()
 
@@ -614,6 +733,7 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         await self._ubridge_send(f'bridge add_nio_tap {ubridge_bridge} "{tap}"')
         # enslave the same TAP to the kernel bridge (the cloud.py::_add_linux_ethernet move)
         await self._ubridge_send(f'brctl addif "{self._bridge_name}" "{tap}"')
+        await self._apply_port_stp(tap)
         # VLAN membership for this port's access/trunk/qinq mode
         await self._apply_port_vlan(port_settings, tap)
         # GNS3 link endpoint
@@ -721,6 +841,7 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             return
         try:
             await self._ubridge_send(f'brctl addif "{self._bridge_name}" "{anchor}"')
+            await self._apply_port_stp(anchor)
             await self._apply_port_vlan(port_settings, anchor)
             await self._kernel_attach(anchor, nio)
             await self._set_adapter_carrier(0, not nio.suspend, port_number)

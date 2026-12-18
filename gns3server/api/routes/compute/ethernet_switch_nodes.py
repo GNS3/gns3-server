@@ -78,6 +78,7 @@ async def create_ethernet_switch(project_id: UUID, node_data: schemas.EthernetSw
         console_type=data.get("console_type"),
         node_type="ethernet_switch",
         ports=data.get("ports_mapping"),
+        stp=data.get("stp", False),
     )
     node.usage = data.get("usage", "")
     return node.asdict()
@@ -130,6 +131,8 @@ async def update_ethernet_switch(
             # never applied.
             node.ports_mapping = previous_mapping
             raise
+    if "stp" in data:
+        await node.set_stp(data["stp"])
     if "console_type" in data:
         node.console_type = data["console_type"]
         await node.apply_console()

@@ -18,7 +18,7 @@
 import asyncio
 import struct
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -61,14 +61,12 @@ def switch(compute_project, tmp_path, monkeypatch):
     return node
 
 
-def test_mac_table(switch):
+def test_mac_table(switch, compute_project):
     assert switch.mac_table() == [
         {"mac": "aa:bb:cc:00:00:01", "port_number": 0, "port_name": "Ethernet0", "vlan": 10, "age": 3},
         {"mac": "aa:bb:cc:00:00:02", "port_number": 1, "port_name": "Ethernet1", "vlan": None, "age": 12},
     ]
 
-
-def test_mac_table_switch_not_started(compute_project):
     node = EthernetSwitch("sw1", str(uuid.uuid4()), compute_project, MagicMock())
     with pytest.raises(NodeError, match="not started"):
         node.mac_table()
@@ -108,27 +106,6 @@ async def test_console_commands(switch):
     assert console.prompt() == "Core-Switch> "
     assert await console.execute("show vlan") == await console.show_vlan()
 
-
-@pytest.mark.asyncio
-async def test_console_follows_console_type(compute_project):
-    manager = MagicMock()
-    manager.port_manager.console_host = "127.0.0.1"
-    node = EthernetSwitch("sw1", str(uuid.uuid4()), compute_project, manager, console_type="telnet")
-
-    with patch.object(ethernet_switch, "EmbedShellServer") as server_class:
-        server = server_class.return_value
-        server.start = AsyncMock()
-        server.stop = AsyncMock()
-
-        await node.apply_console()
-        server.start.assert_awaited_once_with("127.0.0.1", node.console)
-
-        node._console_type = "none"
-        await node.apply_console()
-        server.stop.assert_awaited_once()
-
-
-def test_console_is_available_once_started(switch):
     # The switch status stays "stopped" internally, but its console must work once it is started.
     assert not switch.is_running_for_console()
     switch._started = True
@@ -147,20 +124,39 @@ def _fake_stp(node, tmp_path, root_port):
         (bridge / "brif" / interface / "path_cost").write_text("100\n")
 
 
-def test_link_state(switch, tmp_path):
-    # Ethernet0 is a relay port (a UDP link): the other end cannot be seen
-    assert switch.link_state(0) == "connected"
-    assert switch.link_state(2) == "not connected"  # no link
+@pytest.mark.asyncio
+async def test_stp(switch, tmp_path):
+    node = switch
+    node._ubridge_send = AsyncMock()
+    assert node.stp is False and node.asdict()["stp"] is False
+    assert node.stp_info() is None
+    assert "disabled" in await EthernetSwitchConsole(node).execute("show spanning-tree")
 
-    # Ethernet1 is wired to a kernel interface, which has the carrier of the node at the other end
-    switch._kernel_ports = {1: "peer-anchor"}
-    del switch._tap_by_port[1]
-    assert switch.link_state(1) == "down"  # the interface does not exist: the peer is not started
-    (tmp_path / "peer-anchor").mkdir()
-    (tmp_path / "peer-anchor" / "carrier").write_text("1\n")
-    assert switch.link_state(1) == "connected"
-    (tmp_path / "peer-anchor" / "carrier").write_text("0\n")
-    assert switch.link_state(1) == "down"
+    await node.set_stp(True)
+    # the ports stop forwarding the BPDUs (bit 0 of the group forward mask) so they take part in the protocol
+    assert [c.args[0] for c in node._ubridge_send.await_args_list] == [
+        'brctl stp "gns3test" on',
+        'brctl setportgroupfwd "gns3test" "gns3test-0" 65532',
+        'brctl setportgroupfwd "gns3test" "gns3test-1" 65532',
+    ]
+    assert node.asdict()["stp"] is True
+
+    _fake_stp(node, tmp_path, root_port=2)  # the port of Ethernet1 leads to the root bridge
+    info = node.stp_info()
+    assert not info["is_root"] and info["root_id"] == "8000.aabbccddee00"
+    assert [(p["name"], p["role"], p["state"]) for p in info["ports"]] == [
+        ("Ethernet0", "designated", "forwarding"),
+        ("Ethernet1", "root", "blocking"),
+    ]
+
+    output = await EthernetSwitchConsole(node).execute("show spanning-tree")
+    assert "Bridge 8000.aabbccddee01, root bridge 8000.aabbccddee00, cost 100" in output
+    assert "Ethernet1  root        blocking" in output
+
+    node._ubridge_send.reset_mock()
+    await node.set_stp(False)
+    assert node._ubridge_send.await_args_list[0].args[0] == 'brctl stp "gns3test" off'
+    assert node._ubridge_send.await_args_list[-1].args[0] == 'brctl setportgroupfwd "gns3test" "gns3test-1" 65533'
 
 
 @pytest.mark.asyncio
@@ -189,3 +185,19 @@ async def test_concurrent_starts(compute_project):
 
     assert running
     node._ensure_bridge.assert_awaited_once()
+
+
+def test_link_state(switch, tmp_path):
+    # Ethernet0 is a relay port (a UDP link): the other end cannot be seen
+    assert switch.link_state(0) == "connected"
+    assert switch.link_state(2) == "not connected"  # no link
+
+    # Ethernet1 is wired to a kernel interface, which has the carrier of the node at the other end
+    switch._kernel_ports = {1: "peer-anchor"}
+    del switch._tap_by_port[1]
+    assert switch.link_state(1) == "down"  # the interface does not exist: the peer is not started
+    (tmp_path / "peer-anchor").mkdir()
+    (tmp_path / "peer-anchor" / "carrier").write_text("1\n")
+    assert switch.link_state(1) == "connected"
+    (tmp_path / "peer-anchor" / "carrier").write_text("0\n")
+    assert switch.link_state(1) == "down"

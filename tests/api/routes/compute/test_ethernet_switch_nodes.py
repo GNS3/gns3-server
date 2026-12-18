@@ -94,6 +94,30 @@ class TestEthernetSwitchNodesRoutes:
             ]
         )
 
+    async def test_ethernet_switch_stp(
+        self, app: FastAPI, compute_client: AsyncClient, compute_project: Project
+    ) -> None:
+
+        response = await compute_client.post(
+            app.url_path_for("compute:create_ethernet_switch", project_id=compute_project.id),
+            json={"name": "Switch STP", "stp": True},
+        )
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["stp"] is True
+        node = compute_project.get_node(response.json()["node_id"])
+        node._ubridge_send.assert_any_call(f'brctl stp "{node._bridge_name}" on')
+
+        # it can be turned off on the running switch
+        response = await compute_client.put(
+            app.url_path_for(
+                "compute:update_ethernet_switch", project_id=compute_project.id, node_id=response.json()["node_id"]
+            ),
+            json={"stp": False},
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["stp"] is False
+        node._ubridge_send.assert_called_with(f'brctl stp "{node._bridge_name}" off')
+
     async def test_ethernet_switch_create_releases_a_leftover_bridge(
         self, app: FastAPI, compute_client: AsyncClient, compute_project: Project
     ) -> None:
