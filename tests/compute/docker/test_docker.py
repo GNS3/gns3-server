@@ -154,6 +154,36 @@ async def test_list_images():
 
 
 @pytest.mark.asyncio
+async def test_list_images_counts_containers():
+    """
+    containers_count is the number of containers on the compute (running or
+    stopped) created from the image: the daemon image list alone does not
+    reveal usage, so the container list is cross-referenced by image id.
+    """
+
+    images_response = [
+        {"RepoTags": ["nginx:latest"], "Id": "nginx-id", "Created": 1365714795, "Size": 100},
+        {"RepoTags": ["busybox:latest"], "Id": "busybox-id", "Created": 1365714795, "Size": 10},
+    ]
+    containers_response = [
+        {"Id": "c1", "ImageID": "nginx-id"},
+        {"Id": "c2", "ImageID": "nginx-id"},
+        {"Id": "c3", "ImageID": "busybox-id"},
+    ]
+
+    async def fake_query(method, path, **kwargs):
+        if path == "containers/json":
+            return containers_response
+        return images_response
+
+    with asyncio_patch("gns3server.compute.docker.Docker.query", side_effect=fake_query):
+        images = await Docker.instance().list_images()
+    by_tag = {image["image"]: image for image in images}
+    assert by_tag["nginx:latest"]["containers_count"] == 2
+    assert by_tag["busybox:latest"]["containers_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_list_images_created_fallback_to_oci_label():
     """
     Images built without a created timestamp (e.g. reproducible Ubuntu images)

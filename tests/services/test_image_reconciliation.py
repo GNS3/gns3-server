@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event, select, text
+from sqlalchemy import event, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from watchdog.events import FileDeletedEvent, FileModifiedEvent, FileMovedEvent
@@ -726,9 +726,66 @@ async def test_delete_preserves_replacement_created_while_waiting_for_lock(inven
                 with pytest.raises(ControllerError, match="changed"):
                     await delete_image(str(path), repository)
             else:
-                assert await repository.prune_images() == 0
+                report = await repository.prune_images()
+                assert report.deleted == []
+                assert report.skipped == ["image.qcow2"]
     assert path.read_bytes() == replacement
     assert (await rows(inventory))[0]["image_id"] == replacement_id
+
+
+async def test_prune_confirmation_binds_to_contents_not_just_ids(inventory, config):
+    """The confirmed set pins exact contents: a row that changed after the
+    preview — same id, different checksum — is left untouched, and a
+    reused id cannot ride on a stale confirmation."""
+    path = image_file(config)
+    await scan(inventory)
+    original = (await rows(inventory))[0]
+    replacement = QCOW + b"replaced after the preview"
+    path.write_bytes(replacement)
+    async with AsyncSession(inventory.engine) as session:
+        await session.execute(
+            update(Image)
+            .where(Image.image_id == original["image_id"])
+            .values(checksum=hashlib.md5(replacement, usedforsecurity=False).hexdigest())
+        )
+        await session.commit()
+    confirmed = frozenset({(original["image_id"], original["checksum"], original["file_fingerprint"])})
+    async with AsyncSession(inventory.engine, expire_on_commit=False) as session:
+        report = await ImagesRepository(session).prune_images(allowed_records=confirmed)
+    # the changed image is outside the confirmed set: silently left for the
+    # next preview, not reported as skipped
+    assert report.deleted == []
+    assert report.skipped == []
+    assert path.read_bytes() == replacement
+    assert (await rows(inventory))[0]["image_id"] == original["image_id"]
+
+
+async def test_prune_purges_stale_legacy_rows_without_inflating_bytes(inventory, config):
+    """A legacy row answered by a bare relative filename (as old catalogs
+    stored them) is refreshed by primary key, so the run stays deterministic
+    where a path-spelling lookup could be ambiguous; only a really removed
+    file reports bytes freed."""
+    path = image_file(config)
+    await scan(inventory)
+    async with AsyncSession(inventory.engine) as session:
+        image = (await session.execute(select(Image))).scalar_one()
+        session.add(
+            Image(
+                filename="stale-legacy-row.qcow2",
+                path="stale-legacy-row.qcow2",
+                image_type="qemu",
+                image_size=image.image_size,
+                checksum=image.checksum,
+                checksum_algorithm="md5",
+            )
+        )
+        await session.commit()
+    async with AsyncSession(inventory.engine, expire_on_commit=False) as session:
+        report = await ImagesRepository(session).prune_images()
+    assert len(report.deleted) == 2
+    # only the real file was removed: the legacy row's path never existed
+    assert report.bytes_freed == len(QCOW)
+    assert await rows(inventory) == []
 
 
 async def upload_stream(inventory, config, stream, *, subdirectory, filename="router.qcow2"):

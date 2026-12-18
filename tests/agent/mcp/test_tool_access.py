@@ -180,7 +180,6 @@ TOOL_ENDPOINTS: dict[str, list[tuple[str, str]]] = {
     "image_get": [("GET", "/images/{image_path:path}")],
     "image_install": [("POST", "/images/install")],
     "image_delete": [("DELETE", "/images/{image_path:path}")],
-    "image_prune": [("DELETE", "/images/prune")],
     "server_version": [("GET", "/version")],
     "server_statistics": [("GET", "/statistics")],
     "user_privileges": [("GET", "/access/users/me/privileges")],

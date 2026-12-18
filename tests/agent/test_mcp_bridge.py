@@ -66,7 +66,6 @@ def test_allowlist_excludes_administration_tools() -> None:
         "appliance_install",
         "image_list",
         "image_delete",
-        "image_prune",
         "server_version",
         "server_statistics",
     }
