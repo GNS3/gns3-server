@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import asyncio
 import struct
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -146,24 +147,6 @@ def _fake_stp(node, tmp_path, root_port):
         (bridge / "brif" / interface / "path_cost").write_text("100\n")
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_link_state(switch, tmp_path):
     # Ethernet0 is a relay port (a UDP link): the other end cannot be seen
     assert switch.link_state(0) == "connected"
@@ -180,5 +163,29 @@ def test_link_state(switch, tmp_path):
     assert switch.link_state(1) == "down"
 
 
+@pytest.mark.asyncio
+async def test_concurrent_starts(compute_project):
+    # A second start must wait for the first, it would stop the uBridge of the first and lose its bridge.
+    node = EthernetSwitch("sw1", str(uuid.uuid4()), compute_project, MagicMock())
+    running = False
 
+    async def start_ubridge(*args):
+        nonlocal running
+        await asyncio.sleep(0.05)
+        running = True
 
+    async def stop_ubridge():
+        nonlocal running
+        running = False
+
+    node._start_ubridge = start_ubridge
+    node._stop_ubridge = stop_ubridge
+    node._ensure_bridge = AsyncMock()
+    node.apply_console = AsyncMock()
+    node._ubridge_hypervisor = MagicMock()
+    node._ubridge_hypervisor.is_running = lambda: running
+
+    await asyncio.gather(node.start(), node.start(), node.start())
+
+    assert running
+    node._ensure_bridge.assert_awaited_once()

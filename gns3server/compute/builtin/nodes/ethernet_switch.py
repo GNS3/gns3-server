@@ -37,6 +37,7 @@ be the switch). ESW ``access``/``dot1q``/``qinq`` port modes are composed from
 the ``brctl`` VLAN primitives here -- see ``_apply_port_vlan``.
 """
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -66,7 +67,6 @@ _SYSFS_NET = "/sys/class/net"
 
 # One entry of a bridge's ``brforward`` file (struct __fdb_entry in <linux/if_bridge.h>)
 _FDB_ENTRY_SIZE = 16
-
 
 
 def _table(headers, rows):
@@ -192,6 +192,9 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         # report "started" (always-on, like the ESW) while ``duplicate_node`` still
         # sees status "stopped" and refuses only genuinely running stateful nodes.
         self._started = False
+        # Every link added to the switch starts it, and a project opening adds several at once: two starts
+        # must not overlap, the second would stop the uBridge of the first and take its bridge with it.
+        self._start_lock = asyncio.Lock()
 
         if ports is None:
             # 8 access ports in VLAN 1 by default, matching the historical ESW.
@@ -380,25 +383,26 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         re-wire any ports already bound before a restart.
         """
 
-        if not self._started:
-            if self._ubridge_hypervisor and self._ubridge_hypervisor.is_running():
-                await self._stop_ubridge()
-            await self._start_ubridge(self._ubridge_require_privileged_access)
-            # A fresh uBridge process: the tc capabilities must be probed again.
-            self._ubridge_tc_caps = None
-            await self._ensure_bridge()
-            for port_number in self._nios:
-                if self._nios[port_number]:
-                    try:
-                        if isinstance(self._nios[port_number], NIOAnchor):
-                            await self._add_kernel_port(self._nios[port_number], port_number)
-                        else:
-                            await self._add_ubridge_connection(self._nios[port_number], port_number)
-                    except (UbridgeError, NodeError) as e:
-                        self._started = False
-                        raise e
-            self._started = True
-            await self.apply_console()
+        async with self._start_lock:
+            if not self._started:
+                if self._ubridge_hypervisor and self._ubridge_hypervisor.is_running():
+                    await self._stop_ubridge()
+                await self._start_ubridge(self._ubridge_require_privileged_access)
+                # A fresh uBridge process: the tc capabilities must be probed again.
+                self._ubridge_tc_caps = None
+                await self._ensure_bridge()
+                for port_number in self._nios:
+                    if self._nios[port_number]:
+                        try:
+                            if isinstance(self._nios[port_number], NIOAnchor):
+                                await self._add_kernel_port(self._nios[port_number], port_number)
+                            else:
+                                await self._add_ubridge_connection(self._nios[port_number], port_number)
+                        except (UbridgeError, NodeError) as e:
+                            self._started = False
+                            raise e
+                self._started = True
+                await self.apply_console()
 
     async def apply_console(self):
         """
