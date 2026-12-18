@@ -133,3 +133,44 @@ class ImageInstallResult(BaseModel):
 
     created: List[ImageInstallCreated]
     skipped: List[ImageInstallSkipped]
+
+
+class ImagePruneCandidate(BaseModel):
+    """
+    An image that pruning would delete.
+    """
+
+    filename: str = Field(..., description="Image filename")
+    path: str = Field(..., description="Image path")
+    image_size: int = Field(..., description="Image size in bytes")
+
+
+class ImagePrunePreview(BaseModel):
+    """
+    The candidate list returned by the prune preview, together with the
+    one-time token that executes the prune.
+    """
+
+    images: List[ImagePruneCandidate] = Field(..., description="Images that pruning would delete")
+    prune_token: str = Field(..., description="One-time token required by the prune endpoint")
+    expires_at: datetime = Field(..., description="UTC time when the prune token expires")
+
+
+class ImagePruneRequest(BaseModel):
+    """
+    Body of the prune endpoint: the token minted by the preview.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    prune_token: str = Field(..., description="Token returned by the prune preview endpoint")
+
+
+class ImagePruneResult(BaseModel):
+    """
+    Report of an executed prune.
+    """
+
+    deleted: List[ImagePruneCandidate] = Field(..., description="Images that were deleted")
+    skipped: List[str] = Field(default_factory=list, description="Confirmed images that were not prunable anymore")
+    bytes_freed: int = Field(..., description="Total size in bytes of the deleted images")

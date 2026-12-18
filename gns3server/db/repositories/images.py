@@ -18,12 +18,13 @@
 import asyncio
 import logging
 import os
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Callable, List, Optional, cast
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, MultipleResultsFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import gns3server.db.models as models
@@ -32,6 +33,29 @@ from gns3server.utils.image_inventory import fingerprint, image_lock, normalized
 from .base import BaseRepository
 
 log = logging.getLogger(__name__)
+
+
+@dataclass
+class PruneCandidate:
+    """An image that pruning would delete."""
+
+    image_id: int
+    filename: str
+    path: str
+    image_size: int
+    checksum: Optional[str] = None
+    file_fingerprint: Optional[str] = None
+
+
+@dataclass
+class PruneReport:
+    """Outcome of a prune run."""
+
+    deleted: list[PruneCandidate] = field(default_factory=list)
+    # confirmed candidates that could not be pruned anymore (a template or
+    # project started using them, or the image changed concurrently)
+    skipped: list[str] = field(default_factory=list)
+    bytes_freed: int = 0
 
 
 class ImagesRepository(BaseRepository):
@@ -196,8 +220,6 @@ class ImagesRepository(BaseRepository):
                         if normalized_path(candidate.path) == normalized_path(info["path"])
                     ]
                     if len(aliases) > 1:
-                        from sqlalchemy.exc import MultipleResultsFound
-
                         raise MultipleResultsFound("Ambiguous image path aliases; manual review required")
                     if aliases:
                         image = aliases[0]
@@ -248,45 +270,134 @@ class ImagesRepository(BaseRepository):
         await self._db_session.commit()
         return cast(CursorResult, result).rowcount > 0
 
-    async def prune_images(self, skip_images: Optional[list[str]] = None, is_in_use: Optional[Callable] = None) -> int:
+    async def get_prunable_images(
+        self, skip_images: Optional[list[str]] = None, is_in_use: Optional[Callable] = None
+    ) -> list[PruneCandidate]:
         """
-        Prune images not attached to any template.
+        List the images that pruning would delete: not attached to any
+        template, not in the skip list, and not referenced by any project.
         """
 
         query = select(models.Image).filter(~models.Image.templates.any())
         result = await self._db_session.execute(query)
         # Snapshot scalar values; commits can expire ORM instances.
         images = [
-            (image.image_id, image.filename, image.path, image.checksum, image.file_fingerprint)
+            (
+                image.image_id,
+                str(image.filename),
+                image.path,
+                cast(Optional[str], image.checksum),
+                cast(Optional[str], image.file_fingerprint),
+                int(image.image_size or 0),
+            )
             for image in result.scalars().all()
         ]
-        images_deleted = 0
+        candidates = []
+        for image_id, filename, path, checksum, file_fingerprint, image_size in images:
+            if skip_images and filename in skip_images:
+                continue
+            if is_in_use and is_in_use(filename):
+                continue
+            candidates.append(
+                PruneCandidate(
+                    image_id=image_id,
+                    filename=filename,
+                    path=path,
+                    image_size=image_size,
+                    checksum=checksum,
+                    file_fingerprint=file_fingerprint,
+                )
+            )
+        return candidates
+
+    async def prune_images(
+        self,
+        skip_images: Optional[list[str]] = None,
+        is_in_use: Optional[Callable] = None,
+        allowed_records: Optional[frozenset[tuple[int, Optional[str], Optional[str]]]] = None,
+    ) -> PruneReport:
+        """
+        Prune images not attached to any template.
+
+        When allowed_records is given, only those images are considered:
+        the (image id, checksum, file fingerprint) set confirmed by a prune
+        preview. Anything that became prunable since the preview — or whose
+        contents changed, including a row reusing a deleted image's id —
+        is left untouched. Every candidate is re-checked before deletion,
+        so images that gained a template or a project reference in the
+        meantime are skipped.
+        """
+
+        query = select(models.Image).filter(~models.Image.templates.any())
+        result = await self._db_session.execute(query)
+        # Snapshot scalar values; commits can expire ORM instances.
+        images = [
+            (
+                image.image_id,
+                str(image.filename),
+                image.path,
+                cast(Optional[str], image.checksum),
+                cast(Optional[str], image.file_fingerprint),
+                int(image.image_size or 0),
+            )
+            for image in result.scalars().all()
+        ]
+        report = PruneReport()
         errors = []
-        for image_id, filename, path, checksum, file_fingerprint in images:
+        for image_id, filename, path, checksum, file_fingerprint, image_size in images:
+            if allowed_records is not None and (image_id, checksum, file_fingerprint) not in allowed_records:
+                continue
             if skip_images and filename in skip_images:
                 continue
             async with image_lock(path):
-                current = await self.get_image(path, refresh=True)
-                if current is None or (current.image_id, current.checksum, current.file_fingerprint) != (
+                # refresh by primary key: a path spelling lookup can be
+                # ambiguous (legacy relative rows), an id never is
+                current = (
+                    await self._db_session.execute(
+                        select(models.Image)
+                        .where(models.Image.image_id == image_id)
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one_or_none()
+                if current is None or (
+                    current.image_id,
+                    cast(Optional[str], current.checksum),
+                    cast(Optional[str], current.file_fingerprint),
+                ) != (
                     image_id,
                     checksum,
                     file_fingerprint,
                 ):
+                    report.skipped.append(filename)
                     continue  # A concurrent request removed or replaced this image.
                 if await self.get_image_templates(image_id) or (is_in_use and is_in_use(filename)):
+                    report.skipped.append(filename)
                     continue
+                file_removed = False
                 try:
                     os.remove(path)
+                    file_removed = True
                 except FileNotFoundError:
-                    pass
+                    pass  # nothing to free: only the stale row is removed
                 except OSError as e:
                     errors.append(f"{path}: {e}")
                     continue
                 if await self.delete_image_exact(image_id):
-                    images_deleted += 1
-        log.info(f"{images_deleted} image(s) have been deleted")
+                    report.deleted.append(
+                        PruneCandidate(
+                            image_id=image_id,
+                            filename=filename,
+                            path=path,
+                            image_size=image_size,
+                            checksum=checksum,
+                            file_fingerprint=file_fingerprint,
+                        )
+                    )
+                    if file_removed:
+                        report.bytes_freed += image_size
+        log.info(f"{len(report.deleted)} image(s) have been deleted")
         if errors:
             from gns3server.controller.controller_error import ControllerError
 
             raise ControllerError("Could not delete image files: " + "; ".join(errors))
-        return images_deleted
+        return report

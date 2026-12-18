@@ -22,6 +22,7 @@ import logging
 import os
 import tempfile
 import urllib.parse
+from datetime import UTC, datetime, timedelta
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -50,6 +51,7 @@ from gns3server.schemas.controller.images import (
     ImageCompatibilityCatalog,
     ImageCompatibilityRequest,
 )
+from gns3server.services import image_prune_token_store
 from gns3server.services.image_reconciliation import get_image_reconciliation_service
 from gns3server.utils.image_inventory import (
     ImageLockBusy,
@@ -306,16 +308,20 @@ async def upload_image(
     return image
 
 
-@router.delete(
-    "/prune", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(has_privilege("Image.Allocate"))]
+@router.post(
+    "/prune/preview",
+    response_model=schemas.ImagePrunePreview,
+    dependencies=[Depends(has_privilege("Image.Allocate"))],
 )
-async def prune_images(
+async def prune_images_preview(
     images_repo: ImagesRepository = Depends(get_repository(ImagesRepository)),
-) -> None:
+) -> schemas.ImagePrunePreview:
     """
-    Prune images not attached to any template.
+    List the images that pruning would delete and mint the one-time token
+    required to execute the prune.
 
-    Images referenced by a node in any project (opened or closed) are kept.
+    Images attached to a template and images referenced by a node in any
+    project (opened or closed) are excluded.
 
     Required privilege: Image.Allocate
     """
@@ -324,8 +330,68 @@ async def prune_images(
     # a single pass over all projects' node properties protects every
     # referenced file name at once
     referenced_filenames = Controller.instance().collect_referenced_image_filenames()
-    await images_repo.prune_images(
+    candidates = await images_repo.get_prunable_images(
         list(skip_images) + list(referenced_filenames), is_in_use=Controller.instance().find_projects_using_image
+    )
+    # bind the confirmation to exact contents, not row ids alone: a reused
+    # id or a replaced file must never ride on a stale token
+    prune_token = image_prune_token_store.mint(
+        [(candidate.image_id, candidate.checksum, candidate.file_fingerprint) for candidate in candidates]
+    )
+    return schemas.ImagePrunePreview(
+        images=[
+            schemas.ImagePruneCandidate(
+                filename=candidate.filename, path=candidate.path, image_size=candidate.image_size
+            )
+            for candidate in candidates
+        ],
+        prune_token=prune_token,
+        expires_at=datetime.now(UTC) + timedelta(seconds=image_prune_token_store.ttl),
+    )
+
+
+@router.delete(
+    "/prune", response_model=schemas.ImagePruneResult, dependencies=[Depends(has_privilege("Image.Allocate"))]
+)
+async def prune_images(
+    prune_request: schemas.ImagePruneRequest,
+    images_repo: ImagesRepository = Depends(get_repository(ImagesRepository)),
+) -> schemas.ImagePruneResult:
+    """
+    Delete the images confirmed by a prune preview.
+
+    Requires the one-time token returned by POST /v3/images/prune/preview;
+    a missing, expired or already-used token is rejected. Only the images
+    from the confirmed preview are considered, and each one is re-checked
+    before deletion: an image that gained a template or a project
+    reference — or whose contents changed — in the meantime is skipped,
+    not deleted.
+
+    Required privilege: Image.Allocate
+    """
+
+    confirmed = image_prune_token_store.consume(prune_request.prune_token)
+    if confirmed is None:
+        raise ControllerError(
+            "Invalid, expired or already-used prune token. "
+            "Call POST /v3/images/prune/preview to review the candidates and get a new token"
+        )
+    skip_images = get_builtin_disks()
+    referenced_filenames = Controller.instance().collect_referenced_image_filenames()
+    report = await images_repo.prune_images(
+        list(skip_images) + list(referenced_filenames),
+        is_in_use=Controller.instance().find_projects_using_image,
+        allowed_records=confirmed.image_records,
+    )
+    return schemas.ImagePruneResult(
+        deleted=[
+            schemas.ImagePruneCandidate(
+                filename=candidate.filename, path=candidate.path, image_size=candidate.image_size
+            )
+            for candidate in report.deleted
+        ],
+        skipped=report.skipped,
+        bytes_freed=report.bytes_freed,
     )
 
 
