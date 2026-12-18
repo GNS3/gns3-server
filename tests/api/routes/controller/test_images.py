@@ -543,6 +543,60 @@ class TestImageRoutes:
         assert response.status_code == status.HTTP_409_CONFLICT
         assert os.path.exists(image_path)
 
+    async def test_image_usage_fields(
+        self, app: FastAPI, client: AsyncClient, controller: Controller, db_session: AsyncSession, tmpdir: str
+    ) -> None:
+        """
+        The image list and single-image endpoints report how many templates
+        use an image and whether any project references it.
+        """
+
+        images_repo = ImagesRepository(db_session)
+        templates_repo = TemplatesRepository(db_session)
+        image_path = os.path.join(tmpdir, "badged.qcow2")
+        with open(image_path, "wb+") as f:
+            f.write(b"\x42\x42\x42\x42")
+        await images_repo.add_image("badged.qcow2", "qemu", 42, image_path, "e342eb86c1229b6c154367a5476969b5", "md5")
+
+        response = await client.get(app.url_path_for("get_images"))
+        assert response.status_code == status.HTTP_200_OK
+        entries = {image["filename"]: image for image in response.json()}
+        assert entries["badged.qcow2"]["templates_count"] == 0
+        assert entries["badged.qcow2"]["used_by_projects"] is False
+
+        template = await templates_repo.create_template("qemu", {"name": "Badging template"})
+        image_in_db = await images_repo.get_image(image_path)
+        assert image_in_db is not None
+        await templates_repo.add_image_to_template(template.template_id, image_in_db)
+
+        badged_project = await self._add_closed_project_with_node(
+            controller,
+            "Badged",
+            {
+                "node_id": str(uuid.uuid4()),
+                "node_type": "qemu",
+                "compute_id": "local",
+                "name": "n1",
+                "properties": {"hda_disk_image_backing_file": "badged.qcow2"},
+            },
+        )
+
+        response = await client.get(app.url_path_for("get_images"))
+        entries = {image["filename"]: image for image in response.json()}
+        assert entries["badged.qcow2"]["templates_count"] == 1
+        assert entries["badged.qcow2"]["used_by_projects"] is True
+
+        response = await client.get(app.url_path_for("get_image", image_path="badged.qcow2"))
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["templates_count"] == 1
+        assert response.json()["used_by_projects"] is True
+
+        # clean up: later tests in this file count templates and images
+        await templates_repo.delete_template(template.template_id)
+        controller.remove_project(badged_project)
+        response = await client.delete(app.url_path_for("delete_image", image_path="badged.qcow2"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+
     async def test_image_upload_create_appliance(
         self, app: FastAPI, client: AsyncClient, db_session: AsyncSession, controller: Controller
     ) -> None:

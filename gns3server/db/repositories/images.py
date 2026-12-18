@@ -26,6 +26,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 import gns3server.db.models as models
 from gns3server.utils.image_inventory import fingerprint, image_lock, normalized_path
@@ -120,6 +121,9 @@ class ImagesRepository(BaseRepository):
             query = query.where(models.Image.availability == availability)
         if name is not None:
             query = query.where(models.Image.filename == name)
+        # eager-load the template association: the list endpoint reports
+        # templates_count, and lazy loading is not allowed on async sessions
+        query = query.options(selectinload(models.Image.templates))
         result = await self._db_session.execute(query)
         return list(result.scalars().all())
 

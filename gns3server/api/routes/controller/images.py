@@ -199,7 +199,7 @@ async def get_images(
     image_type: Optional[schemas.ImageType] = None,
     availability: Optional[Literal["unknown", "available", "missing", "unavailable", "invalid"]] = None,
     name: Optional[str] = Query(None, description="Return only images whose filename exactly matches (case-sensitive)"),
-) -> List[models.Image]:
+) -> List[schemas.Image]:
     """
     Return all images.
 
@@ -209,7 +209,16 @@ async def get_images(
     - name: Exact, case-sensitive match on the image filename.
     """
 
-    return await images_repo.get_images(image_type, availability, name)
+    images = await images_repo.get_images(image_type, availability, name)
+    # one pass over all projects' node properties tells which files are in use
+    referenced_filenames = Controller.instance().collect_referenced_image_filenames()
+    result = []
+    for image in images:
+        image_schema = schemas.Image.model_validate(image)
+        image_schema.templates_count = len(image.templates)
+        image_schema.used_by_projects = image.filename in referenced_filenames
+        result.append(image_schema)
+    return result
 
 
 @router.post(
@@ -453,7 +462,7 @@ async def install_images(
 async def get_image(
     image_path: str,
     images_repo: ImagesRepository = Depends(get_repository(ImagesRepository)),
-) -> models.Image:
+) -> schemas.Image:
     """
     Return an image.
 
@@ -469,7 +478,10 @@ async def get_image(
         )
     if not image:
         raise ControllerNotFoundError(f"Image '{image_path}' not found")
-    return image
+    image_schema = schemas.Image.model_validate(image)
+    image_schema.templates_count = len(await images_repo.get_image_templates(image.image_id))
+    image_schema.used_by_projects = bool(Controller.instance().find_projects_using_image(image.filename))
+    return image_schema
 
 
 @router.delete(
