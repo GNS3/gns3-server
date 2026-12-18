@@ -181,7 +181,7 @@ async def test_cancelled_browser_bridge_releases_console_for_export(console_type
     listener = await proxy.start("127.0.0.1", 0)
     port = listener.sockets[0].getsockname()[1] if console_type == "telnet" else listener.get_port()
     node = SimpleNamespace(
-        status="started",
+        is_running_for_console=lambda: True,
         name="ASAv",
         _console_type=console_type,
         console=port,

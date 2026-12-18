@@ -22,6 +22,7 @@ import posixpath
 import re
 import socket
 import textwrap
+import uuid
 
 
 def force_unix_path(path):
@@ -49,6 +50,23 @@ def int_to_macaddress(integer):
     Convert an integer to a mac address
     """
     return ":".join(textwrap.wrap(f"{integer:012x}", width=2))
+
+
+def switch_port_mac(node_id, port_number):
+    """
+    The burned-in address of a port of the built-in Ethernet switch. The kernel gives the interfaces
+    behind the ports random addresses that change on every start, so the switch has its own: stable,
+    locally administered and consecutive, like the addresses of a real switch.
+
+    :param node_id: ID of the switch
+    :param port_number: number of the port
+    :returns: the address as aa:bb:cc:dd:ee:ff
+    """
+
+    base = int.from_bytes(uuid.UUID(str(node_id)).bytes[:6], "big")
+    base = (base & 0xFFFFFFFFFF00) | 0x020000000000  # the last byte is for the ports, locally administered
+    base &= ~0x010000000000  # unicast
+    return int_to_macaddress((base + port_number + 1) & 0xFFFFFFFFFFFF)
 
 
 def parse_version(version):
