@@ -202,10 +202,16 @@ async def delete_compute(
     await rbac_repo.delete_all_ace_starting_with_path(f"/computes/{compute_id}")
 
 
-@router.get("/{compute_id}/docker/images", response_model=List[schemas.ComputeDockerImage])
+@router.get(
+    "/{compute_id}/docker/images",
+    response_model=List[schemas.ComputeDockerImage],
+    dependencies=[Depends(has_privilege("Compute.Audit"))],
+)
 async def docker_get_images(compute_id: Union[str, UUID]) -> List[schemas.ComputeDockerImage]:
     """
     Get Docker images from a compute.
+
+    Required privilege: Compute.Audit
     """
 
     compute = Controller.instance().get_compute(str(compute_id))

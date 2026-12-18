@@ -723,6 +723,8 @@ class TestComputePrivilegeEnforcement:
         assert response.status_code == status.HTTP_403_FORBIDDEN
         response = await client.get(app.url_path_for("get_compute", compute_id="local"), headers=headers)
         assert response.status_code == status.HTTP_403_FORBIDDEN
+        response = await client.get(app.url_path_for("docker_get_images", compute_id="local"), headers=headers)
+        assert response.status_code == status.HTTP_403_FORBIDDEN
         response = await client.post(app.url_path_for("connect_compute", compute_id="local"), headers=headers)
         assert response.status_code == status.HTTP_403_FORBIDDEN
         response = await client.post(app.url_path_for("disconnect_compute", compute_id="local"), headers=headers)
@@ -745,6 +747,15 @@ class TestComputePrivilegeEnforcement:
 
         response = await client.get(app.url_path_for("get_computes"), headers=headers)
         assert response.status_code == status.HTTP_200_OK
+        # the docker image list is also a Compute.Audit read route: the admin
+        # creates a compute, the Compute.Audit-only user lists its images
+        params = {"protocol": "http", "host": "localhost", "port": 84, "user": "julien", "password": "secure"}
+        response = await client.post(app.url_path_for("create_compute"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        compute_id = response.json()["compute_id"]
+        with asyncio_patch("gns3server.controller.compute.Compute.forward", return_value=[]):
+            response = await client.get(app.url_path_for("docker_get_images", compute_id=compute_id), headers=headers)
+            assert response.status_code == status.HTTP_200_OK
         response = await client.post(app.url_path_for("connect_compute", compute_id="local"), headers=headers)
         assert response.status_code == status.HTTP_403_FORBIDDEN
         response = await client.post(app.url_path_for("disconnect_compute", compute_id="local"), headers=headers)
