@@ -30,6 +30,7 @@ from gns3server.controller.node import Node
 from gns3server.controller.project import Project
 from gns3server.services.configurations.shared.node_lease import node_lease
 from gns3server.services.configurations.shared.safe_io import write_json
+from gns3server.utils import switch_port_mac
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
 
@@ -1591,3 +1592,20 @@ async def test_link_cleanup_and_map_edits_do_not_wait_for_a_running_lifecycle_ac
     finally:
         release.set()
         await task
+
+
+def test_ethernet_switch_ports_have_a_bia_mac_address(project, compute):
+    node = Node(
+        project,
+        compute,
+        "switch",
+        node_id=str(uuid.uuid4()),
+        node_type="ethernet_switch",
+        properties={
+            "ports_mapping": [{"name": "Ethernet0", "port_number": 0}, {"name": "Ethernet1", "port_number": 1}]
+        },
+    )
+    macs = [port.mac_address for port in node.ports]
+    assert macs == [switch_port_mac(node.id, 0), switch_port_mac(node.id, 1)]  # the address the console shows
+    assert int(macs[0].replace(":", ""), 16) + 1 == int(macs[1].replace(":", ""), 16)  # consecutive
+    assert int(macs[0][:2], 16) & 0b11 == 0b10  # locally administered, unicast

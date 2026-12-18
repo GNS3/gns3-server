@@ -288,8 +288,10 @@ async def test_show_interface(switch, tmp_path):
     switch._tap_by_port[0] = "gns3test-0"
     (tmp_path / "gns3test-0").symlink_to(tmp_path / "gns3test" / "brif" / "gns3test-0")
 
+    mac = switch.port_mac(0)
     assert await console.execute("show interface ethernet0") == (
         "Ethernet0 is connected\n"
+        f"  Hardware address is {mac} (bia {mac})\n"
         "  MTU 65521 bytes\n"
         "  Mode: access, VLAN 10\n"
         "  MAC addresses learned: 1\n"
@@ -297,7 +299,8 @@ async def test_show_interface(switch, tmp_path):
         "  Sent: 20 packets, 4000 bytes, 0 errors, 2 dropped\n"
     )
     assert await console.execute("show interface Ethernet2") == (
-        "Ethernet2 is not connected\n  Mode: qinq, VLAN 20, ethertype 0x8100\n  MAC addresses learned: 0\n"
+        f"Ethernet2 is not connected\n  Hardware address is {switch.port_mac(2)} (bia {switch.port_mac(2)})\n"
+        "  Mode: qinq, VLAN 20, ethertype 0x8100\n  MAC addresses learned: 0\n"
     )
     assert await console.execute("show interface nope") == "Unknown interface 'nope'\n"
     assert await console.execute("show interface") == "Usage: show interface <name>\n"

@@ -44,6 +44,7 @@ import os
 import struct
 
 from gns3server.compute.ubridge.ubridge_error import UbridgeError
+from gns3server.utils import switch_port_mac
 from gns3server.utils.asyncio.embed_shell import EmbedShell, EmbedShellServer, shell_command
 
 from ...base_node import BaseNode
@@ -362,7 +363,7 @@ class EthernetSwitchConsole(EmbedShell):
         """
 
         info = self._node.interface_info(name)
-        lines = [f"{info['name']} is {info['state']}"]
+        lines = [f"{info['name']} is {info['state']}", f"  Hardware address is {info['mac']} (bia {info['mac']})"]
         if info["mtu"]:
             lines.append(f"  MTU {info['mtu']} bytes")
         if info["description"]:
@@ -755,6 +756,18 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
             },
         )
 
+    def port_mac(self, port_number):
+        """
+        The burned-in address of a port. The kernel gives the interfaces behind the ports random
+        addresses that change on every start, so the switch has its own: stable, locally
+        administered and consecutive, like the addresses of a real switch.
+
+        :param port_number: number of the port
+        :returns: the address as aa:bb:cc:dd:ee:ff
+        """
+
+        return switch_port_mac(self.id, port_number)
+
     def interface_info(self, name):
         """
         Gathers what is known about one port of the switch.
@@ -770,6 +783,7 @@ class EthernetSwitch(KernelDatapathMixin, BaseNode):
         interface = self._tap_by_port.get(number) or self._kernel_ports.get(number)
         info = {
             "name": port["name"],
+            "mac": self.port_mac(number),
             "type": port["type"],
             "vlan": port["vlan"],
             "ethertype": port.get("ethertype", "0x8100"),
