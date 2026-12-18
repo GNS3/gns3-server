@@ -127,7 +127,6 @@ from .images import (
     get_image_handler,
     get_images_handler,
     install_images_handler,
-    prune_images_handler,
 )
 from .locators import add_did_you_mean, resolve_locators
 from .projects import (
@@ -2283,17 +2282,6 @@ async def image_delete(
             "image_id": image_id,
         },
     )
-
-
-@mcp.tool()
-async def image_prune() -> list[dict[str, Any]]:
-    """Remove images not referenced by any template.
-
-    NOTE: Only images that are not used by any template will be removed.
-    If all images are still referenced by templates, no images are deleted.
-    Use image_list to see which images exist and check if they are in use.
-    """
-    return await asyncio.to_thread(_run_handler_sync, prune_images_handler, {})
 
 
 @mcp.tool()

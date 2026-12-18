@@ -109,7 +109,6 @@ HANDLER_FILES = {
     "get_images_handler": "images.py",
     "get_image_handler": "images.py",
     "delete_image_handler": "images.py",
-    "prune_images_handler": "images.py",
     "install_images_handler": "images.py",
     "device_config_send_handler": "device_config.py",
     "device_show_run_handler": "device_config.py",
