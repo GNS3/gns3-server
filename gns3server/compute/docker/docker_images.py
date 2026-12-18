@@ -394,13 +394,25 @@ class DockerImagesMixin:
         """
         Gets Docker image list.
 
+        Each entry carries containers_count: the number of containers on this
+        compute (running or stopped) created from the image. The daemon image
+        list alone does not reveal usage, so the container list is
+        cross-referenced by image id.
+
         :returns: list of dicts
         :rtype: list
         """
 
+        containers_by_image_id: dict = {}
+        for container in await self.query("GET", "containers/json", params={"all": 1}):
+            image_id = container.get("ImageID")
+            if image_id:
+                containers_by_image_id[image_id] = containers_by_image_id.get(image_id, 0) + 1
+
         images = []
         for image in await self.query("GET", "images/json", params={"all": 0}):
             if image["RepoTags"]:
+                containers_count = containers_by_image_id.get(image.get("Id"), 0)
                 for tag in image["RepoTags"]:
                     if tag != "<none>:<none>":
                         images.append(
@@ -409,6 +421,7 @@ class DockerImagesMixin:
                                 "id": image.get("Id"),
                                 "size": image.get("Size"),
                                 "created": image_created_timestamp(image),
+                                "containers_count": containers_count,
                             }
                         )
         return sorted(images, key=lambda i: i["image"])

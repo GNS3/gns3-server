@@ -131,6 +131,16 @@ class ComputeDockerImage(BaseModel):
     id: Optional[str] = Field(None, description="Docker image id reported by the daemon")
     size: Optional[int] = Field(None, description="Docker image size in bytes")
     created: Optional[Union[int, str]] = Field(None, description="Docker image creation date (unix timestamp)")
+    containers_count: Optional[int] = Field(
+        default=None,
+        description="Number of containers on the compute (running or stopped) created from this image. "
+        "Computed at read time, not persisted; null when the compute did not report it "
+        "(a compute running an older version)",
+    )
+    templates_count: int = Field(
+        default=0,
+        description="Number of Docker templates using this image. Computed at read time, not persisted",
+    )
 
 
 class AutoIdlePC(BaseModel):

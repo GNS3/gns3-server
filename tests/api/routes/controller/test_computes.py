@@ -190,10 +190,85 @@ class TestComputeFeatures:
         ) as mock:
             response = await client.get(app.url_path_for("docker_get_images", compute_id=compute_id))
             mock.assert_called_with("GET", "docker", "images")
+            # containers_count is null: this compute did not report it
             assert response.json() == [
-                {"image": "docker1", "id": None, "size": None, "created": None},
-                {"image": "docker2", "id": None, "size": None, "created": None},
+                {
+                    "image": "docker1",
+                    "id": None,
+                    "size": None,
+                    "created": None,
+                    "templates_count": 0,
+                    "containers_count": None,
+                },
+                {
+                    "image": "docker2",
+                    "id": None,
+                    "size": None,
+                    "created": None,
+                    "templates_count": 0,
+                    "containers_count": None,
+                },
             ]
+
+    async def test_compute_list_docker_images_reports_template_usage(self, app: FastAPI, client: AsyncClient) -> None:
+        """
+        The docker image list reports how many Docker templates reference
+        each image, matched through the canonical name spelling. Unpinned
+        templates count for every compute; a template pinned to another
+        compute counts only there.
+        """
+
+        params = {"protocol": "http", "host": "localhost", "port": 85, "user": "julien", "password": "secure"}
+        response = await client.post(app.url_path_for("create_compute"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        compute_id = response.json()["compute_id"]
+
+        unpinned_template = {
+            "name": "Usage count template",
+            # a different spelling of the listed image
+            "image": "docker.io/library/usage-count:1",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=unpinned_template)
+        assert response.status_code == status.HTTP_201_CREATED
+        template_id = response.json()["template_id"]
+
+        pinned_elsewhere_template = {
+            "name": "Pinned elsewhere template",
+            "compute_id": "local",
+            "image": "usage-count:1",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=pinned_elsewhere_template)
+        assert response.status_code == status.HTTP_201_CREATED
+        pinned_elsewhere_template_id = response.json()["template_id"]
+
+        pinned_here_template = {
+            "name": "Pinned here template",
+            "compute_id": compute_id,
+            "image": "usage-count:1",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=pinned_here_template)
+        assert response.status_code == status.HTTP_201_CREATED
+        pinned_here_template_id = response.json()["template_id"]
+
+        with asyncio_patch(
+            "gns3server.controller.compute.Compute.forward",
+            return_value=[{"image": "usage-count:1", "id": "aaa", "size": 1, "created": 1, "containers_count": 2}],
+        ):
+            response = await client.get(app.url_path_for("docker_get_images", compute_id=compute_id))
+            assert response.status_code == status.HTTP_200_OK
+            body = response.json()
+            # the unpinned template and the one pinned to this compute
+            # count; the one pinned to another compute does not
+            assert body[0]["templates_count"] == 2
+            assert body[0]["containers_count"] == 2
+
+        # clean up so later tests counting templates are not affected
+        await client.delete(app.url_path_for("delete_template", template_id=template_id))
+        await client.delete(app.url_path_for("delete_template", template_id=pinned_elsewhere_template_id))
+        await client.delete(app.url_path_for("delete_template", template_id=pinned_here_template_id))
 
     async def test_compute_pull_docker_image(self, app: FastAPI, client: AsyncClient, test_compute: Compute) -> None:
 
@@ -272,13 +347,14 @@ class TestComputeFeatures:
         self, app: FastAPI, client: AsyncClient, test_compute: Compute
     ) -> None:
         """
-        A deletion is refused while a template references the image, matched
-        through the image reference spelling, and the compute is not touched.
+        A deletion is refused while a template that can run on this compute
+        references the image, matched through the image reference spelling,
+        and the compute is not touched.
         """
 
         new_template = {
             "name": "Alpine conflict test",
-            "compute_id": "local",
+            "compute_id": str(test_compute.compute_id),
             # a different spelling of the deleted 'alpine:3'
             "image": "docker.io/library/alpine:3",
             "template_type": "docker",
@@ -300,6 +376,52 @@ class TestComputeFeatures:
             assert "referenced by template(s): Alpine conflict test" in body["message"]
             compute.http_query.assert_not_called()
 
+    async def test_compute_delete_docker_image_ignores_templates_pinned_elsewhere(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        A template pinned to another compute cannot run this compute's copy
+        of the image, so it does not block the deletion and is absent from
+        the deletion notification.
+        """
+
+        new_template = {
+            "name": "Pinned elsewhere conflict test",
+            "compute_id": "local",
+            # an image no other test in this class references: the assertions
+            # below are exact and the class shares one database
+            "image": "gns3/pinned-elsewhere:1",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=new_template)
+        assert response.status_code == status.HTTP_201_CREATED
+        template_id = response.json()["template_id"]
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            response = await client.delete(
+                app.url_path_for(
+                    "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/pinned-elsewhere:1"
+                )
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            compute.http_query.assert_called_once_with(
+                "DELETE", "/docker/images/gns3/pinned-elsewhere:1", params={"force": "false"}
+            )
+            controller.return_value.notification.controller_emit.assert_called_once_with(
+                "docker.image.deleted",
+                {
+                    "compute_id": str(test_compute.compute_id),
+                    "image": "gns3/pinned-elsewhere:1",
+                    "referenced_by_templates": [],
+                },
+            )
+
+        # clean up: the class shares one database and counts templates
+        await client.delete(app.url_path_for("delete_template", template_id=template_id))
+
     async def test_compute_delete_docker_image_force_overrides_template_reference(
         self, app: FastAPI, client: AsyncClient, test_compute: Compute
     ) -> None:
@@ -310,7 +432,7 @@ class TestComputeFeatures:
 
         new_template = {
             "name": "Alpine force test",
-            "compute_id": "local",
+            "compute_id": str(test_compute.compute_id),
             # an image no other test in this class references: the assertions
             # below are exact and the class shares one database
             "image": "gns3/force-delete-test:2",
