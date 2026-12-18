@@ -23,6 +23,7 @@ import shutil
 import sys
 import threading
 import uuid
+from typing import Optional
 
 try:
     import importlib_resources
@@ -31,6 +32,7 @@ except ImportError:
 
 import logging
 
+from fastapi import HTTPException
 from watchdog.events import DirDeletedEvent, FileDeletedEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
@@ -38,7 +40,7 @@ from ..config import Config
 from ..db.tasks import update_disk_checksums
 from ..utils import md5sum, parse_version
 from ..utils.asyncio import wait_run_in_executor
-from ..utils.images import canonical_docker_image_name, default_images_directory
+from ..utils.images import canonical_docker_image_name, default_images_directory, list_images
 from ..version import __version__
 from .appliance import Appliance as Appliance
 from .appliance_manager import ApplianceManager
@@ -130,6 +132,20 @@ def _docker_image_referenced(node_properties, canonical_image: str) -> bool:
     return bool(image) and canonical_docker_image_name(str(image)) == canonical_image
 
 
+def _image_entry_key(entry: dict) -> str:
+    """
+    The name under which an image list entry is addressed on a compute: a
+    path relative to the emulator images directory when the image lives
+    there, the bare file name otherwise (an image outside the images
+    directory is pushed to computes under its base name).
+    """
+
+    path = str(entry.get("path") or "")
+    if not path or os.path.isabs(path):
+        return os.path.basename(str(entry.get("filename") or path))
+    return path
+
+
 class Controller:
     """
     The controller is responsible to manage one or more computes.
@@ -138,6 +154,9 @@ class Controller:
     def __init__(self):
 
         self._computes = {}
+        # Docker image deletions requested while a compute was unreachable,
+        # delivered when the compute connects again: compute_id -> [entry]
+        self._pending_docker_image_deletions = {}
         self._projects = {}
         self._ssl_context = None
         self._notification = Notification(self)
@@ -997,6 +1016,201 @@ class Controller:
             for string in _iter_string_values(node_properties):
                 filenames.add(os.path.basename(string))
         return filenames
+
+    async def propagate_image_deletion(self, image_type: Optional[str], path: str) -> list:
+        """
+        Delete the copies of a controller image from every connected remote
+        compute: the controller + local image list is the authority, so a
+        deleted image must disappear everywhere.
+
+        The local compute is skipped (its files live on the controller
+        filesystem and are already gone) and unconnected computes are
+        skipped: they catch up at connect time through image
+        reconciliation. Docker images are not concerned: they are managed
+        per compute, not through the controller image list.
+
+        Returns one result per compute reached, and emits an image.deleted
+        notification so clients can refresh their image lists.
+        """
+
+        if not image_type or image_type == "docker":
+            return []
+        root = os.path.abspath(default_images_directory(image_type))
+        image_path = os.path.abspath(path)
+        try:
+            if os.path.commonpath([root, image_path]) == root:
+                destination = os.path.relpath(image_path, root)
+            else:
+                destination = os.path.basename(image_path)
+        except ValueError:  # Different drives on Windows.
+            destination = os.path.basename(image_path)
+        results = []
+        for compute in list(self._computes.values()):
+            if str(compute.id) == "local" or not compute.connected:
+                continue
+            try:
+                await compute.http_query("DELETE", f"/{image_type}/images/{destination}")
+                status, error = "deleted", None
+            except ControllerNotFoundError:
+                status, error = "missing", None
+            except (ControllerError, HTTPException) as e:
+                status, error = "failed", str(e)
+            result = {"compute_id": str(compute.id), "image": destination, "status": status}
+            if error is not None:
+                result["error"] = error
+            results.append(result)
+        if results:
+            self.notification.controller_emit(
+                "image.deleted",
+                {"image": os.path.basename(path), "image_type": image_type, "computes": results},
+            )
+        return results
+
+    def queue_docker_image_deletion(self, compute_id: str, image: str, force: bool) -> None:
+        """
+        Remember a Docker image deletion requested while the compute was
+        unreachable, to deliver it when the compute connects again.
+
+        Delivery does not re-run the template and project guards: a Docker
+        image is a re-pullable artifact, so a deleted-but-referenced image
+        is synced back by the next node start anyway.
+        """
+
+        pending = self._pending_docker_image_deletions.setdefault(str(compute_id), [])
+        if not any(entry["image"] == image for entry in pending):
+            pending.append({"image": image, "force": bool(force)})
+
+    async def deliver_pending_docker_image_deletions(self, compute) -> None:
+        """
+        Deliver the Docker image deletions queued for a compute while it
+        was unreachable. A delivery that fails keeps its entry queued for
+        the next connection; an image already gone on the compute is
+        simply dropped.
+        """
+
+        pending = self._pending_docker_image_deletions.pop(str(compute.id), None) or []
+        for entry in pending:
+            image = entry["image"]
+            force = entry["force"]
+            try:
+                await compute.http_query("DELETE", f"/docker/images/{image}", params={"force": str(force).lower()})
+            except ControllerNotFoundError:
+                continue  # already gone on the compute
+            except (ControllerError, HTTPException) as e:
+                log.warning(
+                    "Could not deliver deferred Docker image deletion of '%s' to compute '%s': %s",
+                    image,
+                    compute.id,
+                    e,
+                )
+                self.queue_docker_image_deletion(compute.id, image, force)
+                continue
+            self.notification.controller_emit(
+                "docker.image.deleted",
+                {
+                    "compute_id": str(compute.id),
+                    "image": image,
+                    "referenced_by_templates": [],
+                    "referenced_by_projects": [],
+                    "deferred": True,
+                },
+            )
+
+    def on_compute_connected(self, compute):
+        """
+        A compute connected: reconcile its images with the controller's
+        authoritative list and deliver the Docker image deletions queued
+        while it was offline.
+
+        Runs as a fire-and-forget task so connect() never blocks on it;
+        the task is returned for tests.
+        """
+
+        if str(compute.id) == "local":
+            # the local compute shares the controller filesystem: nothing
+            # to reconcile, its images are the authority itself
+            return None
+        task = asyncio.ensure_future(self._reconcile_compute_images(compute))
+
+        def _log_failure(done):
+            if not done.cancelled() and done.exception() is not None:
+                log.error("Image reconciliation failed for compute '%s': %s", compute.id, done.exception())
+
+        task.add_done_callback(_log_failure)
+        return task
+
+    async def _reconcile_compute_images(self, compute) -> None:
+        """
+        Reconcile a connected compute's disk images against the controller
+        + local image list, which is the authority: an image the compute
+        holds but the controller does not have anymore is deleted from the
+        compute — unless a project or template still references it, since
+        the compute copy may be the last one surviving. Then the Docker
+        image deletions queued while the compute was offline are
+        delivered.
+        """
+
+        results: dict = {"deleted": [], "skipped": [], "failed": [], "types_failed": []}
+        referenced_filenames = self.collect_referenced_image_filenames()
+        main_images_directory = os.path.expanduser(Config.instance().settings.Server.images_path)
+        if not os.path.isdir(main_images_directory):
+            # A missing controller image root would empty every whitelist
+            # (an unmounted images volume, for instance): never reconcile
+            # in that state.
+            log.warning(
+                "Skipping image reconciliation for compute '%s': controller images directory '%s' is missing",
+                compute.id,
+                main_images_directory,
+            )
+            return
+        for image_type in ("qemu", "iou", "dynamips"):
+            try:
+                local_entries = await list_images(image_type)
+            except OSError as e:
+                results["types_failed"].append({"image_type": image_type, "reason": str(e)})
+                continue
+            whitelist = {_image_entry_key(entry) for entry in local_entries}
+            try:
+                response = await compute.http_query("GET", f"/{image_type}/images")
+                remote_entries = response.json
+            except ControllerNotFoundError:
+                continue  # the compute does not serve this image type
+            except (ControllerError, HTTPException) as e:
+                results["types_failed"].append({"image_type": image_type, "reason": str(e)})
+                continue
+            if remote_entries and not whitelist:
+                # The controller holds no image of this type at all. Bulk
+                # deleting everything the compute has because the authority
+                # looks empty is how an unmounted controller image root
+                # becomes a mass deletion: report instead and let a human
+                # decide.
+                results["skipped"].extend(_image_entry_key(entry) for entry in remote_entries)
+                results["types_failed"].append(
+                    {
+                        "image_type": image_type,
+                        "reason": "Controller holds no image of this type; refusing to reconcile",
+                    }
+                )
+                continue
+            for entry in remote_entries:
+                key = _image_entry_key(entry)
+                if not key or key in whitelist:
+                    continue
+                if os.path.basename(key) in referenced_filenames:
+                    # referenced by a project or template: possibly the last
+                    # surviving copy, report it instead of deleting it
+                    results["skipped"].append(key)
+                    continue
+                try:
+                    await compute.http_query("DELETE", f"/{image_type}/images/{key}")
+                    results["deleted"].append(key)
+                except ControllerNotFoundError:
+                    pass  # already gone on the compute
+                except (ControllerError, HTTPException) as e:
+                    results["failed"].append({"image": key, "reason": str(e)})
+        if any(results.values()):
+            self.notification.controller_emit("compute.images.reconciled", {"compute_id": str(compute.id), **results})
+        await self.deliver_pending_docker_image_deletions(compute)
 
     @property
     def projects(self):

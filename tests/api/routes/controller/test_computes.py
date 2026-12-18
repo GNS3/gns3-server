@@ -27,6 +27,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gns3server.controller import Controller
+from gns3server.controller.controller_error import ComputeConflictError, ComputeError
 from gns3server.db.models import User
 from gns3server.db.repositories.rbac import RbacRepository
 from gns3server.db.repositories.users import UsersRepository
@@ -604,6 +605,50 @@ class TestComputeFeatures:
                     "referenced_by_projects": ["Guarded project"],
                 },
             )
+
+    async def test_compute_delete_docker_image_queued_while_compute_offline(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        An unreachable compute does not fail the deletion: the request is
+        queued and delivered when the compute connects again.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(side_effect=ComputeError("Cannot connect to compute"))
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/offline:1")
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            controller.return_value.queue_docker_image_deletion.assert_called_once_with(
+                str(test_compute.compute_id), "gns3/offline:1", False
+            )
+            controller.return_value.notification.controller_emit.assert_called_once_with(
+                "docker.image.delete.queued",
+                {"compute_id": str(test_compute.compute_id), "image": "gns3/offline:1"},
+            )
+
+    async def test_compute_delete_docker_image_surfaces_daemon_conflict(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        A 409 from the Docker daemon (image used by a container) is a real
+        refusal, not a connection problem: it is not queued.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(side_effect=ComputeConflictError("url", {"message": "in use"}))
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/busy:1")
+            )
+            assert response.status_code == status.HTTP_409_CONFLICT
+            controller.return_value.queue_docker_image_deletion.assert_not_called()
 
     async def test_compute_list_docker_images_reports_project_usage(
         self, app: FastAPI, client: AsyncClient, controller: Controller

@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gns3server.compute.qemu import Qemu
 from gns3server.controller import Controller
+from gns3server.controller.controller_error import ControllerError, ControllerNotFoundError
 from gns3server.db.repositories.images import ImagesRepository
 from gns3server.db.repositories.templates import TemplatesRepository
 from gns3server.services import image_prune_token_store
@@ -721,3 +722,122 @@ class TestIsoImages:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["cdrom_image"] == references[0]
         assert response.json()["cdrom2_image"] == references[1]
+
+
+class FakeRemoteCompute:
+    """
+    A minimal stand-in for a registered remote compute, recording the
+    queries it receives.
+    """
+
+    def __init__(self, compute_id, connected=True):
+        self.id = compute_id
+        self.connected = connected
+        self.queries = []
+
+    async def http_query(self, method, path, data=None, params=None, **kwargs):
+        self.queries.append({"method": method, "path": path, "params": params})
+        if path.endswith("missing-on-compute.qcow2"):
+            raise ControllerNotFoundError(f"{path} not found")
+        if path.endswith("broken-on-compute.qcow2"):
+            raise ControllerError("compute exploded")
+        return None
+
+
+@pytest.fixture
+def isolated_controller(controller):
+    """
+    The controller fixture resets the Controller singleton before the
+    test; drop the computes injected during the test afterwards, so they
+    cannot leak into tests that do not reset the singleton.
+    """
+
+    yield controller
+    controller._computes = {}
+
+
+class TestImageDeletionPropagation:
+    async def _upload_qcow2(self, app, client, image_name):
+        # distinct content per image: identical checksums are refused as duplicates
+        image_data = b"QFI\xfb\x00\x00\x00" + image_name.encode()
+        response = await client.post(app.url_path_for("upload_image", image_path=image_name), content=image_data)
+        assert response.status_code == status.HTTP_201_CREATED
+
+    async def test_image_delete_propagates_to_connected_computes(
+        self, app, client, images_dir, monkeypatch, isolated_controller
+    ) -> None:
+
+        image_name = "propagate-me.qcow2"
+        await self._upload_qcow2(app, client, image_name)
+
+        controller = isolated_controller
+        compute1 = FakeRemoteCompute("compute1")
+        compute2 = FakeRemoteCompute("compute2", connected=False)
+        controller._computes["compute1"] = compute1
+        controller._computes["compute2"] = compute2
+        events = []
+        monkeypatch.setattr(
+            controller.notification, "controller_emit", lambda event, data: events.append((event, data))
+        )
+
+        response = await client.delete(app.url_path_for("delete_image", image_path=image_name))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        # only the connected compute is asked, under the image's relative path
+        assert compute1.queries == [{"method": "DELETE", "path": f"/qemu/images/{image_name}", "params": None}]
+        assert compute2.queries == []
+        assert [
+            (event, data["image_type"], data["computes"]) for event, data in events if event == "image.deleted"
+        ] == [("image.deleted", "qemu", [{"compute_id": "compute1", "image": image_name, "status": "deleted"}])]
+
+    async def test_image_delete_propagation_reports_missing_and_failed(
+        self, app, client, images_dir, monkeypatch, isolated_controller
+    ) -> None:
+
+        await self._upload_qcow2(app, client, "missing-on-compute.qcow2")
+        await self._upload_qcow2(app, client, "broken-on-compute.qcow2")
+
+        controller = isolated_controller
+        compute = FakeRemoteCompute("compute1")
+        controller._computes["compute1"] = compute
+        monkeypatch.setattr(
+            controller.notification, "controller_emit", lambda event, data: events.append((event, data))
+        )
+        events = []
+
+        response = await client.delete(app.url_path_for("delete_image", image_path="missing-on-compute.qcow2"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        response = await client.delete(app.url_path_for("delete_image", image_path="broken-on-compute.qcow2"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+
+        statuses = {data["image"]: data["computes"][0]["status"] for event, data in events if event == "image.deleted"}
+        assert statuses == {"missing-on-compute.qcow2": "missing", "broken-on-compute.qcow2": "failed"}
+        assert statuses  # both deletions were reported
+        failed = next(
+            data["computes"][0]
+            for event, data in events
+            if event == "image.deleted" and data["image"] == "broken-on-compute.qcow2"
+        )
+        assert "compute exploded" in failed["error"]
+
+    async def test_prune_propagates_deletions(self, app, client, images_dir, monkeypatch, isolated_controller) -> None:
+
+        await self._upload_qcow2(app, client, "prune-propagate.qcow2")
+        controller = isolated_controller
+        compute = FakeRemoteCompute("compute1")
+        controller._computes["compute1"] = compute
+        monkeypatch.setattr(
+            controller.notification, "controller_emit", lambda event, data: events.append((event, data))
+        )
+        events = []
+
+        response = await client.post(app.url_path_for("prune_images_preview"))
+        assert response.status_code == status.HTTP_200_OK
+        prune_token = response.json()["prune_token"]
+        assert prune_token
+        response = await client.request("DELETE", app.url_path_for("prune_images"), json={"prune_token": prune_token})
+        assert response.status_code == status.HTTP_200_OK
+        deleted_filenames = [candidate["filename"] for candidate in response.json()["deleted"]]
+        assert "prune-propagate.qcow2" in deleted_filenames
+
+        assert {"method": "DELETE", "path": "/qemu/images/prune-propagate.qcow2", "params": None} in compute.queries
+        assert any(event == "image.deleted" and data["image"] == "prune-propagate.qcow2" for event, data in events)

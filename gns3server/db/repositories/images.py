@@ -46,6 +46,7 @@ class PruneCandidate:
     image_size: int
     checksum: Optional[str] = None
     file_fingerprint: Optional[str] = None
+    image_type: Optional[str] = None
 
 
 @dataclass
@@ -293,11 +294,12 @@ class ImagesRepository(BaseRepository):
                 cast(Optional[str], image.checksum),
                 cast(Optional[str], image.file_fingerprint),
                 int(image.image_size or 0),
+                cast(Optional[str], image.image_type),
             )
             for image in result.scalars().all()
         ]
         candidates = []
-        for image_id, filename, path, checksum, file_fingerprint, image_size in images:
+        for image_id, filename, path, checksum, file_fingerprint, image_size, image_type in images:
             if skip_images and filename in skip_images:
                 continue
             if is_in_use and is_in_use(filename):
@@ -310,6 +312,7 @@ class ImagesRepository(BaseRepository):
                     image_size=image_size,
                     checksum=checksum,
                     file_fingerprint=file_fingerprint,
+                    image_type=image_type,
                 )
             )
         return candidates
@@ -343,12 +346,13 @@ class ImagesRepository(BaseRepository):
                 cast(Optional[str], image.checksum),
                 cast(Optional[str], image.file_fingerprint),
                 int(image.image_size or 0),
+                cast(Optional[str], image.image_type),
             )
             for image in result.scalars().all()
         ]
         report = PruneReport()
         errors = []
-        for image_id, filename, path, checksum, file_fingerprint, image_size in images:
+        for image_id, filename, path, checksum, file_fingerprint, image_size, image_type in images:
             if allowed_records is not None and (image_id, checksum, file_fingerprint) not in allowed_records:
                 continue
             if skip_images and filename in skip_images:
@@ -395,6 +399,7 @@ class ImagesRepository(BaseRepository):
                             image_size=image_size,
                             checksum=checksum,
                             file_fingerprint=file_fingerprint,
+                            image_type=image_type,
                         )
                     )
                     if file_removed:

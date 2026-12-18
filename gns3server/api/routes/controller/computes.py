@@ -26,7 +26,12 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 import gns3server.db.models as models
 from gns3server import schemas
 from gns3server.controller import Controller
-from gns3server.controller.controller_error import ControllerBadRequestError, ControllerError
+from gns3server.controller.controller_error import (
+    ComputeConflictError,
+    ComputeError,
+    ControllerBadRequestError,
+    ControllerError,
+)
 from gns3server.db.repositories.computes import ComputesRepository
 from gns3server.db.repositories.rbac import RbacRepository
 from gns3server.db.repositories.templates import TemplatesRepository
@@ -398,6 +403,11 @@ async def docker_delete_image(
     (even a stopped one) and answers a conflict naming the GNS3 nodes and
     projects using it.
 
+    When the compute is unreachable the deletion is queued instead: it is
+    delivered when the compute connects again, and a docker.image.delete.queued
+    notification is emitted. Docker images are re-pullable artifacts, so a
+    queued deletion is not re-checked against the guards at delivery time.
+
     After a successful deletion a docker.image.deleted notification is
     emitted on the controller notification stream, with the templates and
     projects that referenced the image, so clients can refresh their image
@@ -437,7 +447,21 @@ async def docker_delete_image(
         )
 
     compute = Controller.instance().get_compute(str(compute_id))
-    await compute.http_query("DELETE", f"/docker/images/{image}", params={"force": str(force).lower()})
+    try:
+        await compute.http_query("DELETE", f"/docker/images/{image}", params={"force": str(force).lower()})
+    except ComputeConflictError:
+        # the daemon refused for a real reason (an image used by a
+        # container): not a connection problem, surface it to the client
+        raise
+    except ComputeError:
+        # the compute is unreachable: queue the deletion for the next
+        # connection instead of failing the request
+        Controller.instance().queue_docker_image_deletion(str(compute_id), image, force)
+        Controller.instance().notification.controller_emit(
+            "docker.image.delete.queued",
+            {"compute_id": str(compute_id), "image": image},
+        )
+        return
     # tell the clients the image changed on this compute: they can refresh
     # their image lists, and the templates or nodes that referenced the
     # image can no longer start
