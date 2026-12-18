@@ -66,7 +66,8 @@ class _ProjectsDirectoryEventHandler(FileSystemEventHandler):
         self._handle_event(event)
 
     def on_modified(self, event):
-        self._handle_event(event)
+        if not event.is_directory:
+            self._handle_event(event)
 
     def on_moved(self, event):
         self._handle_event(event)
@@ -395,8 +396,8 @@ class Controller:
                                 project_file = os.path.join(project_dir, file)
                                 try:
                                     await self.load_project(project_file, load=False)
-                                except (ControllerError, NotImplementedError):
-                                    pass  # Skip not compatible projects
+                                except (ControllerError, NotImplementedError) as e:
+                                    log.warning(f"Could not load project from '{project_file}': {e}")
                                 except Exception as e:
                                     log.warning(f"Could not load project from '{project_file}': {e}", exc_info=True)
             except OSError as e:
