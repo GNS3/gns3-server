@@ -15,67 +15,157 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import asyncio
+import socket
 
-# from gns3server.utils.asyncio.embed_shell import EmbedShell
+import pytest
+import telnetlib3
 
-# FIXME: this is broken with recent Python >= 3.6
-# def test_embed_shell_help(async_run):
-#     class Application(EmbedShell):
-#
-#         async def hello(self):
-#             """
-#             The hello world function
-#
-#             The hello usage
-#             """
-#             await asyncio.sleep(1)
-#
-#     reader = asyncio.StreamReader()
-#     writer = asyncio.StreamReader()
-#     app = Application(reader, writer)
-#     assert async_run(app._parse_command('help')) == 'Help:\nhello: The hello world function\n\nhelp command for details about a command\n'
-#     assert async_run(app._parse_command('?')) == 'Help:\nhello: The hello world function\n\nhelp command for details about a command\n'
-#     assert async_run(app._parse_command('? hello')) == 'hello: The hello world function\n\nThe hello usage\n'
+from gns3server.utils.asyncio.embed_shell import EmbedShell, EmbedShellServer
 
 
-# def test_embed_shell_execute(async_run):
-#     class Application(EmbedShell):
-#
-#         async def hello(self):
-#             """
-#             The hello world function
-#
-#             The hello usage
-#             """
-#             return 'world'
-#     reader = asyncio.StreamReader()
-#     writer = asyncio.StreamReader()
-#     app = Application(reader, writer)
-#     assert async_run(app._parse_command('hello')) == 'world'
-#
-#
-# def test_embed_shell_welcome(async_run, loop):
-#     reader = asyncio.StreamReader()
-#     writer = asyncio.StreamReader()
-#     app = EmbedShell(reader, writer, welcome_message="Hello")
-#     task = loop.create_task(app.run())
-#     assert async_run(writer.read(5)) == b"Hello"
-#     task.cancel()
-#     try:
-#         loop.run_until_complete(task)
-#     except asyncio.CancelledError:
-#         pass
-#
-#
-# def test_embed_shell_prompt(async_run, loop):
-#     reader = asyncio.StreamReader()
-#     writer = asyncio.StreamReader()
-#     app = EmbedShell(reader, writer)
-#     app.prompt = "gbash# "
-#     task = loop.create_task(app.run())
-#     assert async_run(writer.read(7)) == b"gbash# "
-#     task.cancel()
-#     try:
-#         loop.run_until_complete(task)
-#     except asyncio.CancelledError:
-#         pass
+class Application(EmbedShell):
+    error_types = (ValueError,)
+
+    async def hello(self, name="world"):
+        """
+        Say hello
+
+        The hello usage
+        """
+        return f"Hello {name}\n"
+
+    async def show_thing(self, name="x"):
+        """
+        Show a thing
+        """
+        return f"thing {name}\n"
+
+    async def refused(self):
+        """
+        Always refuses
+        """
+        raise ValueError("not possible")
+
+    async def broken(self):
+        """
+        Always fails
+        """
+        raise RuntimeError("boom")
+
+
+@pytest.mark.asyncio
+async def test_execute():
+    shell = Application()
+
+    help_text = await shell.execute("help")
+    assert "hello" in help_text and "Say hello" in help_text
+    assert "exit" in help_text
+    assert await shell.execute("hello") == "Hello world\n"
+    assert await shell.execute("hello 'big world'") == "Hello big world\n"
+    assert await shell.execute("") == ""
+    assert "Unknown command 'nope'" in await shell.execute("nope")
+    assert await shell.execute("hello a b") == "Usage: hello [name]\n"
+    assert await shell.execute("show thing") == "thing x\n"
+    assert await shell.execute("show thing y") == "thing y\n"
+    assert "show thing  Show a thing" in help_text
+    assert "Unknown command 'show'" in await shell.execute("show")
+    assert await shell.execute("show thing a b") == "Usage: show thing [name]\n"
+    assert await shell.execute("refused") == "not possible\n"
+    assert await shell.execute("broken") == "The command failed\n"
+
+
+@pytest.mark.asyncio
+async def test_telnet_session():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    server = EmbedShellServer(Application(welcome_message="Welcome\n"))
+    await server.start("127.0.0.1", port)
+    try:
+        assert server.running
+        reader, writer = await telnetlib3.open_connection("127.0.0.1", port, connect_minwait=0.1, shell=None)
+        assert b"Welcome" in await asyncio.wait_for(reader.readuntil(b"Welcome"), timeout=5)
+        writer.write("hello gns3\r")
+        assert b"Hello gns3" in await asyncio.wait_for(reader.readuntil(b"Hello gns3"), timeout=5)
+        # exit closes the connection
+        writer.write("exit\r")
+        await asyncio.wait_for(reader.read(-1), timeout=5)
+        writer.close()
+
+        # a second server cannot take the same port
+        with pytest.raises(OSError):
+            await EmbedShellServer(Application()).start("127.0.0.1", port)
+    finally:
+        await server.stop()
+    assert not server.running
+
+
+@pytest.mark.asyncio
+async def test_two_shells_at_once():
+    # The shells of two nodes (or two clients) must not disturb each other
+    servers, clients = [], []
+    try:
+        for _ in range(2):
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            server = EmbedShellServer(Application(welcome_message="Welcome\n"))
+            await server.start("127.0.0.1", port)
+            servers.append(server)
+            reader, writer = await telnetlib3.open_connection("127.0.0.1", port, connect_minwait=0.1, shell=None)
+            await asyncio.wait_for(reader.readuntil(b"Welcome"), timeout=5)
+            clients.append((reader, writer))
+
+        # the first client still works after the second one connected
+        for index, (reader, writer) in enumerate(clients):
+            expected = f"Hello c{index}".encode()
+            writer.write(f"hello c{index}\r")
+            assert expected in await asyncio.wait_for(reader.readuntil(expected), timeout=5)
+    finally:
+        for _, writer in clients:
+            writer.close()
+        for server in servers:
+            await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_shell_leaves_sigint_to_the_server():
+    # prompt-toolkit takes over SIGINT while a prompt is shown unless told not to: Ctrl-C could no longer stop the server
+    import signal
+
+    before = signal.getsignal(signal.SIGINT)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = EmbedShellServer(Application(welcome_message="Welcome\n"))
+    await server.start("127.0.0.1", port)
+    try:
+        reader, writer = await telnetlib3.open_connection("127.0.0.1", port, connect_minwait=0.1, shell=None)
+        await asyncio.wait_for(reader.readuntil(b"Welcome"), timeout=5)
+        await asyncio.sleep(0.3)  # the prompt is running
+        assert signal.getsignal(signal.SIGINT) is before
+        writer.close()
+    finally:
+        await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_question_mark_lists_the_commands():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = EmbedShellServer(Application(welcome_message="Welcome\n"))
+    await server.start("127.0.0.1", port)
+    try:
+        reader, writer = await telnetlib3.open_connection("127.0.0.1", port, connect_minwait=0.1, shell=None)
+        await asyncio.wait_for(reader.readuntil(b"Welcome"), timeout=5)
+        writer.write("?")  # no Enter: the help is shown at once
+        assert b"Say hello" in await asyncio.wait_for(reader.readuntil(b"Say hello"), timeout=5)
+        # the ? is not part of the line, which can still be completed and run
+        writer.write("hello gns3\r")
+        assert b"Hello gns3" in await asyncio.wait_for(reader.readuntil(b"Hello gns3"), timeout=5)
+        writer.close()
+    finally:
+        await server.stop()

@@ -25,6 +25,7 @@ truststore>=0.10.5
 
 # Shared dependencies (also used by AI Copilot)
 telnetlib3==5.0.3
+prompt-toolkit>=3.0.52,<4
 asyncssh>=2.24.2,<3
 typing-extensions>=4.16.0
 requests>=2.34.2
