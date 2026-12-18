@@ -233,6 +233,11 @@ async def docker_get_images(
     Get Docker images from a compute.
 
     Required privilege: Compute.Audit
+
+    Each image reports projects_count: the number of projects (opened or
+    closed) with at least one node on this compute using it. Docker
+    containers do not survive a closed project, so this is derived from the
+    projects' topologies, not from the compute.
     """
 
     compute = Controller.instance().get_compute(str(compute_id))
@@ -249,8 +254,13 @@ async def docker_get_images(
         ):
             canonical = canonical_docker_image_name(str(template.image))
             templates_by_image[canonical] = templates_by_image.get(canonical, 0) + 1
+    # one pass over all projects: map each canonical image name to the
+    # projects using it on this compute
+    projects_by_image = Controller.instance().collect_docker_image_projects(str(compute_id))
     for image in result:
-        image["templates_count"] = templates_by_image.get(canonical_docker_image_name(image["image"]), 0)
+        canonical = canonical_docker_image_name(image["image"])
+        image["templates_count"] = templates_by_image.get(canonical, 0)
+        image["projects_count"] = len(projects_by_image.get(canonical, ()))
     return result
 
 
@@ -382,14 +392,16 @@ async def docker_delete_image(
     """
     Delete a Docker image on a compute.
 
-    The deletion is refused while templates reference the image, unless force
-    is set. The compute also refuses an image used by a container (even a
-    stopped one) and answers a conflict naming the GNS3 nodes and projects
-    using it.
+    The deletion is refused while templates reference the image, or while a
+    node in any project (opened or closed) on this compute uses it, unless
+    force is set. The compute also refuses an image used by a container
+    (even a stopped one) and answers a conflict naming the GNS3 nodes and
+    projects using it.
 
     After a successful deletion a docker.image.deleted notification is
-    emitted on the controller notification stream, with the templates that
-    referenced the image, so clients can refresh their image lists.
+    emitted on the controller notification stream, with the templates and
+    projects that referenced the image, so clients can refresh their image
+    lists.
 
     Required privilege: Compute.Modify
     """
@@ -413,17 +425,29 @@ async def docker_delete_image(
             details={"referenced_by_templates": referencing_templates},
         )
 
+    # a closed project leaves no container behind, so only the projects'
+    # topologies can tell that this image is still needed on this compute
+    using_projects = Controller.instance().find_projects_using_docker_image(str(compute_id), image)
+    if using_projects and not force:
+        raise ControllerError(
+            f"Image '{image}' is referenced by node(s) in project(s): {', '.join(using_projects)}. "
+            f"Delete the nodes first or repeat with force=true.",
+            code="image_referenced_by_projects",
+            details={"referenced_by_projects": using_projects},
+        )
+
     compute = Controller.instance().get_compute(str(compute_id))
     await compute.http_query("DELETE", f"/docker/images/{image}", params={"force": str(force).lower()})
     # tell the clients the image changed on this compute: they can refresh
-    # their image lists, and the templates that referenced the image can no
-    # longer start their nodes
+    # their image lists, and the templates or nodes that referenced the
+    # image can no longer start
     Controller.instance().notification.controller_emit(
         "docker.image.deleted",
         {
             "compute_id": str(compute_id),
             "image": image,
             "referenced_by_templates": referencing_templates,
+            "referenced_by_projects": using_projects,
         },
     )
 

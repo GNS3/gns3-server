@@ -38,7 +38,7 @@ from ..config import Config
 from ..db.tasks import update_disk_checksums
 from ..utils import md5sum, parse_version
 from ..utils.asyncio import wait_run_in_executor
-from ..utils.images import default_images_directory
+from ..utils.images import canonical_docker_image_name, default_images_directory
 from ..version import __version__
 from .appliance import Appliance as Appliance
 from .appliance_manager import ApplianceManager
@@ -117,6 +117,17 @@ def _image_referenced(node_properties, image_filename: str) -> bool:
     """
 
     return any(os.path.basename(string) == image_filename for string in _iter_string_values(node_properties))
+
+
+def _docker_image_referenced(node_properties, canonical_image: str) -> bool:
+    """
+    Whether a node's properties reference a Docker image, matched through
+    the canonical image name spelling (a registry host, a library/ prefix
+    or an explicit :latest do not change the identity).
+    """
+
+    image = node_properties.get("image")
+    return bool(image) and canonical_docker_image_name(str(image)) == canonical_image
 
 
 class Controller:
@@ -921,6 +932,51 @@ class Controller:
             if _image_referenced(node_properties, image_filename) and project.name not in project_names:
                 project_names.append(project.name)
         return project_names
+
+    def collect_docker_image_projects(self, compute_id: str) -> dict:
+        """
+        Map canonical Docker image name to the set of project names with at
+        least one Docker node on this compute referencing it, across all
+        projects (opened or closed).
+
+        Docker containers do not survive a closed project, so this topology
+        scan is the only way to tell that a compute's image is still needed:
+        deletion guards and usage reports both rely on it.
+        """
+
+        compute_id = str(compute_id)
+        projects_by_image: dict = {}
+        for project, node in self._iter_project_nodes():
+            if isinstance(node, Node):
+                node_type = node.node_type
+                node_compute_id = str(node.compute.id)
+                node_properties = node.properties
+            else:
+                node_type = node.get("node_type")
+                # an empty string never matches a real compute id
+                node_compute_id = str(node.get("compute_id") or "")
+                node_properties = node.get("properties") or {}
+            if node_type != "docker" or node_compute_id != compute_id:
+                continue
+            image = node_properties.get("image")
+            if not image:
+                continue
+            canonical = canonical_docker_image_name(str(image))
+            projects_by_image.setdefault(canonical, set()).add(project.name)
+        return projects_by_image
+
+    def find_projects_using_docker_image(self, compute_id: str, image: str) -> list:
+        """
+        Return the names of the projects with at least one Docker node on
+        this compute referencing this image (opened or closed projects),
+        matched through the canonical image name spelling.
+
+        Used to forbid Docker image deletion on a compute while a project
+        still uses it there.
+        """
+
+        canonical_image = canonical_docker_image_name(image)
+        return sorted(self.collect_docker_image_projects(compute_id).get(canonical_image, set()))
 
     def collect_referenced_image_filenames(self) -> set:
         """
