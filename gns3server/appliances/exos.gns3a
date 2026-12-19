@@ -12,7 +12,6 @@
     "maintainer": "Extreme Networks",
     "maintainer_email": "GitHubscripting@extremenetworks.com",
     "usage": "Boot up and login is admin with no password.",
-    "symbol": ":/symbols/multilayer_switch.svg",
     "first_port_name": "Mgmt",
     "port_name_format": "Port{port1}",
     "qemu": {

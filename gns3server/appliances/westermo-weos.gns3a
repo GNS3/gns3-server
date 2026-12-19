@@ -15,7 +15,6 @@
     "maintainer": "Westermo",
     "maintainer_email": "info@westermo.com",
     "usage": "All ports are in VLAN1 and untagged. The system will acquire a link-local IPv4 address (169.254.0.0/16) and will also request an address using DHCP. mDNS is enabled and the device is reachable under these names (where XX-XX-XX corresponds to the last three octets in the device's MAC address): zero-XX-XX-XX.local, zero.local, and weos.local. Management: Accessible via console, ssh, and http/https. Username: admin Password: admin.",
-    "symbol": ":/symbols/classic/router.svg",
     "port_name_format": "eth{0}",
     "linked_clone": true,
     "qemu": {

@@ -1,0 +1,204 @@
+{
+    "appliance_id": "7695087e-773b-49cd-bd86-f76b59a9c308",
+    "name": "cJunosEvolved",
+    "category": "router",
+    "description": "Juniper cJunosEvolved packages Junos OS Evolved (EVO) as a container: the real Junos Evolved virtual machine runs inside a privileged Docker container backed by /dev/kvm. \n\nThis appliance runs the unmodified image inside a GNS3 Docker node. The console connects to the VM serial console (nc to the qemu telnet socket via the docker_exec console); log in as root and type cli for the Junos CLI. It requires /dev/kvm on the compute host and runs a privileged container \u2014 see the security note in the usage.",
+    "vendor_name": "Juniper",
+    "vendor_url": "https://www.juniper.net",
+    "documentation_url": "https://www.juniper.net/documentation/product/us/en/vjunos/",
+    "product_name": "cJunosEvolved",
+    "registry_version": 9,
+    "status": "experimental",
+    "availability": "free",
+    "maintainer": "GNS3 Team",
+    "maintainer_email": "developers@gns3.net",
+    "usage": "\u26a0 **Security:** this node runs a privileged container embedding a KVM virtual machine. Code running inside it acts as root with full host access \u2014 host disks, kernel parameters and devices are all reachable from the container. Treat anyone who can edit node properties on this server as having root on the compute host; single-administrator or fully trusted environments only.\n\n**Requirements:** `/dev/kvm` on the compute host (nested virtualization works but is slower), Docker Engine >= 28.0.0, ~4 vCPU and 8 GB RAM per node.\n\n**Image:** download `cJunosEvolved-<release>-EVO.tar.gz` from the Juniper vJunos Labs page and load it on the compute host with `docker image load -i cJunosEvolved-<release>-EVO.tar.gz`.\n\n**Console:** connects to the VM serial console \u2014 boot messages are visible immediately, and `re0 login:` means the system is ready (there is no \"System is not yet ready\" wait). Boot to the login prompt takes about 60 seconds, depending on the compute host's performance. Log in as `root` / `admin@123` to get a Linux root shell, then type `cli` to enter the Junos CLI.\n\n**Passwords:** root/admin@123, admin/admin@123 (super-user), readonly/readonly@123 (read-only). Change them in the CLI after first login (`set system login user <name> authentication plain-text-password`). To bake different initial passwords into a node's startup config, edit the node's extra config file and replace the encrypted-password lines: generate a hash with `openssl passwd -6 -salt <anysalt> '<password>'` (standard SHA-512 crypt; plain-text-password must never appear in a config file), then wipe the node to re-apply at next boot. The image does not accept root password logins over SSH \u2014 use the admin account for SSH (root password login works on the serial console only); this is expected.\n\n**Ports:** adapter 0 = mgmt0 (EVO VM management), adapters 1-36 = WAN `et-0/0/0` \u2026 `et-0/0/35`. The data plane is a simulator: ~2 kpps / 3-5 Mbps aggregate across all interfaces.\n\n**No Layer-2 SVIs:** the simulated platform (ptx10002-36qdd) does not support bridged Layer-2, verified three ways:\n\n- `show bridge domain` fails with \"command is not valid on the ptx10002-36qdd\" \u2014 the bridge-domain hierarchy does not exist;\n- `family bridge` is rejected by the commit validation hook (only `family ethernet-switching` can be configured);\n- `family ethernet-switching` (ACX/EVO style) commits, but the resulting `irb` interface comes up down/down \u2014 no bridge forwarding instance exists.\n\nTreat the node as a Layer-3 device only.\n\n**Startup config:** hierarchical Junos format, applied at first boot only. Later changes go through the CLI and persist on the node disk. Wipe the node to re-apply a modified startup config.\n\n**Persistence:** `/home/evo` (VM disk) and `/root/.ssh` (console SSH key) survive stop/start and container recreation. Deleting the node force-kills the container and recent writes may be lost \u2014 use Stop for a clean shutdown (SIGTERM, up to ~3.5 minutes).",
+    "default_username": "admin",
+    "default_password": "admin@123",
+    "netmiko_device_type": "gns3_cjunos_telnet",
+    "symbol": "juniper-vmx.svg",
+    "settings": [
+        {
+            "name": "Default template settings",
+            "default": true,
+            "template_type": "docker",
+            "template_properties": {
+                "adapters": 37,
+                "memory": 8192,
+                "cpus": 4,
+                "image": "cjunosevolved:26.2R1.7-EVO",
+                "console_type": "docker_exec",
+                "environment": "GNS3_SKIP_INIT=1\nGNS3_RAISE_INTERFACES=1\nGNS3_INTERFACE_NAMES=mgmt0,eth4,eth5,eth6,eth7,eth8,eth9,eth10,eth11,eth12,eth13,eth14,eth15,eth16,eth17,eth18,eth19,eth20,eth21,eth22,eth23,eth24,eth25,eth26,eth27,eth28,eth29,eth30,eth31,eth32,eth33,eth34,eth35,eth36,eth37,eth38,eth39\nGNS3_CONSOLE_CMD=stty raw -echo; until nc 127.0.0.1 8601; do sleep 2; done\nGNS3_STOP_TIMEOUT=210\nCPTX_COSIM=BX\nCPTX_NUM_IF=36\nCPTX_EVOVM_EXT_INTF=mgmt0\nCLAB_LABEL_CLAB_NODE_KIND=gns3",
+                "extra_hosts": "localhost:127.0.0.1",
+                "extra_volumes": [
+                    "/home/evo",
+                    "/root/.ssh"
+                ],
+                "extra_configs": [
+                    {
+                        "target": "/config/startup-config.cfg",
+                        "content": "system {\n    root-authentication {\n        encrypted-password \"$6$gns3root$Yx8LdyJuwu2O4PfdvukcfXo2QeHRvthhIEbSd8e0Y//Aemwra8rt7ncWZ5orsrk8cJTe/lP9w7s3kcqtxQzpH/\";\n    }\n    services {\n        ssh {\n        }\n    }\n    login {\n        user admin {\n            uid 500;\n            class super-user;\n            authentication {\n                encrypted-password \"$6$gns3admin$lHNXHnreCbJi/d6FucoKEWEQyOrBFOXzsQl.s7WT/J5w.PVJnHFNYUYRpyw4jkLiueVFrak0PxVK7PCqWx9gZ0\";\n            }\n        }\n        user readonly {\n            uid 501;\n            class read-only;\n            authentication {\n                encrypted-password \"$6$gns3ro$Z0BhrCCrNKjXF0H34NyDTdWw765NnoXbhGsITKU/TJQKBYSgMMmrErTcKpv0dT/z/PO0xIoyAiLUcfXg7ap/61\";\n            }\n        }\n    }\n    syslog {\n        file messages {\n            any notice;\n            authorization info;\n        }\n    }\n}\n"
+                    },
+                    {
+                        "target": "/etc/init.d/cosim_pp_service0",
+                        "content": "#!/bin/sh\n# GNS3 appliance workaround: on some kernel/overlayfs combos GNU tar\n# cannot open \"/\" for extraction (`tar -C /` -> Permission denied),\n# which silently kills the COSIM packet-path daemons and with them all\n# 36 WAN ports. Pre-extract with a cwd-based tar, then call the\n# original script; its own extraction is skipped because the daemon\n# binary now exists.\n[ -x /usr/local/sbin/cosim-pp.0 ] || ( cd / && tar -xf /var/tmp/vptx_cspp.tar.bz2 )\nexec /etc/init.d/cosim_pp_service_bx start 0\n"
+                    },
+                    {
+                        "target": "/etc/init.d/cosim_pp_service1",
+                        "content": "#!/bin/sh\n# See cosim_pp_service0 for the rationale.\n[ -x /usr/local/sbin/cosim-pp.1 ] || ( cd / && tar -xf /var/tmp/vptx_cspp.tar.bz2 )\nexec /etc/init.d/cosim_pp_service_bx start 1\n"
+                    }
+                ],
+                "custom_adapters": [
+                    {
+                        "adapter_number": 0,
+                        "port_name": "mgmt0"
+                    },
+                    {
+                        "adapter_number": 1,
+                        "port_name": "et-0/0/0"
+                    },
+                    {
+                        "adapter_number": 2,
+                        "port_name": "et-0/0/1"
+                    },
+                    {
+                        "adapter_number": 3,
+                        "port_name": "et-0/0/2"
+                    },
+                    {
+                        "adapter_number": 4,
+                        "port_name": "et-0/0/3"
+                    },
+                    {
+                        "adapter_number": 5,
+                        "port_name": "et-0/0/4"
+                    },
+                    {
+                        "adapter_number": 6,
+                        "port_name": "et-0/0/5"
+                    },
+                    {
+                        "adapter_number": 7,
+                        "port_name": "et-0/0/6"
+                    },
+                    {
+                        "adapter_number": 8,
+                        "port_name": "et-0/0/7"
+                    },
+                    {
+                        "adapter_number": 9,
+                        "port_name": "et-0/0/8"
+                    },
+                    {
+                        "adapter_number": 10,
+                        "port_name": "et-0/0/9"
+                    },
+                    {
+                        "adapter_number": 11,
+                        "port_name": "et-0/0/10"
+                    },
+                    {
+                        "adapter_number": 12,
+                        "port_name": "et-0/0/11"
+                    },
+                    {
+                        "adapter_number": 13,
+                        "port_name": "et-0/0/12"
+                    },
+                    {
+                        "adapter_number": 14,
+                        "port_name": "et-0/0/13"
+                    },
+                    {
+                        "adapter_number": 15,
+                        "port_name": "et-0/0/14"
+                    },
+                    {
+                        "adapter_number": 16,
+                        "port_name": "et-0/0/15"
+                    },
+                    {
+                        "adapter_number": 17,
+                        "port_name": "et-0/0/16"
+                    },
+                    {
+                        "adapter_number": 18,
+                        "port_name": "et-0/0/17"
+                    },
+                    {
+                        "adapter_number": 19,
+                        "port_name": "et-0/0/18"
+                    },
+                    {
+                        "adapter_number": 20,
+                        "port_name": "et-0/0/19"
+                    },
+                    {
+                        "adapter_number": 21,
+                        "port_name": "et-0/0/20"
+                    },
+                    {
+                        "adapter_number": 22,
+                        "port_name": "et-0/0/21"
+                    },
+                    {
+                        "adapter_number": 23,
+                        "port_name": "et-0/0/22"
+                    },
+                    {
+                        "adapter_number": 24,
+                        "port_name": "et-0/0/23"
+                    },
+                    {
+                        "adapter_number": 25,
+                        "port_name": "et-0/0/24"
+                    },
+                    {
+                        "adapter_number": 26,
+                        "port_name": "et-0/0/25"
+                    },
+                    {
+                        "adapter_number": 27,
+                        "port_name": "et-0/0/26"
+                    },
+                    {
+                        "adapter_number": 28,
+                        "port_name": "et-0/0/27"
+                    },
+                    {
+                        "adapter_number": 29,
+                        "port_name": "et-0/0/28"
+                    },
+                    {
+                        "adapter_number": 30,
+                        "port_name": "et-0/0/29"
+                    },
+                    {
+                        "adapter_number": 31,
+                        "port_name": "et-0/0/30"
+                    },
+                    {
+                        "adapter_number": 32,
+                        "port_name": "et-0/0/31"
+                    },
+                    {
+                        "adapter_number": 33,
+                        "port_name": "et-0/0/32"
+                    },
+                    {
+                        "adapter_number": 34,
+                        "port_name": "et-0/0/33"
+                    },
+                    {
+                        "adapter_number": 35,
+                        "port_name": "et-0/0/34"
+                    },
+                    {
+                        "adapter_number": 36,
+                        "port_name": "et-0/0/35"
+                    }
+                ]
+            }
+        }
+    ]
+}

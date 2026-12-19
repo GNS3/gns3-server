@@ -39,7 +39,7 @@ from . import Category, TemplateBase
 class QemuTemplate(TemplateBase):
     category: Optional[Category] = Category.guest
     default_name_format: Optional[str] = "{name}-{0}"
-    symbol: Optional[str] = "qemu_guest"
+    symbol: Optional[str] = ":/symbols/client_vm.svg"
     qemu_path: Optional[str] = Field("", description="Qemu executable path")
     platform: Optional[QemuPlatform] = Field(QemuPlatform.x86_64, description="Platform to emulate")
     linked_clone: Optional[bool] = Field(True, description="Whether the VM is a linked clone or not")

@@ -13,7 +13,6 @@
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "This appliance will use 100% of your CPU, please use ASAv instead. There is no default password and enable password.",
-    "symbol": ":/symbols/asa.svg",
     "port_name_format": "Gi{0}",
     "qemu": {
         "adapter_type": "i82559er",

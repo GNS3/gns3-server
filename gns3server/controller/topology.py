@@ -65,9 +65,7 @@ def _check_topology_schema(topo, path):
                 DynamipsNodeValidation.model_validate(node.get("properties", {}))
 
     except pydantic.ValidationError as e:
-        error = f"Invalid data in topology file {path}: {e}"
-        log.critical(error)
-        raise ControllerError(error)
+        raise ControllerError(f"Invalid data in topology file {path}: {e}")
 
 
 def project_to_topology(project):
@@ -217,10 +215,16 @@ def load_topology(path):
     if topo["revision"] < 10:
         topo = _convert_2_2_0(topo, path)
 
+    nodes = topo.get("topology", {}).get("nodes", [])
+    for node in nodes:
+        if node["node_type"] in ("vmware", "virtualbox"):
+            raise ControllerError(
+                f"Topology {path} contains a node with node_type '{node['node_type']}' which is not supported anymore in this version of GNS3."
+            )
+
     try:
         _check_topology_schema(topo, path)
     except ControllerError as e:
-        log.error("Can't load the topology %s, please check using the debug mode...", path)
         raise e
 
     if changed:

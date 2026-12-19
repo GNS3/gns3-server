@@ -124,15 +124,6 @@ class ApplianceToTemplate:
         if appliance_metadata:
             new_template["appliance_metadata"] = appliance_metadata
 
-        if new_template.get("symbol") is None:
-            if appliance_config["category"] == "guest":
-                if "docker" in appliance_config:
-                    new_template["symbol"] = self._controller.symbols.resolve_symbol("docker_guest")
-                else:
-                    new_template["symbol"] = self._controller.symbols.resolve_symbol("qemu_guest")
-            else:
-                new_template["symbol"] = self._controller.symbols.resolve_symbol(appliance_config.get("category"))
-
         if "qemu" in appliance_config:
             new_template["template_type"] = "qemu"
             self._add_qemu_config(new_template, appliance_config, version)
@@ -252,16 +243,6 @@ class ApplianceToTemplate:
         appliance_metadata = self._build_appliance_metadata(appliance_config, version)
         if appliance_metadata:
             new_template["appliance_metadata"] = appliance_metadata
-
-        if not new_template.get("symbol"):
-            # apply a default symbol based on the effective category and template type
-            if category_before_remap == "guest":
-                if settings["template_type"] == "docker":
-                    new_template["symbol"] = self._controller.symbols.resolve_symbol("docker_guest")
-                else:
-                    new_template["symbol"] = self._controller.symbols.resolve_symbol("qemu_guest")
-            else:
-                new_template["symbol"] = self._controller.symbols.resolve_symbol(category_before_remap)
 
         if version and version.get("images"):
             if settings["template_type"] == "iou":
