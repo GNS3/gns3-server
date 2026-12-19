@@ -478,7 +478,8 @@ class ApplianceManager:
                                 ApplianceModel.model_validate(json_data)
                                 self._appliances[appliance.id] = appliance
                             if not appliance.symbol or appliance.symbol.startswith(":/symbols/"):
-                                # apply a default symbol if the appliance has none or a default symbol
+                                # use a default symbol if the appliance has none set already
+                                # built-in symbols are prefixed with ":/symbols/"
                                 default_symbol = self._get_default_symbol(json_data, symbol_theme)
                                 if default_symbol:
                                     appliance.symbol = default_symbol
@@ -497,6 +498,7 @@ class ApplianceManager:
         if not symbol_theme:
             symbol_theme = controller.symbols.theme
         category = appliance["category"]
+        # pick the default symbol for the appliance based on the category
         if category == "guest":
             if appliance.get("registry_version", 0) >= 8:
                 # registry version 8: the emulator type comes from the default
@@ -504,14 +506,14 @@ class ApplianceManager:
                 settings = appliance.get("settings") or []
                 selected = next((s for s in settings if s.get("default")), settings[0] if settings else None)
                 if selected and selected.get("template_type") == "docker":
-                    return controller.symbols.get_default_symbol("docker_guest", symbol_theme)
+                    return controller.symbols.get_default_symbol("docker.svg", symbol_theme)
                 if selected:
-                    return controller.symbols.get_default_symbol("qemu_guest", symbol_theme)
+                    return controller.symbols.get_default_symbol("client_vm.svg", symbol_theme)
             elif "docker" in appliance:
-                return controller.symbols.get_default_symbol("docker_guest", symbol_theme)
+                return controller.symbols.get_default_symbol("docker.svg", symbol_theme)
             elif "qemu" in appliance:
-                return controller.symbols.get_default_symbol("qemu_guest", symbol_theme)
-        return controller.symbols.get_default_symbol(category, symbol_theme)
+                return controller.symbols.get_default_symbol("client_vm.svg", symbol_theme)
+        return controller.symbols.get_default_symbol(category + ".svg", symbol_theme)
 
     async def download_custom_symbols(self) -> None:
         """

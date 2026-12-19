@@ -20,6 +20,16 @@ import os
 import posixpath
 
 from ..config import Config
+from ..schemas import (
+    CloudTemplate,
+    DockerTemplate,
+    DynamipsTemplate,
+    EthernetHubTemplate,
+    EthernetSwitchTemplate,
+    IOUTemplate,
+    QemuTemplate,
+    VPCSTemplate,
+)
 from ..utils.get_resource import get_resource
 from ..utils.picture import get_size
 from .controller_error import ControllerNotFoundError
@@ -36,6 +46,7 @@ class Symbols:
     def __init__(self):
 
         try:
+            self._symbols_path = {}
             self.list()
         except OSError:  # The error will be raised and forwarded later
             pass
@@ -61,7 +72,22 @@ class Symbols:
 
     def default_symbols(self):
 
-        return BUILTIN_SYMBOL_THEMES
+        template_classes = (
+            CloudTemplate,
+            DockerTemplate,
+            DynamipsTemplate,
+            EthernetHubTemplate,
+            EthernetSwitchTemplate,
+            IOUTemplate,
+            QemuTemplate,
+            VPCSTemplate,
+        )
+
+        default_symbols = {}
+        for template_class in template_classes:
+            template_symbol = template_class.model_fields["symbol"].default
+            default_symbols[template_symbol] = self.resolve_symbol(template_symbol)
+        return default_symbols
 
     def get_default_symbol(self, symbol, symbol_theme):
 
@@ -69,15 +95,15 @@ class Symbols:
         if not theme:
             log.warning(f"Could not find symbol theme '{symbol_theme}'")
             return None
-        symbol_path = theme.get(symbol)
-        if symbol_path not in self._symbols_path:
-            log.debug(f"Default symbol {symbol} was not found")
-            return None
-        return symbol_path
+        symbol_path = os.path.join(theme, symbol)
+        if symbol_path in self._symbols_path or symbol_path + ".svg" in self._symbols_path:
+            return symbol_path
+        log.warning(f"Default symbol {symbol} was not found in {symbol_theme}")
+        return None
 
     def list(self):
 
-        self._symbols_path = {}
+        self._symbols_path.clear()
         symbols = []
         if get_resource("symbols"):
             for root, _, files in os.walk(get_resource("symbols")):
@@ -129,8 +155,10 @@ class Symbols:
 
     def resolve_symbol(self, symbol_name):
 
-        if not symbol_name.startswith(":/"):
-            symbol = self.get_default_symbol(symbol_name, self._current_theme)
+        if os.path.dirname(symbol_name) == ":/symbols":
+            # Resolve built-in symbols without a full path to their default in the current theme.
+            # e.g. ":/symbols/router.svg" -> ":/symbols/affinity/square/blue/router.svg" for the "affinity-square-blue" theme
+            symbol = self.get_default_symbol(os.path.basename(symbol_name), self._current_theme)
             if symbol:
                 return symbol
         return symbol_name
@@ -150,9 +178,9 @@ class Symbols:
                 if symbol:
                     return symbol
                 else:
-                    # return the default computer symbol
+                    # return the default client or computer symbol
                     log.warning(f"Could not retrieve symbol '{symbol_id}', returning default symbol...")
-                    symbol = self.get_default_symbol("computer", self._current_theme)
+                    symbol = self.get_default_symbol("client.svg", self._current_theme)
                     if symbol and symbol in self._symbols_path:
                         return self._symbols_path[symbol]
                     return self._symbols_path[":/symbols/classic/computer.svg"]

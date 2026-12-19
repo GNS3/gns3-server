@@ -277,14 +277,14 @@ def test_v8_default_symbol_fallback(controller):
         "settings": [{"name": "only", "template_type": "docker", "template_properties": {"image": "test:latest"}}],
     }
     template = ApplianceToTemplate().new_template(appliance, None, "local")
-    assert template["symbol"] == ":/symbols/classic/docker_guest.svg"
+    assert template["symbol"] == ":/symbols/classic/docker.svg"
     assert template["template_type"] == "docker"
     assert template["image"] == "test:latest"
 
     appliance["settings"][0]["template_type"] = "qemu"
     appliance["settings"][0]["template_properties"] = {"ram": 512}
     template = ApplianceToTemplate().new_template(appliance, None, "local")
-    assert template["symbol"] == ":/symbols/classic/qemu_guest.svg"
+    assert template["symbol"] == ":/symbols/classic/client_vm.svg"
 
 
 @pytest.mark.parametrize(
@@ -602,7 +602,7 @@ def test_v8_symbol_fallback_uses_effective_category(controller):
     }
     template = ApplianceToTemplate().new_template(appliance, None, "local")
     assert template["category"] == "guest"
-    assert template["symbol"] == ":/symbols/classic/qemu_guest.svg"
+    assert template["symbol"] == ":/symbols/classic/client_vm.svg"
 
     appliance = {
         "registry_version": 8,

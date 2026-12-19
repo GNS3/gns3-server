@@ -35,7 +35,7 @@ from . import Category, TemplateBase
 class DynamipsTemplateBase(TemplateBase):
     category: Optional[Category] = Category.router
     default_name_format: Optional[str] = "R{0}"
-    symbol: Optional[str] = "router"
+    symbol: Optional[str] = ":/symbols/router.svg"
     platform: Optional[DynamipsPlatform] = Field(None, description="Cisco router platform")
     image: Optional[str] = Field(None, description="Path to the IOS image")
     exec_area: Optional[int] = Field(64, ge=0, description="Exec area value")
