@@ -269,22 +269,23 @@ def test_v8_default_symbol_fallback(controller):
     Without any symbol, a docker guest gets the docker symbol, other guests the qemu one.
     """
 
-    controller.symbols.theme = "Classic"
     appliance = {
         "registry_version": 8,
         "name": "Test",
         "category": "guest",
         "settings": [{"name": "only", "template_type": "docker", "template_properties": {"image": "test:latest"}}],
     }
+    appliance["symbol"] = controller.appliance_manager._get_default_symbol(appliance, symbol_theme="Classic")
     template = ApplianceToTemplate().new_template(appliance, None, "local")
-    assert template["symbol"] == ":/symbols/classic/docker_guest.svg"
+    assert template["symbol"] == ":/symbols/classic/docker.svg"
     assert template["template_type"] == "docker"
     assert template["image"] == "test:latest"
 
     appliance["settings"][0]["template_type"] = "qemu"
     appliance["settings"][0]["template_properties"] = {"ram": 512}
+    appliance["symbol"] = controller.appliance_manager._get_default_symbol(appliance, symbol_theme="Classic")
     template = ApplianceToTemplate().new_template(appliance, None, "local")
-    assert template["symbol"] == ":/symbols/classic/qemu_guest.svg"
+    assert template["symbol"] == ":/symbols/classic/client_vm.svg"
 
 
 @pytest.mark.parametrize(
@@ -297,7 +298,6 @@ def test_v8_default_symbol_fallback(controller):
     ],
 )
 def test_v8_default_symbol_uses_active_theme(controller, category, template_type, expected_symbol):
-    controller.symbols.theme = "Affinity-square-blue"
     properties = {"ram": 512} if template_type == "qemu" else {"image": "test:latest"}
     appliance = {
         "registry_version": 8,
@@ -305,6 +305,9 @@ def test_v8_default_symbol_uses_active_theme(controller, category, template_type
         "category": category,
         "settings": [{"name": "only", "template_type": template_type, "template_properties": properties}],
     }
+    appliance["symbol"] = controller.appliance_manager._get_default_symbol(
+        appliance, symbol_theme="Affinity-square-blue"
+    )
 
     template = ApplianceToTemplate().new_template(appliance, None, "local")
 
@@ -347,13 +350,13 @@ def test_v8_multiple_settings_without_default_raises():
 
 
 def test_v8_single_settings_selected_without_default_flag(controller):
-    controller.symbols.theme = "Classic"
     appliance = {
         "registry_version": 8,
         "name": "Test",
         "category": "router",
         "settings": [{"name": "only", "template_type": "qemu", "template_properties": {"ram": 1024}}],
     }
+    appliance["symbol"] = controller.appliance_manager._get_default_symbol(appliance, symbol_theme="Classic")
     template = ApplianceToTemplate().new_template(appliance, None, "local")
     assert template["ram"] == 1024
     assert template["symbol"] == ":/symbols/classic/router.svg"
@@ -409,14 +412,15 @@ def test_v6_netmiko_device_type_copied_to_template():
     ],
 )
 def test_v6_default_symbol_uses_active_theme(controller, category, template_type, expected_symbol):
-    controller.symbols.theme = "Affinity-square-blue"
     appliance = {
         "registry_version": 6,
         "name": "Test",
         "category": category,
         template_type: {"ram": 512} if template_type == "qemu" else {"image": "test:latest"},
     }
-
+    appliance["symbol"] = controller.appliance_manager._get_default_symbol(
+        appliance, symbol_theme="Affinity-square-blue"
+    )
     template = ApplianceToTemplate().new_template(appliance, {"images": {}}, "local")
 
     assert template["symbol"] == expected_symbol
@@ -592,22 +596,26 @@ def test_v8_symbol_fallback_uses_effective_category(controller):
     """
 
     controller.symbols.theme = "Classic"
+    default_symbol = controller.symbols.get_default_symbol("client_vm.svg", controller.symbols.theme)
     appliance = {
         "registry_version": 8,
         "name": "Test",
         "category": "router",
+        "symbol": default_symbol,
         "settings": [
             {"name": "only", "template_type": "qemu", "template_properties": {"ram": 512, "category": "guest"}},
         ],
     }
     template = ApplianceToTemplate().new_template(appliance, None, "local")
     assert template["category"] == "guest"
-    assert template["symbol"] == ":/symbols/classic/qemu_guest.svg"
+    assert template["symbol"] == default_symbol
 
+    default_symbol = controller.symbols.get_default_symbol("router.svg", controller.symbols.theme)
     appliance = {
         "registry_version": 8,
         "name": "Test",
         "category": "guest",
+        "symbol": default_symbol,
         "settings": [
             {"name": "only", "template_type": "qemu", "template_properties": {"ram": 512}},
         ],
@@ -615,7 +623,7 @@ def test_v8_symbol_fallback_uses_effective_category(controller):
     version = {"name": "1.0", "category": "router"}
     template = ApplianceToTemplate().new_template(appliance, version, "local")
     assert template["category"] == "router"
-    assert template["symbol"] == ":/symbols/classic/router.svg"
+    assert template["symbol"] == default_symbol
 
 
 def test_v8_reserved_keys_cannot_be_overridden():

@@ -32,7 +32,7 @@ class DockerTemplateBase(TemplateBase):
 
     category: Optional[Category] = Category.guest
     default_name_format: Optional[str] = "{name}-{0}"
-    symbol: Optional[str] = "docker_guest"
+    symbol: Optional[str] = ":/symbols/docker.svg"
     image: Optional[str] = Field(None, description="Docker image name")
     adapters: Optional[int] = Field(1, ge=0, le=100, description="Number of adapters")
     mac_address: Optional[str] = Field(
