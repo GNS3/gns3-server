@@ -18,7 +18,7 @@
     "symbol": "stormshield.png",
     "port_name_format": "port{port1}",
     "qemu": {
-        "adapter_type": "vmxnet3",
+        "adapter_type": "virtio-net-pci",
         "adapters": 8,
         "ram": 2048,
         "cpus": 1,

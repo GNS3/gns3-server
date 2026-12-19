@@ -15,7 +15,7 @@
     "usage": "You need to extract the OVA file with tar or 7-Zip.\n\nThere are two active interfaces: external and trusted. The trusted interface has the IP address 10.0.1.1, the WebUI listens on port 8080 (https://10.0.1.1:8080). The external interface is configured to receive an IP address through DHCP. The trusted interface is not configured to assign IP addresses with DHCP. Both the trusted and external interfaces accept management connections.\n\nCredentials: admin / readwrite",
     "port_name_format": "{0}",
     "qemu": {
-        "adapter_type": "vmxnet3",
+        "adapter_type": "virtio-net-pci",
         "adapters": 2,
         "ram": 1024,
         "hda_disk_interface": "ide",

@@ -2,19 +2,138 @@
     "appliance_id": "a7eec173-9680-4c1f-bf79-1bf29d485375",
     "name": "cEOS",
     "category": "multilayer_switch",
-    "description": "Arista cEOS\u2122 introduces the containerized packaging of EOS software and its agents for deployment in cloud infrastructure with the same proven EOS software image that runs on all Arista products. These flexible deployment options empower cloud network operators that are customizing their operating environments to provide a uniform workflow for development, testing and deployment of differentiated services.",
+    "description": "Arista cEOS\u2122 introduces the containerized packaging of EOS software and its agents for deployment in cloud infrastructure with the same proven EOS software image that runs on all Arista products. These flexible deployment options empower cloud network operators that are customizing their operating environments to provide a uniform workflow for development, testing and deployment of differentiated services.\n\nThis appliance runs the unmodified cEOS-lab image inside a GNS3 Docker node. The console opens directly in the EOS CLI (Cli via the docker_exec console).",
     "vendor_name": "Arista",
     "vendor_url": "http://www.arista.com/",
+    "documentation_url": "https://www.arista.com/en/products/eos/eos-see-it-in-action",
     "product_name": "cEOS",
-    "registry_version": 4,
+    "product_url": "https://www.arista.com/en/products/eos",
+    "registry_version": 9,
     "status": "experimental",
+    "availability": "with-registration",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
-    "usage": "Download:\nCreate a (free) Arista account and login.\nThen navigate to Support / Software Download and download the cEOS-lab image.\n\nInstallation:\nCopy the image to your GNS3VM (or other Linux) server, then run the following commands:\n\ncEOS-4.21.0F and newer, replace <version> by the cEOS version:\ndocker import cEOS-lab.tar.xz ceosimage:<version>\necho \"rm /etc/systemd/system/getty.target.wants/getty@tty1.service\" | \\\ndocker run --name=ceos-container -e CEOS=1 -e container=docker -e EOS_PLATFORM=ceoslab -e SKIP_ZEROTOUCH_BARRIER_IN_SYSDBINIT=1 -e ETBA=1 -e INTFTYPE=eth -i ceosimage:<version> sh\ndocker commit --change='CMD [\"/sbin/init\"]' --change='VOLUME /mnt/flash' ceos-container ceosimage:GNS3\ndocker rm ceos-container\n\ncEOS-4.20.5F:\ndocker import cEOS-lab.tar.xz ceosimage:4.20.5F\necho \"rm /etc/systemd/system/getty.target.wants/getty@tty1.service\" | \\\ndocker run --name=ceos-container -e CEOS=1 -e container=docker -e EOS_PLATFORM=ceossim -e SKIP_ZEROTOUCH_BARRIER_IN_SYSDBINIT=1 -e ETBA=1 -e INTFTYPE=eth -i ceosimage:4.20.5F sh\ndocker commit --change='CMD [\"/sbin/init\"]' --change='VOLUME /mnt/flash' ceos-container ceosimage:GNS3\ndocker rm ceos-container\n\nUsage:\nStart an auxiliary console on the cEOS and issue the \"Cli\" command.\nOnly cEOS-4.20.5F: Login on the console with username \"admin\".",
-    "symbol": ":/symbols/multilayer_switch.svg",
-    "docker": {
-        "adapters": 8,
-        "image": "ceosimage:GNS3",
-        "console_type": "telnet"
-    }
+    "usage": "The official image must be imported on the GNS3 server first (it is not on Docker Hub). Create a (free) Arista account, download the cEOS-lab tarball from Support / Software Download, copy it to the server, then:\n\n```bash\ndocker import cEOS-lab-<version>.tar.xz ceos:<version>\n```\n\nNo `docker run` / `docker commit` preparation is needed: the environment, the `/sbin/init` command line and the `/mnt/flash` volume are all provided by the template.\n\n**Version requirement:** cEOS images older than EOS-4.32.0F need a cgroup v1 environment on the host, while most current Linux distributions default to cgroup v2. cgroup v1 is still supported but requires changing the host's boot parameters (e.g. `systemd.unified_cgroup_hierarchy=0`), so this appliance supports EOS-4.32.0F and above only. Tested with EOS-4.37.0F.\n\n**Other versions:** the appliance pins one tested image tag \u2014 just import the tarball you want and change the template's image field to `ceos:<version>`.\n\n**Usage notes:**\n\n- The console opens straight into the EOS Cli.\n- Interface mapping: `eth0` = Ma1 (management), `eth1`..`eth24` = Et1..Et24 (`INTFTYPE=eth`).\n- Committed configuration persists across stop/start (`/mnt/flash`).",
+    "netmiko_device_type": "gns3_arista_ceos_telnet",
+    "settings": [
+        {
+            "name": "Default template settings",
+            "default": true,
+            "template_type": "docker",
+            "template_properties": {
+                "adapters": 25,
+                "memory": 2048,
+                "cpus": 1,
+                "image": "ceos:4.37.0F",
+                "console_type": "docker_exec",
+                "environment": "GNS3_SKIP_INIT=1\nGNS3_CONSOLE_CMD=Cli\nINTFTYPE=eth\nETBA=1\nSKIP_ZEROTOUCH_BARRIER_IN_SYSDBINIT=1\nCEOS=1\nEOS_PLATFORM=ceoslab",
+                "start_command": "/sbin/init systemd.setenv=INTFTYPE=eth systemd.setenv=ETBA=1 systemd.setenv=SKIP_ZEROTOUCH_BARRIER_IN_SYSDBINIT=1 systemd.setenv=CEOS=1 systemd.setenv=EOS_PLATFORM=ceoslab systemd.setenv=container=docker",
+                "extra_volumes": [
+                    "/mnt/flash"
+                ],
+                "custom_adapters": [
+                    {
+                        "adapter_number": 0,
+                        "port_name": "Ma1"
+                    },
+                    {
+                        "adapter_number": 1,
+                        "port_name": "Et1"
+                    },
+                    {
+                        "adapter_number": 2,
+                        "port_name": "Et2"
+                    },
+                    {
+                        "adapter_number": 3,
+                        "port_name": "Et3"
+                    },
+                    {
+                        "adapter_number": 4,
+                        "port_name": "Et4"
+                    },
+                    {
+                        "adapter_number": 5,
+                        "port_name": "Et5"
+                    },
+                    {
+                        "adapter_number": 6,
+                        "port_name": "Et6"
+                    },
+                    {
+                        "adapter_number": 7,
+                        "port_name": "Et7"
+                    },
+                    {
+                        "adapter_number": 8,
+                        "port_name": "Et8"
+                    },
+                    {
+                        "adapter_number": 9,
+                        "port_name": "Et9"
+                    },
+                    {
+                        "adapter_number": 10,
+                        "port_name": "Et10"
+                    },
+                    {
+                        "adapter_number": 11,
+                        "port_name": "Et11"
+                    },
+                    {
+                        "adapter_number": 12,
+                        "port_name": "Et12"
+                    },
+                    {
+                        "adapter_number": 13,
+                        "port_name": "Et13"
+                    },
+                    {
+                        "adapter_number": 14,
+                        "port_name": "Et14"
+                    },
+                    {
+                        "adapter_number": 15,
+                        "port_name": "Et15"
+                    },
+                    {
+                        "adapter_number": 16,
+                        "port_name": "Et16"
+                    },
+                    {
+                        "adapter_number": 17,
+                        "port_name": "Et17"
+                    },
+                    {
+                        "adapter_number": 18,
+                        "port_name": "Et18"
+                    },
+                    {
+                        "adapter_number": 19,
+                        "port_name": "Et19"
+                    },
+                    {
+                        "adapter_number": 20,
+                        "port_name": "Et20"
+                    },
+                    {
+                        "adapter_number": 21,
+                        "port_name": "Et21"
+                    },
+                    {
+                        "adapter_number": 22,
+                        "port_name": "Et22"
+                    },
+                    {
+                        "adapter_number": 23,
+                        "port_name": "Et23"
+                    },
+                    {
+                        "adapter_number": 24,
+                        "port_name": "Et24"
+                    }
+                ]
+            }
+        }
+    ]
 }

@@ -13,7 +13,7 @@
     "maintainer": "Jose Phillips",
     "maintainer_email": "jose@hddlive.net",
     "usage": "NetApp ONTAP Simulator Initial Configuration\n\n1.Press Ctrl-C when you see the option.\n2.Hit Option 4 Clean configuration and initialize all disks.\n3.Press Y to Continue\n4.Follow the NetApp ONTAP Configurations on screen.\n",
-    "symbol": ":/symbols/affinity/square/blue/nas.svg",
+    "symbol": ":/symbols/nas.svg",
     "port_name_format": "e0{0}",
     "qemu": {
         "adapter_type": "e1000",

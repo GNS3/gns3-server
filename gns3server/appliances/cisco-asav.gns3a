@@ -14,7 +14,6 @@
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "There is no default password and enable password. A default configuration is present. ASAv goes through a double-boot before becoming active. This is normal and expected. Switch to the Telnet console type after the first boot.",
-    "symbol": ":/symbols/asa.svg",
     "settings": [
         {
             "name": "default",
