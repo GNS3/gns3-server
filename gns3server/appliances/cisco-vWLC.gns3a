@@ -13,7 +13,7 @@
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "Starting vWLC will start an installation of vWLC onto a blank 8GB Drive.",
-    "symbol": ":/symbols/wlan_controller.svg",
+    "symbol": ":/symbols/wlc.svg",
     "first_port_name": "ServicePort",
     "port_name_format": "Management{port1}",
     "qemu": {

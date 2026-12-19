@@ -15,7 +15,6 @@
     "usage": "The login is admin, with no password by default",
     "default_username": "admin",
     "default_password": "",
-    "symbol": ":/symbols/multilayer_switch.svg",
     "netmiko_device_type": "arista_eos_telnet",
     "settings": [
         {
