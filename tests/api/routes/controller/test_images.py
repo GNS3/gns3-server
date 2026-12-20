@@ -795,6 +795,29 @@ class TestImageDeletionPropagation:
             (event, data["image_type"], data["computes"]) for event, data in events if event == "image.deleted"
         ] == [("image.deleted", "qemu", [{"compute_id": "compute1", "image": image_name, "status": "deleted"}])]
 
+    async def test_image_delete_propagates_ios_type_to_dynamips_route(
+        self, app, client, images_dir, monkeypatch, isolated_controller
+    ) -> None:
+        """
+        The image catalog stores Dynamips images with the "ios" type, but
+        the compute route is /dynamips/images: the propagation must target
+        the dynamips route, not echo the catalog type.
+        """
+
+        image_name = "c3725-propagate.image"
+        image_data = b"\x7fELF\x01\x02\x01" + b"0" * 4
+        response = await client.post(app.url_path_for("upload_image", image_path=image_name), content=image_data)
+        assert response.status_code == status.HTTP_201_CREATED
+
+        controller = isolated_controller
+        compute = FakeRemoteCompute("compute1")
+        controller._computes["compute1"] = compute
+
+        response = await client.delete(app.url_path_for("delete_image", image_path=image_name))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert {"method": "DELETE", "path": f"/dynamips/images/{image_name}", "params": None} in compute.queries
+        assert not any(query["path"].startswith("/ios/") for query in compute.queries)
+
     async def test_image_delete_propagation_reports_missing_and_failed(
         self, app, client, images_dir, monkeypatch, isolated_controller
     ) -> None:

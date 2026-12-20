@@ -1035,6 +1035,10 @@ class Controller:
 
         if not image_type or image_type == "docker":
             return []
+        # the image catalog stores Dynamips images with the "ios" type, but
+        # the compute route is /dynamips/images/{filename}
+        if image_type == "ios":
+            image_type = "dynamips"
         root = os.path.abspath(default_images_directory(image_type))
         image_path = os.path.abspath(path)
         try:
