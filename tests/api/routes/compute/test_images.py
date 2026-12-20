@@ -23,7 +23,7 @@ import pytest
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
-from gns3server.compute.docker.docker_error import DockerError
+from gns3server.compute.docker.docker_error import DockerError, DockerHttp404Error
 from gns3server.config import Config
 from tests.utils import asyncio_patch
 
@@ -133,6 +133,18 @@ class TestImagesRoutes:
             )
             mock.assert_called_once_with("ios-xr/xrd-control-plane:24.4.1", force=False)
             assert response.status_code == status.HTTP_204_NO_CONTENT
+
+    async def test_delete_docker_image_answers_404_when_missing(
+        self, app: FastAPI, compute_client: AsyncClient
+    ) -> None:
+        # the daemon answers 404 for a missing image: the route surfaces it
+        # as a 404 instead of the generic NodeError conflict, so the
+        # controller can report the image as absent instead of failed
+        with asyncio_patch(
+            "gns3server.compute.docker.Docker.delete_image", side_effect=DockerHttp404Error("No such image")
+        ):
+            response = await compute_client.delete(app.url_path_for("compute:delete_docker_image", image="gns3/gone:1"))
+            assert response.status_code == status.HTTP_404_NOT_FOUND
 
     async def test_delete_docker_image_rejects_path_traversal(self, app: FastAPI, compute_client: AsyncClient) -> None:
         # percent encoded so the client does not normalize the ".." segments

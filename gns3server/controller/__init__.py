@@ -33,10 +33,13 @@ except ImportError:
 import logging
 
 from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from watchdog.events import DirDeletedEvent, FileDeletedEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from ..config import Config
+from ..db.models import Template as DbTemplate
 from ..db.tasks import update_disk_checksums
 from ..utils import md5sum, parse_version
 from ..utils.asyncio import wait_run_in_executor
@@ -45,7 +48,12 @@ from ..version import __version__
 from .appliance import Appliance as Appliance
 from .appliance_manager import ApplianceManager
 from .compute import Compute, ComputeError
-from .controller_error import ComputeConflictError, ControllerError, ControllerNotFoundError
+from .controller_error import (
+    ComputeConflictError,
+    ControllerError,
+    ControllerNotFoundError,
+    ControllerTimeoutError,
+)
 from .node import Node
 from .notification import Notification
 from .project import Project
@@ -53,6 +61,23 @@ from .symbols import Symbols
 from .topology import load_topology
 
 log = logging.getLogger(__name__)
+
+# Template attributes that hold disk image files (the IOU image is stored
+# in the "path" attribute). Used by the image reconciliation reference
+# guard: an attribute that does not exist on a template type is skipped.
+_TEMPLATE_IMAGE_FIELDS = (
+    "path",
+    "image",
+    "hda_disk_image",
+    "hdb_disk_image",
+    "hdc_disk_image",
+    "hdd_disk_image",
+    "cdrom_image",
+    "cdrom2_image",
+    "initrd",
+    "kernel_image",
+    "bios_image",
+)
 
 
 class _ProjectsDirectoryEventHandler(FileSystemEventHandler):
@@ -157,6 +182,15 @@ class Controller:
         # Docker image deletions requested while a compute was unreachable,
         # delivered when the compute connects again: compute_id -> [entry]
         self._pending_docker_image_deletions = {}
+        # Image reconciliation waits on this event so it never runs against
+        # a half-loaded project list (a compute reconnecting one second after
+        # startup would otherwise race Controller.start()'s load_projects()).
+        # The event starts open: only start() closes it for the load.
+        self._projects_loaded = asyncio.Event()
+        self._projects_loaded.set()
+        # Database engine handed over at startup, for background tasks that
+        # need to query the database (see set_db_engine)
+        self._db_engine: Optional[AsyncEngine] = None
         self._projects = {}
         self._ssl_context = None
         self._notification = Notification(self)
@@ -177,6 +211,9 @@ class Controller:
     async def start(self, computes=None):
 
         log.info("Controller is starting")
+        # computes reconnect about one second after start(): image
+        # reconciliation must not run against a half-loaded project list
+        self._projects_loaded.clear()
         self._projects_monitor_loop = asyncio.get_running_loop()
         self._projects_monitor_thread_id = threading.get_ident()
         await self._install_base_configs()
@@ -243,6 +280,7 @@ class Controller:
                     pass  # Skip not available servers at loading
 
         await self.load_projects()
+        self._projects_loaded.set()
         self._start_projects_monitor()
 
         # start to auto open projects (if configured) 5 seconds after the controller has started
@@ -720,6 +758,8 @@ class Controller:
         await self.close_compute_projects(compute)
         await compute.close()
         del self._computes[compute_id]
+        # a deleted compute can never reconnect: drop its queued deletions
+        self._pending_docker_image_deletions.pop(compute_id, None)
         self.notification.controller_emit("compute.deleted", compute.asdict())
 
     @property
@@ -1017,6 +1057,39 @@ class Controller:
                 filenames.add(os.path.basename(string))
         return filenames
 
+    def set_db_engine(self, engine: AsyncEngine) -> None:
+        """
+        Hand the database engine to background controller tasks: the image
+        reconciliation reference guard reads the templates, which live in
+        the database. Wired at startup, next to the project ACEs hook.
+        """
+
+        self._db_engine = engine
+
+    async def collect_referenced_template_image_filenames(self) -> set:
+        """
+        The disk image files referenced by any template, matched the same
+        over-approximate way as the project guard: the basename of every
+        template image attribute. A false positive only keeps a file
+        alive. Used by image reconciliation alongside
+        collect_referenced_image_filenames, since the compute copy of a
+        template-referenced image may be the last one surviving.
+        """
+
+        if self._db_engine is None:
+            # no database wired (unit tests, or a standalone controller):
+            # the project guard still applies
+            return set()
+        async with AsyncSession(self._db_engine, expire_on_commit=False) as db_session:
+            templates = (await db_session.execute(select(DbTemplate))).scalars().all()
+        filenames = set()
+        for template in templates:
+            for field in _TEMPLATE_IMAGE_FIELDS:
+                value = getattr(template, field, None)
+                if value:
+                    filenames.add(os.path.basename(value))
+        return filenames
+
     async def propagate_image_deletion(self, image_type: Optional[str], path: str) -> list:
         """
         Delete the copies of a controller image from every connected remote
@@ -1042,12 +1115,23 @@ class Controller:
         root = os.path.abspath(default_images_directory(image_type))
         image_path = os.path.abspath(path)
         try:
-            if os.path.commonpath([root, image_path]) == root:
-                destination = os.path.relpath(image_path, root)
-            else:
-                destination = os.path.basename(image_path)
+            in_images_root = os.path.commonpath([root, image_path]) == root
         except ValueError:  # Different drives on Windows.
-            destination = os.path.basename(image_path)
+            in_images_root = False
+        if not in_images_root:
+            # the image lives outside the images directory: the compute
+            # route can only address it by basename, which may collide
+            # with a different, still-live image stored under the same
+            # name inside the images directory. Deleting that copy would
+            # break images nobody asked to delete: leave it to
+            # reconciliation instead
+            log.warning(
+                "Image '%s' lives outside the %s images directory: skipping the propagation of its deletion",
+                path,
+                image_type,
+            )
+            return []
+        destination = os.path.relpath(image_path, root)
         results = []
         for compute in list(self._computes.values()):
             if str(compute.id) == "local" or not compute.connected:
@@ -1133,11 +1217,16 @@ class Controller:
         image deletion is a named action from the controller, so the
         compute copies of that image follow the origin deletion.
 
-        A target holding a referencing project is skipped unless force is
-        set, a target that cannot be reached gets the deletion queued for
-        its next connection, and an image absent from a target is simply
-        missing. The Docker daemon of each target still refuses an image
-        used by one of its containers.
+        The project guard runs for every target, online or not: a target
+        whose projects reference the image is skipped unless force is
+        set. An unreachable target gets the deletion queued for its next
+        connection, and an image absent from a target is simply missing.
+        The Docker daemon of each target still refuses an image used by
+        one of its containers.
+
+        The propagation is a controller-level action applying the
+        fleet-wide image list: it is not re-checked against the caller's
+        privileges on each target compute.
 
         Returns one result per target, reported in the
         docker.image.deleted notification.
@@ -1148,11 +1237,10 @@ class Controller:
             compute_id = str(compute.id)
             if compute_id == str(origin_compute_id):
                 continue
-            if not compute.connected:
-                self.queue_docker_image_deletion(compute_id, image, force)
-                log.info(f"Docker image '{image}' deletion queued for compute '{compute_id}' (compute unreachable)")
-                results.append({"compute_id": compute_id, "image": image, "status": "queued"})
-                continue
+            # the guard is controller-side knowledge and applies whether
+            # the target is reachable or not: an offline target must not
+            # get a deletion queued that a connected target would have
+            # been refused
             using_projects = self.find_projects_using_docker_image(compute_id, image)
             if using_projects and not force:
                 log.warning(
@@ -1168,14 +1256,23 @@ class Controller:
                     }
                 )
                 continue
+            if not compute.connected:
+                self.queue_docker_image_deletion(compute_id, image, force)
+                log.info(f"Docker image '{image}' deletion queued for compute '{compute_id}' (compute unreachable)")
+                results.append({"compute_id": compute_id, "image": image, "status": "queued"})
+                continue
             status: str
             error: Optional[str]
             try:
                 await compute.http_query("DELETE", f"/docker/images/{image}", params={"force": str(force).lower()})
+            except ControllerNotFoundError:
+                # the image was already absent from this compute
+                status, error = "missing", None
             except ComputeConflictError as e:
                 status, error = "failed", str(e)
-            except ComputeError:
-                # the target became unreachable: queue for the next connection
+            except (ControllerTimeoutError, ComputeError):
+                # the target became unreachable or timed out: queue for
+                # the next connection
                 self.queue_docker_image_deletion(compute_id, image, force)
                 log.info(f"Docker image '{image}' deletion queued for compute '{compute_id}' (compute unreachable)")
                 results.append({"compute_id": compute_id, "image": image, "status": "queued"})
@@ -1208,8 +1305,11 @@ class Controller:
 
         if str(compute.id) == "local":
             # the local compute shares the controller filesystem: nothing
-            # to reconcile, its images are the authority itself
-            return None
+            # to reconcile, its images are the authority itself. Docker
+            # deletions queued while it was unreachable are still delivered.
+            if not self._pending_docker_image_deletions.get("local"):
+                return None
+            return asyncio.ensure_future(self.deliver_pending_docker_image_deletions(compute))
         task = asyncio.ensure_future(self._reconcile_compute_images(compute))
 
         def _log_failure(done):
@@ -1230,18 +1330,26 @@ class Controller:
         delivered.
         """
 
+        # the reference guard snapshots the projects' node properties and the
+        # templates: wait until the controller finished loading its projects,
+        # or an image only a not-yet-loaded project still needs could be
+        # deleted as a stray
+        await self._projects_loaded.wait()
         results: dict = {"deleted": [], "skipped": [], "failed": [], "types_failed": []}
         referenced_filenames = self.collect_referenced_image_filenames()
+        referenced_filenames |= await self.collect_referenced_template_image_filenames()
         main_images_directory = os.path.expanduser(Config.instance().settings.Server.images_path)
         if not os.path.isdir(main_images_directory):
             # A missing controller image root would empty every whitelist
             # (an unmounted images volume, for instance): never reconcile
-            # in that state.
+            # in that state. Docker image deletions queued while the
+            # compute was offline are not disk images: still deliver them.
             log.warning(
                 "Skipping image reconciliation for compute '%s': controller images directory '%s' is missing",
                 compute.id,
                 main_images_directory,
             )
+            await self.deliver_pending_docker_image_deletions(compute)
             return
         for image_type in ("qemu", "iou", "dynamips"):
             try:

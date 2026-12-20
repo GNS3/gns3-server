@@ -14,13 +14,19 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import asyncio
 import os
 from types import SimpleNamespace
 
 import pytest
 
 from gns3server.config import Config
-from gns3server.controller.controller_error import ControllerError, ControllerNotFoundError
+from gns3server.controller.controller_error import (
+    ComputeConflictError,
+    ControllerError,
+    ControllerNotFoundError,
+    ControllerTimeoutError,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -31,11 +37,13 @@ class FakeCompute:
     from a canned payload and recording every query it receives.
     """
 
-    def __init__(self, compute_id="compute1", remote=None, fail_paths=()):
+    def __init__(self, compute_id="compute1", remote=None, fail_paths=(), not_found_paths=(), conflict_paths=()):
         self.id = compute_id
         self.connected = True
         self.remote = remote or {"qemu": [], "iou": [], "dynamips": []}
         self.fail_paths = tuple(fail_paths)
+        self.not_found_paths = tuple(not_found_paths)
+        self.conflict_paths = tuple(conflict_paths)
         self.queries = []
 
     async def http_query(self, method, path, data=None, params=None, **kwargs):
@@ -43,6 +51,10 @@ class FakeCompute:
         if method == "GET":
             image_type = path.split("/")[1]
             return SimpleNamespace(json=self.remote.get(image_type, []))
+        if path in self.not_found_paths:
+            raise ControllerNotFoundError(f"{path} not found")
+        if path in self.conflict_paths:
+            raise ComputeConflictError("image is used by a container")
         if path in self.fail_paths:
             raise ControllerError(f"compute refused {path}")
         return SimpleNamespace(json={})
@@ -68,6 +80,7 @@ def clean_controller(controller):
     yield controller
     controller._computes = {}
     controller._pending_docker_image_deletions = {}
+    controller._db_engine = None
 
 
 @pytest.fixture
@@ -113,6 +126,47 @@ class TestComputeImageReconciliation:
         reconciled = [data for event, data in capture_notifications if event == "compute.images.reconciled"]
         assert reconciled[0]["skipped"] == ["lastcopy.qcow2"]
         assert reconciled[0]["deleted"] == []
+
+    async def test_reconcile_waits_for_projects_to_load(self, clean_controller, monkeypatch) -> None:
+        # a compute reconnecting about one second after controller startup
+        # must not reconcile against a half-loaded project list
+        monkeypatch.setattr(clean_controller, "collect_referenced_image_filenames", set)
+        clean_controller._projects_loaded.clear()
+        compute = FakeCompute(remote={"qemu": [{"path": "gone.qcow2", "filename": "gone.qcow2"}]})
+
+        task = asyncio.ensure_future(clean_controller._reconcile_compute_images(compute))
+        await asyncio.sleep(0)  # let the task run up to the wait
+
+        assert compute.queries == []  # nothing happened while projects load
+
+        clean_controller._projects_loaded.set()
+        await task
+        assert ("DELETE", "/qemu/images/gone.qcow2") in compute.queries
+
+    async def test_reconcile_skips_template_referenced_image(self, clean_controller, monkeypatch) -> None:
+        # a template referencing an image whose only copy lives on the
+        # compute protects it: nodes created from the template need it
+        async def template_references(_self=None):
+            return {"templatized.qcow2"}
+
+        monkeypatch.setattr(clean_controller, "collect_referenced_template_image_filenames", template_references)
+        compute = FakeCompute(remote={"qemu": [{"path": "templatized.qcow2", "filename": "templatized.qcow2"}]})
+
+        await clean_controller._reconcile_compute_images(compute)
+
+        assert ("DELETE", "/qemu/images/templatized.qcow2") not in compute.queries
+
+    async def test_template_reference_guard_queries_database(self, clean_controller, db_engine, db_session) -> None:
+        from gns3server.db.models import QemuTemplate
+
+        template = QemuTemplate(name="guarded-qemu", template_type="qemu", hda_disk_image="qemu/templatized.qcow2")
+        db_session.add(template)
+        await db_session.commit()
+
+        clean_controller.set_db_engine(db_engine)
+        filenames = await clean_controller.collect_referenced_template_image_filenames()
+
+        assert "templatized.qcow2" in filenames
 
     async def test_reconcile_deletes_when_authority_is_empty(self, clean_controller, capture_notifications) -> None:
         # the controller genuinely holds no image of this type (it deleted
@@ -170,6 +224,34 @@ class TestComputeImageReconciliation:
         await task
         assert ("GET", "/qemu/images") in compute.queries
 
+    async def test_on_compute_connected_delivers_local_pending_deletions(self, clean_controller) -> None:
+        # the local compute shares the controller filesystem, but deletions
+        # queued for it while it was unreachable still need delivery
+        clean_controller.queue_docker_image_deletion("local", "nginx:latest", False)
+        compute = FakeCompute("local")
+
+        task = clean_controller.on_compute_connected(compute)
+        assert task is not None
+        await task
+
+        assert ("DELETE", "/docker/images/nginx:latest") in compute.queries
+        assert not clean_controller._pending_docker_image_deletions.get("local")
+
+    async def test_reconcile_delivers_pending_deletions_despite_missing_images_directory(
+        self, clean_controller, monkeypatch
+    ) -> None:
+        # the unmounted-images-volume guard skips disk image reconciliation,
+        # but the queued Docker image deletions are not disk images
+        monkeypatch.setattr(Config.instance().settings.Server, "images_path", "/nonexistent/images-dir-for-tests")
+        clean_controller.queue_docker_image_deletion("compute1", "nginx:latest", False)
+        compute = FakeCompute()
+
+        await clean_controller._reconcile_compute_images(compute)
+
+        assert ("GET", "/qemu/images") not in compute.queries  # no disk image reconciliation
+        assert ("DELETE", "/docker/images/nginx:latest") in compute.queries
+        assert not clean_controller._pending_docker_image_deletions.get("compute1")
+
 
 class TestPendingDockerImageDeletions:
     async def test_delivered_on_connect(self, clean_controller, capture_notifications) -> None:
@@ -219,6 +301,28 @@ class TestPendingDockerImageDeletions:
         assert clean_controller._pending_docker_image_deletions["compute1"] == [
             {"image": "nginx:latest", "force": False}
         ]
+
+    async def test_deleting_compute_drops_its_queue(self, clean_controller, monkeypatch) -> None:
+        # a deleted compute can never reconnect: its queued deletions would
+        # otherwise linger forever
+        monkeypatch.setattr(clean_controller.notification, "controller_emit", lambda event, data: None)
+
+        class DoomedCompute:
+            id = "doomed"
+            name = "doomed"
+
+            def asdict(self):
+                return {"compute_id": "doomed"}
+
+            async def close(self):
+                pass
+
+        clean_controller._computes = {"doomed": DoomedCompute()}
+        clean_controller.queue_docker_image_deletion("doomed", "nginx:latest", False)
+
+        await clean_controller.delete_compute("doomed")
+
+        assert not clean_controller._pending_docker_image_deletions.get("doomed")
 
 
 class TestDockerImageDeletionPropagation:
@@ -273,6 +377,65 @@ class TestDockerImageDeletionPropagation:
         assert results == [{"compute_id": "compute1", "image": "gns3/offline:2", "status": "queued"}]
         assert clean_controller._pending_docker_image_deletions["compute1"] == [
             {"image": "gns3/offline:2", "force": False}
+        ]
+
+    async def test_offline_referenced_target_is_skipped_not_queued(self, clean_controller, monkeypatch) -> None:
+        # the project guard is controller-side knowledge: it protects an
+        # offline target exactly like a connected one, instead of queueing
+        # a deletion that delivery would execute unconditionally
+        offline = FakeCompute("compute1")
+        offline.connected = False
+        clean_controller._computes = {"compute1": offline}
+        monkeypatch.setattr(
+            clean_controller,
+            "find_projects_using_docker_image",
+            lambda compute_id, image: ["Guarded project"],
+        )
+
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/guarded:1", False)
+
+        assert results == [
+            {
+                "compute_id": "compute1",
+                "image": "gns3/guarded:1",
+                "status": "skipped",
+                "referenced_by_projects": ["Guarded project"],
+            }
+        ]
+        assert not clean_controller._pending_docker_image_deletions.get("compute1")
+
+        # forced: an unreferenced-and-offline deletion is queued as usual
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/guarded:1", True)
+
+        assert results == [{"compute_id": "compute1", "image": "gns3/guarded:1", "status": "queued"}]
+        assert clean_controller._pending_docker_image_deletions["compute1"] == [
+            {"image": "gns3/guarded:1", "force": True}
+        ]
+
+    async def test_missing_image_reports_missing(self, clean_controller) -> None:
+        # the compute answers 404 for an image it does not hold: the
+        # target is reported as missing, not failed
+        target = FakeCompute("compute1", not_found_paths=("/docker/images/gns3/gone:1",))
+        clean_controller._computes = {"compute1": target}
+
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/gone:1", False)
+
+        assert results == [{"compute_id": "compute1", "image": "gns3/gone:1", "status": "missing"}]
+
+    async def test_timeout_is_queued(self, clean_controller) -> None:
+        class SlowCompute(FakeCompute):
+            async def http_query(self, method, path, data=None, params=None, **kwargs):
+                self.queries.append((method, path))
+                raise ControllerTimeoutError("request timeout")
+
+        slow = SlowCompute("compute1")
+        clean_controller._computes = {"compute1": slow}
+
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/slow:1", False)
+
+        assert results == [{"compute_id": "compute1", "image": "gns3/slow:1", "status": "queued"}]
+        assert clean_controller._pending_docker_image_deletions["compute1"] == [
+            {"image": "gns3/slow:1", "force": False}
         ]
 
     async def test_connection_failure_is_queued_and_conflict_is_reported(self, clean_controller) -> None:

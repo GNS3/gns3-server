@@ -32,6 +32,7 @@ from gns3server.controller.controller_error import (
     ComputeError,
     ControllerBadRequestError,
     ControllerError,
+    ControllerTimeoutError,
 )
 from gns3server.db.repositories.computes import ComputesRepository
 from gns3server.db.repositories.rbac import RbacRepository
@@ -415,7 +416,9 @@ async def docker_delete_image(
     guard, its daemon still refuses an image used by one of its containers,
     a target not holding the image answers a tolerated 404, and a target
     that cannot be reached gets the deletion queued for its next
-    connection.
+    connection. The propagation is a controller-level action applying the
+    fleet-wide image list: it is not re-checked against the caller's
+    privileges on each target compute.
 
     When the addressed compute is unreachable the deletion is queued
     instead: it is delivered when the compute connects again, and a
@@ -468,9 +471,9 @@ async def docker_delete_image(
         # the daemon refused for a real reason (an image used by a
         # container): not a connection problem, surface it to the client
         raise
-    except ComputeError:
-        # the compute is unreachable: queue the deletion for the next
-        # connection instead of failing the request
+    except (ControllerTimeoutError, ComputeError):
+        # the compute is unreachable (or the request timed out): queue the
+        # deletion for the next connection instead of failing the request
         Controller.instance().queue_docker_image_deletion(str(compute_id), image, force)
         log.info(f"Docker image '{image}' deletion queued for compute '{compute_id}' (compute unreachable)")
         Controller.instance().notification.controller_emit(

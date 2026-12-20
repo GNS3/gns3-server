@@ -505,7 +505,9 @@ async def delete_image(
 
     The deletion is propagated to the connected remote computes holding a
     copy of the image: the controller + local image list is the authority.
-    Computes that are unreachable catch up at connect time.
+    Computes that are unreachable catch up at connect time. The propagation
+    is a controller-level action applying the fleet-wide image list: it is
+    not re-checked against the caller's privileges on each target compute.
 
     Required privilege: Image.Allocate
     """
