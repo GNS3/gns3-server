@@ -197,6 +197,12 @@ compute_api.include_router(
 )
 
 compute_api.include_router(
+    ethernet_switch_nodes.ws_router,
+    prefix="/projects/{project_id}/ethernet_switch/nodes",
+    tags=["Ethernet switch nodes"],
+)
+
+compute_api.include_router(
     frame_relay_switch_nodes.router,
     dependencies=[Depends(compute_authentication)],
     prefix="/projects/{project_id}/frame_relay_switch/nodes",

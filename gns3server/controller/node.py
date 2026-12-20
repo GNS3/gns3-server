@@ -28,7 +28,7 @@ from gns3server.services.configurations.boot_media.profiles import profile_fits_
 from gns3server.services.configurations.shared.node_lease import lifecycle_action, node_lease
 
 from ..config import Config
-from ..utils import int_to_macaddress, macaddress_to_int
+from ..utils import int_to_macaddress, macaddress_to_int, switch_port_mac
 from ..utils.application_id import is_iol_runner_environment
 from ..utils.images import images_directories
 from ..utils.path import is_safe_path
@@ -852,6 +852,7 @@ class Node:
         Update the object with the remote node object
         """
 
+        ports_mapping = self._properties.get("ports_mapping")
         for key, value in response.items():
             if key == "console":
                 self._console = value
@@ -883,6 +884,10 @@ class Node:
             else:
                 self._properties[key] = value
         self._list_ports()
+        if ports_mapping is not None and self._properties.get("ports_mapping") != ports_mapping:
+            # the compute changed the ports by itself (the console of an Ethernet switch can shut a port down),
+            # and nothing else saves it
+            self._project.dump()
         for link in self._links:
             await link.node_updated(self)
 
@@ -1539,9 +1544,10 @@ class Node:
             # Basic node we don't want to have adapter number
             port_number = 0
             for port in self._properties.get("ports_mapping", []):
-                self._ports.append(
-                    PortFactory(port["name"], 0, 0, port_number, "ethernet", short_name=f"e{port_number}")
-                )
+                ethernet_port = PortFactory(port["name"], 0, 0, port_number, "ethernet", short_name=f"e{port_number}")
+                if self._node_type == "ethernet_switch":
+                    ethernet_port.mac_address = switch_port_mac(self._id, port.get("port_number", port_number))
+                self._ports.append(ethernet_port)
                 port_number += 1
         elif self._node_type in ("vpcs"):
             self._ports.append(PortFactory("Ethernet0", 0, 0, 0, "ethernet", short_name="e0"))
