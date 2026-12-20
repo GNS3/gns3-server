@@ -18,6 +18,8 @@ import asyncio
 import json
 import os
 import stat
+import struct
+import uuid
 from pathlib import Path
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1837,3 +1839,38 @@ async def test_a_boot_media_start_failing_after_the_launch_still_consumes_the_pr
             await vm.start()
     assert vm.is_running()
     assert runtime(vm)["state"] == "initialized"
+
+
+def _gpt_head(type_guid):
+    """First 34 sectors of a disk with a GPT holding one partition of the given type."""
+
+    data = bytearray(34 * 512)
+    data[512:520] = b"EFI PART"
+    struct.pack_into("<QII", data, 512 + 72, 2, 128, 128)
+    data[1024:1040] = uuid.UUID(type_guid).bytes_le
+    return bytes(data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "head, expect_warning",
+    [
+        (_gpt_head("C12A7328-F81F-11D2-BA4B-00A0C93EC93B"), True),  # EFI System Partition
+        (_gpt_head("0FC63DAF-8483-4772-8E79-3D69D8477DE4"), False),  # Linux filesystem only
+        (bytes(34 * 512), False),  # MBR / no GPT
+        (None, False),  # qemu-img dd failed, no output file
+    ],
+)
+async def test_warn_if_uefi_disk_in_bios_mode(vm, tmpdir, fake_qemu_img_binary, head, expect_warning):
+
+    async def fake_dd(*args, **kwargs):
+        if head is not None:  # emulate "qemu-img dd ... of=<file>"
+            Path(args[-1].removeprefix("of=")).write_bytes(head)
+        return ""
+
+    vm.project.emit = MagicMock()
+    with asyncio_patch("gns3server.compute.qemu.qemu_vm.QemuVM._find_disk_file_format", return_value="qcow2"):
+        with patch("gns3server.compute.qemu.qemu_vm.subprocess_check_output", side_effect=fake_dd):
+            await vm._warn_if_uefi_disk_in_bios_mode(str(tmpdir / "test.qcow2"))
+
+    assert vm.project.emit.called == expect_warning
