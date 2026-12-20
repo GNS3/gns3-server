@@ -1868,9 +1868,9 @@ async def test_warn_if_uefi_disk_in_bios_mode(vm, tmpdir, fake_qemu_img_binary, 
             Path(args[-1].removeprefix("of=")).write_bytes(head)
         return ""
 
-    vm.project.emit = MagicMock()
-    with asyncio_patch("gns3server.compute.qemu.qemu_vm.QemuVM._find_disk_file_format", return_value="qcow2"):
-        with patch("gns3server.compute.qemu.qemu_vm.subprocess_check_output", side_effect=fake_dd):
-            await vm._warn_if_uefi_disk_in_bios_mode(str(tmpdir / "test.qcow2"))
+    with patch.object(vm.project, "emit") as mock_emit:
+        with asyncio_patch("gns3server.compute.qemu.qemu_vm.QemuVM._find_disk_file_format", return_value="qcow2"):
+            with patch("gns3server.compute.qemu.qemu_vm.subprocess_check_output", side_effect=fake_dd):
+                await vm._warn_if_uefi_disk_in_bios_mode(str(tmpdir / "test.qcow2"))
 
-    assert vm.project.emit.called == expect_warning
+        assert mock_emit.called == expect_warning
