@@ -395,6 +395,9 @@ async def docker_delete_image(
     compute_id: Union[str, UUID],
     image: str = Path(..., pattern=DOCKER_IMAGE_NAME_PATTERN),
     force: bool = Query(False, description="Remove the image even if a container uses it"),
+    propagate: bool = Query(
+        True, description="Also delete the same image on the other computes (per-compute guards still apply)"
+    ),
     templates_repo: TemplatesRepository = Depends(get_repository(TemplatesRepository)),
 ) -> None:
     """
@@ -406,15 +409,24 @@ async def docker_delete_image(
     (even a stopped one) and answers a conflict naming the GNS3 nodes and
     projects using it.
 
-    When the compute is unreachable the deletion is queued instead: it is
-    delivered when the compute connects again, and a docker.image.delete.queued
-    notification is emitted. Docker images are re-pullable artifacts, so a
-    queued deletion is not re-checked against the guards at delivery time.
+    A Docker image deletion is a named action: by default the same image is
+    deleted on the other computes too (pass propagate=false to restrict the
+    deletion to this compute). Each target compute applies its own project
+    guard, its daemon still refuses an image used by one of its containers,
+    a target not holding the image answers a tolerated 404, and a target
+    that cannot be reached gets the deletion queued for its next
+    connection.
 
-    After a successful deletion a docker.image.deleted notification is
-    emitted on the controller notification stream, with the templates and
-    projects that referenced the image, so clients can refresh their image
-    lists.
+    When the addressed compute is unreachable the deletion is queued
+    instead: it is delivered when the compute connects again, and a
+    docker.image.delete.queued notification is emitted. Docker images are
+    re-pullable artifacts, so a queued deletion is not re-checked against
+    the guards at delivery time.
+
+    A docker.image.deleted notification is emitted on the controller
+    notification stream, with the templates and projects that referenced
+    the image and the per-compute outcome of the propagation, so clients
+    can refresh their image lists.
 
     Required privilege: Compute.Modify
     """
@@ -465,11 +477,22 @@ async def docker_delete_image(
             "docker.image.delete.queued",
             {"compute_id": str(compute_id), "image": image},
         )
-        return
-    log.info(f"Docker image '{image}' has been deleted on compute '{compute_id}'")
-    # tell the clients the image changed on this compute: they can refresh
-    # their image lists, and the templates or nodes that referenced the
-    # image can no longer start
+    else:
+        log.info(f"Docker image '{image}' has been deleted on compute '{compute_id}'")
+
+    # a named deletion follows the image across the computes
+    propagation_results = []
+    if propagate:
+        try:
+            propagation_results = await Controller.instance().propagate_docker_image_deletion(
+                str(compute_id), image, force
+            )
+        except Exception as e:  # propagation must never fail the deletion
+            log.warning(f"Could not propagate Docker image '{image}' deletion to the other computes: {e}")
+
+    # tell the clients the image changed: they can refresh their image
+    # lists, and the templates or nodes that referenced the image can no
+    # longer start
     Controller.instance().notification.controller_emit(
         "docker.image.deleted",
         {
@@ -477,6 +500,7 @@ async def docker_delete_image(
             "image": image,
             "referenced_by_templates": referencing_templates,
             "referenced_by_projects": using_projects,
+            "computes": propagation_results,
         },
     )
 

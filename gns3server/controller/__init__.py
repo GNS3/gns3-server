@@ -45,7 +45,7 @@ from ..version import __version__
 from .appliance import Appliance as Appliance
 from .appliance_manager import ApplianceManager
 from .compute import Compute, ComputeError
-from .controller_error import ControllerError, ControllerNotFoundError
+from .controller_error import ComputeConflictError, ControllerError, ControllerNotFoundError
 from .node import Node
 from .notification import Notification
 from .project import Project
@@ -1126,6 +1126,75 @@ class Controller:
                 },
             )
             log.info(f"Deferred Docker image '{image}' deletion delivered to compute '{compute.id}'")
+
+    async def propagate_docker_image_deletion(self, origin_compute_id: str, image: str, force: bool) -> list:
+        """
+        Delete the same Docker image from every other compute: a Docker
+        image deletion is a named action from the controller, so the
+        compute copies of that image follow the origin deletion.
+
+        A target holding a referencing project is skipped unless force is
+        set, a target that cannot be reached gets the deletion queued for
+        its next connection, and an image absent from a target is simply
+        missing. The Docker daemon of each target still refuses an image
+        used by one of its containers.
+
+        Returns one result per target, reported in the
+        docker.image.deleted notification.
+        """
+
+        results: list = []
+        for compute in list(self._computes.values()):
+            compute_id = str(compute.id)
+            if compute_id == str(origin_compute_id):
+                continue
+            if not compute.connected:
+                self.queue_docker_image_deletion(compute_id, image, force)
+                log.info(f"Docker image '{image}' deletion queued for compute '{compute_id}' (compute unreachable)")
+                results.append({"compute_id": compute_id, "image": image, "status": "queued"})
+                continue
+            using_projects = self.find_projects_using_docker_image(compute_id, image)
+            if using_projects and not force:
+                log.warning(
+                    f"Docker image '{image}' not deleted on compute '{compute_id}': "
+                    f"referenced by project(s) {', '.join(using_projects)}"
+                )
+                results.append(
+                    {
+                        "compute_id": compute_id,
+                        "image": image,
+                        "status": "skipped",
+                        "referenced_by_projects": using_projects,
+                    }
+                )
+                continue
+            status: str
+            error: Optional[str]
+            try:
+                await compute.http_query("DELETE", f"/docker/images/{image}", params={"force": str(force).lower()})
+            except ComputeConflictError as e:
+                status, error = "failed", str(e)
+            except ComputeError:
+                # the target became unreachable: queue for the next connection
+                self.queue_docker_image_deletion(compute_id, image, force)
+                log.info(f"Docker image '{image}' deletion queued for compute '{compute_id}' (compute unreachable)")
+                results.append({"compute_id": compute_id, "image": image, "status": "queued"})
+                continue
+            except (ControllerError, HTTPException) as e:
+                status, error = "failed", str(e)
+            else:
+                status, error = "deleted", None
+            result = {"compute_id": compute_id, "image": image, "status": status}
+            if error is not None:
+                result["error"] = error
+            results.append(result)
+            if status == "deleted":
+                log.info(f"Docker image '{image}' has been deleted on compute '{compute_id}'")
+            elif status == "failed":
+                log.warning(f"Could not delete Docker image '{image}' on compute '{compute_id}': {error}")
+            else:
+                log.debug(f"Docker image '{image}' was already absent from compute '{compute_id}'")
+        return results
 
     def on_compute_connected(self, compute):
         """

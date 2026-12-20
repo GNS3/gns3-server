@@ -219,3 +219,80 @@ class TestPendingDockerImageDeletions:
         assert clean_controller._pending_docker_image_deletions["compute1"] == [
             {"image": "nginx:latest", "force": False}
         ]
+
+
+class TestDockerImageDeletionPropagation:
+    async def test_propagates_to_other_connected_computes(self, clean_controller) -> None:
+        origin = FakeCompute("local")
+        target = FakeCompute("compute1")
+        other = FakeCompute("compute2")
+        clean_controller._computes = {"local": origin, "compute1": target, "compute2": other}
+
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/frr:latest", False)
+
+        assert origin.queries == []  # the origin is not its own target
+        assert ("DELETE", "/docker/images/gns3/frr:latest") in target.queries
+        assert ("DELETE", "/docker/images/gns3/frr:latest") in other.queries
+        assert [r["compute_id"] for r in results] == ["compute1", "compute2"]
+        assert all(r["status"] == "deleted" for r in results)
+
+    async def test_skips_target_referenced_by_project_unless_forced(self, clean_controller, monkeypatch) -> None:
+        compute = FakeCompute("compute1")
+        clean_controller._computes = {"compute1": compute}
+        monkeypatch.setattr(
+            clean_controller,
+            "find_projects_using_docker_image",
+            lambda compute_id, image: ["Guarded project"],
+        )
+
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/guarded:1", False)
+
+        assert compute.queries == []
+        assert results == [
+            {
+                "compute_id": "compute1",
+                "image": "gns3/guarded:1",
+                "status": "skipped",
+                "referenced_by_projects": ["Guarded project"],
+            }
+        ]
+
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/guarded:1", True)
+
+        assert ("DELETE", "/docker/images/gns3/guarded:1") in compute.queries
+        assert results[0]["status"] == "deleted"
+
+    async def test_offline_target_is_queued(self, clean_controller) -> None:
+        offline = FakeCompute("compute1")
+        offline.connected = False
+        clean_controller._computes = {"compute1": offline}
+
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/offline:2", False)
+
+        assert offline.queries == []
+        assert results == [{"compute_id": "compute1", "image": "gns3/offline:2", "status": "queued"}]
+        assert clean_controller._pending_docker_image_deletions["compute1"] == [
+            {"image": "gns3/offline:2", "force": False}
+        ]
+
+    async def test_connection_failure_is_queued_and_conflict_is_reported(self, clean_controller) -> None:
+        from gns3server.controller.controller_error import ComputeError
+
+        flaky = FakeCompute("compute1", fail_paths=("/docker/images/gns3/conflict:1",))
+
+        class ConnectionLostCompute(FakeCompute):
+            async def http_query(self, method, path, data=None, params=None, **kwargs):
+                self.queries.append((method, path))
+                raise ComputeError("connection lost")
+
+        lost = ConnectionLostCompute("compute2")
+        clean_controller._computes = {"compute1": flaky, "compute2": lost}
+
+        results = await clean_controller.propagate_docker_image_deletion("local", "gns3/conflict:1", False)
+
+        by_compute = {r["compute_id"]: r for r in results}
+        assert by_compute["compute1"]["status"] == "failed"
+        assert by_compute["compute2"]["status"] == "queued"
+        assert clean_controller._pending_docker_image_deletions["compute2"] == [
+            {"image": "gns3/conflict:1", "force": False}
+        ]

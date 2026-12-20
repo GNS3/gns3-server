@@ -407,6 +407,7 @@ class TestComputeFeatures:
         with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
             controller.return_value.get_compute.return_value = compute
             controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
             response = await client.delete(
                 app.url_path_for(
                     "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/pinned-elsewhere:1"
@@ -423,6 +424,7 @@ class TestComputeFeatures:
                     "image": "gns3/pinned-elsewhere:1",
                     "referenced_by_templates": [],
                     "referenced_by_projects": [],
+                    "computes": [],
                 },
             )
 
@@ -453,6 +455,7 @@ class TestComputeFeatures:
         with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
             controller.return_value.get_compute.return_value = compute
             controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
             response = await client.delete(
                 app.url_path_for(
                     "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/force-delete-test:2"
@@ -470,6 +473,7 @@ class TestComputeFeatures:
                     "image": "gns3/force-delete-test:2",
                     "referenced_by_templates": ["Alpine force test"],
                     "referenced_by_projects": [],
+                    "computes": [],
                 },
             )
 
@@ -486,6 +490,7 @@ class TestComputeFeatures:
         with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
             controller.return_value.get_compute.return_value = compute
             controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
             response = await client.delete(
                 app.url_path_for(
                     "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/delete-event-test:1"
@@ -499,6 +504,7 @@ class TestComputeFeatures:
                     "image": "gns3/delete-event-test:1",
                     "referenced_by_templates": [],
                     "referenced_by_projects": [],
+                    "computes": [],
                 },
             )
 
@@ -586,6 +592,7 @@ class TestComputeFeatures:
         with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
             controller.return_value.get_compute.return_value = compute
             controller.return_value.find_projects_using_docker_image = MagicMock(return_value=["Guarded project"])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
             response = await client.delete(
                 app.url_path_for(
                     "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/project-force:1"
@@ -603,6 +610,7 @@ class TestComputeFeatures:
                     "image": "gns3/project-force:1",
                     "referenced_by_templates": [],
                     "referenced_by_projects": ["Guarded project"],
+                    "computes": [],
                 },
             )
 
@@ -619,6 +627,7 @@ class TestComputeFeatures:
         with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
             controller.return_value.get_compute.return_value = compute
             controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
             response = await client.delete(
                 app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/offline:1")
             )
@@ -626,9 +635,86 @@ class TestComputeFeatures:
             controller.return_value.queue_docker_image_deletion.assert_called_once_with(
                 str(test_compute.compute_id), "gns3/offline:1", False
             )
+            queued_calls = [
+                c
+                for c in controller.return_value.notification.controller_emit.call_args_list
+                if c.args[0] == "docker.image.delete.queued"
+            ]
+            assert queued_calls == [
+                (
+                    (
+                        "docker.image.delete.queued",
+                        {"compute_id": str(test_compute.compute_id), "image": "gns3/offline:1"},
+                    ),
+                    {},
+                )
+            ]
+
+    async def test_compute_delete_docker_image_propagates_to_other_computes(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        A Docker image deletion is a named action: after the addressed
+        compute, the same image is deleted on the other computes and the
+        per-compute outcome lands in the notification.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(
+                return_value=[
+                    {"compute_id": "other", "image": "gns3/fanout:1", "status": "deleted"},
+                ]
+            )
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/fanout:1")
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            controller.return_value.propagate_docker_image_deletion.assert_called_once_with(
+                str(test_compute.compute_id), "gns3/fanout:1", False
+            )
             controller.return_value.notification.controller_emit.assert_called_once_with(
-                "docker.image.delete.queued",
-                {"compute_id": str(test_compute.compute_id), "image": "gns3/offline:1"},
+                "docker.image.deleted",
+                {
+                    "compute_id": str(test_compute.compute_id),
+                    "image": "gns3/fanout:1",
+                    "referenced_by_templates": [],
+                    "referenced_by_projects": [],
+                    "computes": [{"compute_id": "other", "image": "gns3/fanout:1", "status": "deleted"}],
+                },
+            )
+
+    async def test_compute_delete_docker_image_without_propagation(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        propagate=false restricts the deletion to the addressed compute.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/local-only:1"),
+                params={"propagate": False},
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            controller.return_value.propagate_docker_image_deletion.assert_not_called()
+            controller.return_value.notification.controller_emit.assert_called_once_with(
+                "docker.image.deleted",
+                {
+                    "compute_id": str(test_compute.compute_id),
+                    "image": "gns3/local-only:1",
+                    "referenced_by_templates": [],
+                    "referenced_by_projects": [],
+                    "computes": [],
+                },
             )
 
     async def test_compute_delete_docker_image_surfaces_daemon_conflict(
@@ -644,6 +730,7 @@ class TestComputeFeatures:
         with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
             controller.return_value.get_compute.return_value = compute
             controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
             response = await client.delete(
                 app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/busy:1")
             )
