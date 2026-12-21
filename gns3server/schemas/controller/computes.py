@@ -141,6 +141,11 @@ class ComputeDockerImage(BaseModel):
         default=0,
         description="Number of Docker templates using this image. Computed at read time, not persisted",
     )
+    projects_count: int = Field(
+        default=0,
+        description="Number of projects (opened or closed) with at least one node on this compute using this "
+        "image. Computed at read time, not persisted",
+    )
 
 
 class AutoIdlePC(BaseModel):

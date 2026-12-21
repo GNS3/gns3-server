@@ -67,6 +67,7 @@ from gns3server.utils.images import (
     default_images_directory,
     get_builtin_disks,
     read_image_info,
+    remove_checksum,
     write_image,
 )
 
@@ -374,7 +375,8 @@ async def prune_images(
     from the confirmed preview are considered, and each one is re-checked
     before deletion: an image that gained a template or a project
     reference — or whose contents changed — in the meantime is skipped,
-    not deleted.
+    not deleted. Deleted images are propagated to the connected remote
+    computes holding a copy.
 
     Required privilege: Image.Allocate
     """
@@ -392,6 +394,13 @@ async def prune_images(
         is_in_use=Controller.instance().find_projects_using_image,
         allowed_records=confirmed.image_records,
     )
+    for candidate in report.deleted:
+        # per-image audit line, matching the single-delete and template-prune paths
+        log.info(f"Image '{candidate.path}' ({candidate.image_type}) has been deleted")
+        try:
+            await Controller.instance().propagate_image_deletion(candidate.image_type, candidate.path)
+        except Exception as e:  # propagation must never fail the prune
+            log.warning("Could not propagate prune of image '%s' to computes: %s", candidate.path, e)
     return schemas.ImagePruneResult(
         deleted=[
             schemas.ImagePruneCandidate(
@@ -496,6 +505,12 @@ async def delete_image(
     """
     Delete an image.
 
+    The deletion is propagated to the connected remote computes holding a
+    copy of the image: the controller + local image list is the authority.
+    Computes that are unreachable catch up at connect time. The propagation
+    is a controller-level action applying the fleet-wide image list: it is
+    not re-checked against the caller's privileges on each target compute.
+
     Required privilege: Image.Allocate
     """
 
@@ -521,6 +536,7 @@ async def delete_image(
         raise ControllerError(f"Image '{image_path}' is used by one or more projects: {', '.join(project_names)}")
 
     path = image.path
+    image_type = image.image_type
     revision = (image.image_id, image.checksum, image.file_fingerprint)
     async with image_lock(path):
         image = await images_repo.get_image(path, refresh=True)
@@ -537,5 +553,16 @@ async def delete_image(
             pass
         except OSError as e:
             raise ControllerError(f"Could not delete image file '{image.path}': {e}") from e
+        # do not leave the cached checksum sidecar behind: a different file
+        # re-uploaded under the same name must not inherit the old digest
+        try:
+            remove_checksum(path)
+        except OSError as e:
+            log.warning("Could not remove checksum sidecar of '%s': %s", path, e)
         if not await images_repo.delete_image_exact(image.image_id):
             raise ControllerError(f"Image '{image_path}' could not be deleted")
+        log.info(f"Image '{path}' ({image_type}) has been deleted")
+    try:
+        await Controller.instance().propagate_image_deletion(image_type, path)
+    except Exception as e:  # propagation must never fail the local deletion
+        log.warning("Could not propagate deletion of image '%s' to computes: %s", path, e)

@@ -515,6 +515,9 @@ class Compute:
             self._connection_failure = 0
             self._last_error = None
             self._controller.notification.controller_emit("compute.updated", self.asdict())
+            # reconcile images with the controller's authoritative list and
+            # deliver the Docker image deletions queued while offline
+            self._controller.on_compute_connected(self)
 
     async def disconnect(self):
         """

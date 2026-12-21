@@ -38,9 +38,38 @@ from gns3server.db.repositories.users import UsersRepository
 from gns3server.services import auth_service
 from gns3server.services.authentication import DEFAULT_JWT_SECRET_KEY
 from gns3server.services.templates import BUILTIN_TEMPLATES
+from gns3server.utils.images import default_images_directory
 from tests.utils import asyncio_patch
 
 pytestmark = pytest.mark.asyncio
+
+
+class FakeRemoteCompute:
+    """
+    A minimal stand-in for a registered remote compute, recording the
+    queries it receives.
+    """
+
+    def __init__(self, compute_id, connected=True):
+        self.id = compute_id
+        self.connected = connected
+        self.queries = []
+
+    async def http_query(self, method, path, data=None, params=None, **kwargs):
+        self.queries.append({"method": method, "path": path, "params": params})
+        return None
+
+
+@pytest.fixture
+def isolated_controller(controller):
+    """
+    The controller fixture resets the Controller singleton before the
+    test; drop injected computes afterwards so they cannot leak into
+    tests that do not reset the singleton.
+    """
+
+    yield controller
+    controller._computes = {}
 
 
 class TestTemplateRoutes:
@@ -353,6 +382,96 @@ class TestTemplateRoutes:
 
         images = await images_repo.get_images()
         assert len(images) == 0
+
+    async def test_template_delete_with_prune_images_propagates_to_computes(
+        self,
+        app: FastAPI,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        tmpdir: str,
+        isolated_controller,
+    ) -> None:
+        """
+        Images pruned with the template go through the same deletion
+        semantics as the image manager: the checksum sidecar is removed and
+        the connected computes are asked to delete their copies.
+        """
+
+        image1 = os.path.join(default_images_directory("qemu"), "image3.qcow2")
+        os.makedirs(os.path.dirname(image1), exist_ok=True)
+        with open(image1, "wb+") as f:
+            f.write(b"\x42\x42\x42\x42")
+        with open(image1 + ".md5sum", "w") as f:
+            f.write("0" * 32)
+
+        images_repo = ImagesRepository(db_session)
+        await images_repo.add_image("image3.qcow2", "qemu", 42, image1, "e342eb86c1229b6c154367a5476969b5", "md5")
+
+        template_id = str(uuid.uuid4())
+        params = {
+            "template_id": template_id,
+            "name": "QEMU_PRUNE_PROPAGATE",
+            "compute_id": "local",
+            "hda_disk_image": "image3.qcow2",
+            "template_type": "qemu",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+
+        compute = FakeRemoteCompute("compute1")
+        isolated_controller._computes["compute1"] = compute
+
+        response = await client.delete(
+            app.url_path_for("delete_template", template_id=template_id), params={"prune_images": True}
+        )
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert not os.path.exists(image1)
+        # the cached checksum sidecar must not survive the image
+        assert not os.path.exists(image1 + ".md5sum")
+        assert {"method": "DELETE", "path": "/qemu/images/image3.qcow2", "params": None} in compute.queries
+
+    async def test_template_delete_with_prune_images_skips_out_of_root_propagation(
+        self,
+        app: FastAPI,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        tmpdir: str,
+        isolated_controller,
+    ) -> None:
+        """
+        An image stored outside the images directory cannot be addressed on
+        a compute without risking a basename collision with a different,
+        live image: the pruning deletes it locally but its propagation is
+        skipped.
+        """
+
+        image1 = os.path.join(tmpdir, "image4.qcow2")
+        with open(image1, "wb+") as f:
+            f.write(b"\x42\x42\x42\x42")
+
+        images_repo = ImagesRepository(db_session)
+        await images_repo.add_image("image4.qcow2", "qemu", 42, image1, "e342eb86c1229b6c154367a5476969b5", "md5")
+
+        template_id = str(uuid.uuid4())
+        params = {
+            "template_id": template_id,
+            "name": "QEMU_PRUNE_OUT_OF_ROOT",
+            "compute_id": "local",
+            "hda_disk_image": "image4.qcow2",
+            "template_type": "qemu",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+
+        compute = FakeRemoteCompute("compute1")
+        isolated_controller._computes["compute1"] = compute
+
+        response = await client.delete(
+            app.url_path_for("delete_template", template_id=template_id), params={"prune_images": True}
+        )
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert not os.path.exists(image1)  # deleted locally
+        assert compute.queries == []  # but not propagated
 
     @staticmethod
     async def _add_closed_project_with_node(controller: Controller, name: str, node: dict):

@@ -26,9 +26,10 @@ from typing import List, Optional
 from fastapi import APIRouter, Body, HTTPException, Path, Query, Request, status
 from fastapi.responses import FileResponse
 
+from gns3server.compute.compute_error import ComputeNotFoundError
 from gns3server.compute.docker import Docker
 from gns3server.compute.docker.docker_archive import ROOTFS, detect_docker_archive_format
-from gns3server.compute.docker.docker_error import DockerError
+from gns3server.compute.docker.docker_error import DockerError, DockerHttp404Error
 from gns3server.compute.dynamips import Dynamips
 from gns3server.compute.iou import IOU
 from gns3server.compute.notification_manager import NotificationManager
@@ -228,7 +229,9 @@ async def delete_docker_image(
     Delete a Docker image from the Docker daemon.
 
     The daemon refuses to delete an image used by a container (even a stopped
-    one) and answers a conflict, unless force is set.
+    one) and answers a conflict, unless force is set. An image the daemon does
+    not hold answers a 404, so callers can tell "already gone" apart from a
+    conflict.
     """
 
     image = urllib.parse.unquote(image)
@@ -237,7 +240,13 @@ async def delete_docker_image(
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     docker_manager = Docker.instance()
-    await docker_manager.delete_image(image, force=force)
+    try:
+        await docker_manager.delete_image(image, force=force)
+    except DockerHttp404Error:
+        # the daemon answers 404 for a missing image: surface it as 404
+        # instead of the generic NodeError conflict, so the controller can
+        # report the image as absent instead of failed
+        raise ComputeNotFoundError(f"Docker image '{image}' does not exist on this compute")
 
 
 @router.get("/dynamips/images")
@@ -248,6 +257,17 @@ async def get_dynamips_images() -> List[dict]:
 
     dynamips_manager = Dynamips.instance()
     return await dynamips_manager.list_images()
+
+
+@router.delete("/dynamips/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_dynamips_image(filename: str) -> None:
+    """
+    Delete a Dynamips IOS image.
+    """
+
+    filename = urllib.parse.unquote(filename)
+    dynamips_manager = Dynamips.instance()
+    await dynamips_manager.delete_image(filename)
 
 
 @router.post("/dynamips/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
@@ -291,6 +311,17 @@ async def get_iou_images() -> List[dict]:
     return await iou_manager.list_images()
 
 
+@router.delete("/iou/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_iou_image(filename: str) -> None:
+    """
+    Delete an IOU image.
+    """
+
+    filename = urllib.parse.unquote(filename)
+    iou_manager = IOU.instance()
+    await iou_manager.delete_image(filename)
+
+
 @router.post("/iou/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
 async def upload_iou_image(filename: str, request: Request) -> None:
     """
@@ -326,6 +357,14 @@ async def get_qemu_images() -> List[dict]:
 
     qemu_manager = Qemu.instance()
     return await qemu_manager.list_images()
+
+
+@router.delete("/qemu/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_qemu_image(filename: str) -> None:
+
+    filename = urllib.parse.unquote(filename)
+    qemu_manager = Qemu.instance()
+    await qemu_manager.delete_image(filename)
 
 
 @router.post("/qemu/images/{filename:path}", status_code=status.HTTP_204_NO_CONTENT)

@@ -18,6 +18,7 @@
 API routes for computes.
 """
 
+import logging
 from typing import Any, List, Optional, Union, cast
 from uuid import UUID
 
@@ -26,7 +27,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 import gns3server.db.models as models
 from gns3server import schemas
 from gns3server.controller import Controller
-from gns3server.controller.controller_error import ControllerBadRequestError, ControllerError
+from gns3server.controller.controller_error import (
+    ComputeConflictError,
+    ComputeError,
+    ControllerBadRequestError,
+    ControllerError,
+    ControllerTimeoutError,
+)
 from gns3server.db.repositories.computes import ComputesRepository
 from gns3server.db.repositories.rbac import RbacRepository
 from gns3server.db.repositories.templates import TemplatesRepository
@@ -39,6 +46,8 @@ from gns3server.utils.images import (
 
 from .dependencies.database import get_repository
 from .dependencies.rbac import has_privilege
+
+log = logging.getLogger(__name__)
 
 responses: dict[int | str, dict[str, Any]] = {404: {"model": schemas.ErrorMessage, "description": "Compute not found"}}
 
@@ -233,6 +242,11 @@ async def docker_get_images(
     Get Docker images from a compute.
 
     Required privilege: Compute.Audit
+
+    Each image reports projects_count: the number of projects (opened or
+    closed) with at least one node on this compute using it. Docker
+    containers do not survive a closed project, so this is derived from the
+    projects' topologies, not from the compute.
     """
 
     compute = Controller.instance().get_compute(str(compute_id))
@@ -249,8 +263,13 @@ async def docker_get_images(
         ):
             canonical = canonical_docker_image_name(str(template.image))
             templates_by_image[canonical] = templates_by_image.get(canonical, 0) + 1
+    # one pass over all projects: map each canonical image name to the
+    # projects using it on this compute
+    projects_by_image = Controller.instance().collect_docker_image_projects(str(compute_id))
     for image in result:
-        image["templates_count"] = templates_by_image.get(canonical_docker_image_name(image["image"]), 0)
+        canonical = canonical_docker_image_name(image["image"])
+        image["templates_count"] = templates_by_image.get(canonical, 0)
+        image["projects_count"] = len(projects_by_image.get(canonical, ()))
     return result
 
 
@@ -377,19 +396,40 @@ async def docker_delete_image(
     compute_id: Union[str, UUID],
     image: str = Path(..., pattern=DOCKER_IMAGE_NAME_PATTERN),
     force: bool = Query(False, description="Remove the image even if a container uses it"),
+    propagate: bool = Query(
+        True, description="Also delete the same image on the other computes (per-compute guards still apply)"
+    ),
     templates_repo: TemplatesRepository = Depends(get_repository(TemplatesRepository)),
 ) -> None:
     """
     Delete a Docker image on a compute.
 
-    The deletion is refused while templates reference the image, unless force
-    is set. The compute also refuses an image used by a container (even a
-    stopped one) and answers a conflict naming the GNS3 nodes and projects
-    using it.
+    The deletion is refused while templates reference the image, or while a
+    node in any project (opened or closed) on this compute uses it, unless
+    force is set. The compute also refuses an image used by a container
+    (even a stopped one) and answers a conflict naming the GNS3 nodes and
+    projects using it.
 
-    After a successful deletion a docker.image.deleted notification is
-    emitted on the controller notification stream, with the templates that
-    referenced the image, so clients can refresh their image lists.
+    A Docker image deletion is a named action: by default the same image is
+    deleted on the other computes too (pass propagate=false to restrict the
+    deletion to this compute). Each target compute applies its own project
+    guard, its daemon still refuses an image used by one of its containers,
+    a target not holding the image answers a tolerated 404, and a target
+    that cannot be reached gets the deletion queued for its next
+    connection. The propagation is a controller-level action applying the
+    fleet-wide image list: it is not re-checked against the caller's
+    privileges on each target compute.
+
+    When the addressed compute is unreachable the deletion is queued
+    instead: it is delivered when the compute connects again, and a
+    docker.image.delete.queued notification is emitted. Docker images are
+    re-pullable artifacts, so a queued deletion is not re-checked against
+    the guards at delivery time.
+
+    A docker.image.deleted notification is emitted on the controller
+    notification stream, with the templates and projects that referenced
+    the image and the per-compute outcome of the propagation, so clients
+    can refresh their image lists.
 
     Required privilege: Compute.Modify
     """
@@ -413,17 +453,57 @@ async def docker_delete_image(
             details={"referenced_by_templates": referencing_templates},
         )
 
+    # a closed project leaves no container behind, so only the projects'
+    # topologies can tell that this image is still needed on this compute
+    using_projects = Controller.instance().find_projects_using_docker_image(str(compute_id), image)
+    if using_projects and not force:
+        raise ControllerError(
+            f"Image '{image}' is referenced by node(s) in project(s): {', '.join(using_projects)}. "
+            f"Delete the nodes first or repeat with force=true.",
+            code="image_referenced_by_projects",
+            details={"referenced_by_projects": using_projects},
+        )
+
     compute = Controller.instance().get_compute(str(compute_id))
-    await compute.http_query("DELETE", f"/docker/images/{image}", params={"force": str(force).lower()})
-    # tell the clients the image changed on this compute: they can refresh
-    # their image lists, and the templates that referenced the image can no
-    # longer start their nodes
+    try:
+        await compute.http_query("DELETE", f"/docker/images/{image}", params={"force": str(force).lower()})
+    except ComputeConflictError:
+        # the daemon refused for a real reason (an image used by a
+        # container): not a connection problem, surface it to the client
+        raise
+    except (ControllerTimeoutError, ComputeError):
+        # the compute is unreachable (or the request timed out): queue the
+        # deletion for the next connection instead of failing the request
+        Controller.instance().queue_docker_image_deletion(str(compute_id), image, force)
+        log.info(f"Docker image '{image}' deletion queued for compute '{compute_id}' (compute unreachable)")
+        Controller.instance().notification.controller_emit(
+            "docker.image.delete.queued",
+            {"compute_id": str(compute_id), "image": image},
+        )
+    else:
+        log.info(f"Docker image '{image}' has been deleted on compute '{compute_id}'")
+
+    # a named deletion follows the image across the computes
+    propagation_results = []
+    if propagate:
+        try:
+            propagation_results = await Controller.instance().propagate_docker_image_deletion(
+                str(compute_id), image, force
+            )
+        except Exception as e:  # propagation must never fail the deletion
+            log.warning(f"Could not propagate Docker image '{image}' deletion to the other computes: {e}")
+
+    # tell the clients the image changed: they can refresh their image
+    # lists, and the templates or nodes that referenced the image can no
+    # longer start
     Controller.instance().notification.controller_emit(
         "docker.image.deleted",
         {
             "compute_id": str(compute_id),
             "image": image,
             "referenced_by_templates": referencing_templates,
+            "referenced_by_projects": using_projects,
+            "computes": propagation_results,
         },
     )
 
