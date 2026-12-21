@@ -16,7 +16,9 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import json
+import logging
 import os
+import stat
 import uuid
 import zipfile
 from pathlib import Path
@@ -24,11 +26,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gns3server.controller.controller_error import ControllerError
-from gns3server.controller.export_project import export_project
 from gns3server.controller.import_project import _move_files_to_compute, import_project
-from gns3server.controller.project import Project
-from gns3server.utils.asyncio import aiozipstream
 from gns3server.version import __version__
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
@@ -185,19 +183,14 @@ async def test_import_over_a_registered_project_is_visible(tmpdir, controller):
     assert gns3_files == ["hello.gns3"]
 
 
-async def write_file(path, z):
-
-    with open(path, "wb") as f:
-        async for chunk in z:
-            f.write(chunk)
-
-
 @pytest.fixture
-def export_project_with_symlink(tmpdir, controller):
-    async def _export(symlink_target):
-        project = Project(controller=controller, name="test", filename="project.gns3")
-        project.dump = MagicMock()
+def archive_with_symlink(tmpdir):
+    """
+    Build a project archive containing a symlink entry directly with zipfile
+    (export no longer emits symlink entries).
+    """
 
+    async def _archive(symlink_target, entry_name="vm1/dynamips/symlink"):
         topology = {
             "project_id": str(uuid.uuid4()),
             "name": "test",
@@ -206,81 +199,107 @@ def export_project_with_symlink(tmpdir, controller):
             "topology": {},
             "version": "2.0.0",
         }
-
-        with open(os.path.join(project.path, "project.gns3"), "w+") as f:
-            json.dump(topology, f)
-
-        os.makedirs(os.path.join(project.path, "vm1", "dynamips"))
-        symlink_path = os.path.join(project.path, "vm1", "dynamips", "symlink")
-        os.symlink(symlink_target, symlink_path)
-
         zip_path = str(tmpdir / "project.zip")
-        with aiozipstream.ZipFile() as z:
-            with patch(
-                "gns3server.compute.Dynamips.get_images_directory",
-                return_value=str(tmpdir / "IOS"),
-            ):
-                await export_project(z, project, str(tmpdir), include_images=False)
-                await write_file(zip_path, z)
-
-        with zipfile.ZipFile(zip_path) as archive:
-            assert archive.namelist().count("project.gns3") == 1
-
+        with zipfile.ZipFile(zip_path, "w") as z:
+            z.writestr("project.gns3", json.dumps(topology))
+            zip_info = zipfile.ZipInfo(entry_name)
+            zip_info.create_system = 3
+            zip_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            z.writestr(zip_info, symlink_target)
         return zip_path
 
-    return _export
+    return _archive
 
 
 @pytest.mark.asyncio
-async def test_import_project_containing_symlink(controller, export_project_with_symlink):
+async def test_import_project_containing_symlink(controller, archive_with_symlink, caplog):
     """
-    Test importing a project containing a valid symlink (target inside the project directory).
+    Symlink entries are no longer restored on import: the placeholder file is
+    removed and no link is created.
     """
 
     project_id = str(uuid.uuid4())
-    symlink_target = "../symlink_target"
-    zip_path = await export_project_with_symlink(symlink_target)
+    zip_path = await archive_with_symlink("../symlink_target")
+
+    with caplog.at_level(logging.WARNING):
+        with open(zip_path, "rb") as f:
+            project = await import_project(controller, project_id, f)
+
+    assert project.name == "test"
+    assert project.id == project_id
+    assert not os.path.lexists(os.path.join(project.path, "vm1", "dynamips", "symlink"))
+    assert "no longer restored" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_import_project_containing_absolute_symlink(controller, archive_with_symlink):
+    """
+    An absolute symlink entry is dropped on import: no error, no link.
+    """
+
+    project_id = str(uuid.uuid4())
+    zip_path = await archive_with_symlink("/tmp/anywhere")
 
     with open(zip_path, "rb") as f:
         project = await import_project(controller, project_id, f)
 
-    assert project.name == "test"
     assert project.id == project_id
-    symlink_path = os.path.join(project.path, "vm1", "dynamips", "symlink")
-    assert os.path.islink(symlink_path)
-    assert os.readlink(symlink_path) == symlink_target
+    assert not os.path.lexists(os.path.join(project.path, "vm1", "dynamips", "symlink"))
 
 
 @pytest.mark.asyncio
-async def test_import_project_containing_absolute_symlink(controller, export_project_with_symlink):
+async def test_import_project_containing_escaping_symlink(controller, archive_with_symlink):
     """
-    Test importing a project containing an absolute symlink.
-    This should fail because absolute symlinks are not allowed for security reasons.
+    A symlink entry whose target escapes the project directory is dropped on
+    import: no error, no link.
     """
 
     project_id = str(uuid.uuid4())
-    symlink_target = "/tmp/anywhere"
-    zip_path = await export_project_with_symlink(symlink_target)
+    zip_path = await archive_with_symlink("../../../../symlink_target")
 
-    with pytest.raises(ControllerError):
-        with open(zip_path, "rb") as f:
-            await import_project(controller, project_id, f)
+    with open(zip_path, "rb") as f:
+        project = await import_project(controller, project_id, f)
+
+    assert project.id == project_id
+    assert not os.path.lexists(os.path.join(project.path, "vm1", "dynamips", "symlink"))
 
 
 @pytest.mark.asyncio
-async def test_import_project_containing_escaping_symlink(controller, export_project_with_symlink):
+async def test_import_project_with_chained_symlinks(tmpdir, controller):
     """
-    Test importing a project containing a symlink that escapes the project directory.
-    This should fail because symlinks that escape the project directory are not allowed for security reasons.
+    A chain of individually valid symlink entries must not create any symlink
+    on import. Each entry passes a per-link creation-time check, but once the
+    last entry re-points the directory link the first escaping link resolves
+    outside the project: p -> deep dir, NAME -> p/../../../outside, ./p -> .
     """
 
     project_id = str(uuid.uuid4())
-    symlink_target = "../../../../symlink_target"
-    zip_path = await export_project_with_symlink(symlink_target)
+    topology = {
+        "project_id": str(uuid.uuid4()),
+        "name": "test",
+        "auto_open": True,
+        "auto_start": True,
+        "topology": {},
+        "version": "2.0.0",
+    }
+    zip_path = str(tmpdir / "chain.zip")
+    with zipfile.ZipFile(zip_path, "w") as z:
+        z.writestr("project.gns3", json.dumps(topology))
+        for name, target in (
+            ("p", "q/q/q/q"),
+            ("escape.gns3", "p/../../../outside"),
+            ("./p", "."),
+        ):
+            zip_info = zipfile.ZipInfo(name)
+            zip_info.create_system = 3
+            zip_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            z.writestr(zip_info, target)
 
-    with pytest.raises(ControllerError):
-        with open(zip_path, "rb") as f:
-            await import_project(controller, project_id, f)
+    with open(zip_path, "rb") as f:
+        project = await import_project(controller, project_id, f)
+
+    for entry in ("p", "q", "escape.gns3"):
+        assert not os.path.lexists(os.path.join(project.path, entry))
 
 
 @pytest.mark.asyncio

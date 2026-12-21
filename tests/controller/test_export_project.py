@@ -18,7 +18,6 @@
 
 import json
 import os
-import stat
 import tempfile
 import zipfile
 from pathlib import Path
@@ -170,9 +169,7 @@ async def test_export(tmpdir, project):
         assert "vm-1/dynamips/test_log.txt" not in myzip.namelist()
         assert "images/IOS/test.image" not in myzip.namelist()
 
-        assert "vm-1/dynamips/symlink" in myzip.namelist()
-        zip_info = myzip.getinfo("vm-1/dynamips/symlink")
-        assert stat.S_ISLNK(zip_info.external_attr >> 16)
+        assert "vm-1/dynamips/symlink" not in myzip.namelist()
 
         with myzip.open("project.gns3") as myfile:
             topo = json.loads(myfile.read().decode())["topology"]

@@ -138,7 +138,7 @@ async def import_project(
         try:
             with zipfile_zstd.ZipFile(stream) as zip_file:
                 await wait_run_in_executor(zip_file.extractall, path)
-                _create_symbolic_links(zip_file, path)
+                _remove_symlink_entries(zip_file, path)
         except zipfile_zstd.BadZipFile:
             raise ControllerError("Cannot extract files from GNS3 project (invalid zip)")
 
@@ -257,44 +257,41 @@ async def import_project(
             reservation.release()
 
 
-def _create_symbolic_links(zip_file, path):
+def _remove_symlink_entries(zip_file, path):
     """
-    Manually create symbolic links (if any) because ZipFile does not support it.
-    Refuse any target that escapes `path`.
+    ZipFile does not create symlinks: a symlink entry is extracted as a regular
+    file whose content is the target path. GNS3 used to turn those entries back
+    into symlinks, but the per-link checks ran at creation time, so a chain of
+    individually valid entries could re-point a directory link after earlier
+    links had been approved, and writing the topology through the final link
+    escaped the project directory (arbitrary file write). Symbolic links are
+    therefore no longer restored: the placeholder files are removed and a
+    warning is logged.
 
     :param zip_file: ZipFile instance
     :param path: project location
     """
 
     path_root = os.path.realpath(path) + os.sep
+    removed = 0
     for zip_info in zip_file.infolist():
         if not stat.S_ISLNK(zip_info.external_attr >> 16):
             continue
-        symlink_target = zip_file.read(zip_info.filename).decode()
-        symlink_path = os.path.join(path, zip_info.filename)
-
-        # 1. Reject absolute targets outright.
-        if os.path.isabs(symlink_target):
-            raise ControllerError(f"Symlink {zip_info.filename!r} has absolute target {symlink_target!r}, refusing")
-
-        # 2. Reject paths where the entry name itself escapes (defence in depth;
-        #    extractall normally would already have caught this).
-        member_abs = os.path.realpath(symlink_path)
-        if not (member_abs + os.sep).startswith(path_root) and member_abs + os.sep != path_root:
-            raise ControllerError(f"Symlink entry {zip_info.filename!r} escapes project dir, refusing")
-
-        # 3. Resolve the symlink target relative to the entry's own parent
-        #    directory and verify the resolved real path stays inside `path`.
-        link_dir = os.path.realpath(os.path.dirname(symlink_path))
-        resolved_target = os.path.realpath(os.path.join(link_dir, symlink_target))
-        if not (resolved_target + os.sep).startswith(path_root) and resolved_target + os.sep != path_root:
-            raise ControllerError("Symlink {zip_info.filename!r} -> {symlink_target!r} escapes project dir, refusing")
-
-        try:
-            os.remove(symlink_path)
-            os.symlink(symlink_target, symlink_path)
-        except OSError as e:
-            raise ControllerError(f"Cannot create symbolic link: {e}")
+        member_path = os.path.join(path, zip_info.filename)
+        # The entry name comes from the archive: only delete the extracted
+        # placeholder if it really landed inside the project directory
+        # (extractall sanitizes dangerous names, so it may not have).
+        member_real = os.path.realpath(member_path)
+        if os.path.exists(member_path) and (member_real + os.sep).startswith(path_root):
+            try:
+                os.remove(member_path)
+                removed += 1
+            except OSError as e:
+                log.warning("Cannot remove symlink entry %r: %s", zip_info.filename, e)
+        else:
+            log.warning("Symlink entry %r was not restored", zip_info.filename)
+    if removed:
+        log.warning("Symbolic links are no longer restored when importing a project: %d placeholder(s) removed", removed)
 
 
 def regenerate_topology_ids(topology, new_project_path, reset_mac_addresses=False):
@@ -429,7 +426,7 @@ async def update_snapshots(snapshots_dir, project_path, project_name, project_id
                 with open(snapshot_path, "rb") as f:
                     with zipfile_zstd.ZipFile(f) as zip_file:
                         await wait_run_in_executor(zip_file.extractall, tmpdir)
-                        _create_symbolic_links(zip_file, tmpdir)
+                        _remove_symlink_entries(zip_file, tmpdir)
             except OSError as e:
                 raise ControllerError(f"Cannot open snapshot '{os.path.basename(snapshot)}': {e}")
             except zipfile_zstd.BadZipFile:

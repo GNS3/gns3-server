@@ -102,6 +102,10 @@ async def export_project(
         zstream.writestr(name, content)
 
     # Export the local files
+    # Symbolic links are not exported: an archive link entry carries only the
+    # target path, which is meaningless on another machine, and restoring links
+    # from an archive is a path traversal risk on import.
+    symlink_count = 0
     for root, dirs, files in os.walk(project._path, topdown=True, followlinks=False):
         try:
             files = [f for f in files if _is_exportable(os.path.join(root, f), include_snapshots)]
@@ -109,15 +113,17 @@ async def export_project(
                 path = os.path.join(root, file)
                 if os.path.relpath(path, project._path) in startup_names:
                     continue
-                if not os.path.islink(path):
-                    try:
-                        # check if we can export the file
-                        open(path).close()
-                    except OSError as e:
-                        msg = f"Could not export file {path}: {e}"
-                        log.warning(msg)
-                        project.emit_notification("log.warning", {"message": msg})
-                        continue
+                if os.path.islink(path):
+                    symlink_count += 1
+                    continue
+                try:
+                    # check if we can export the file
+                    open(path).close()
+                except OSError as e:
+                    msg = f"Could not export file {path}: {e}"
+                    log.warning(msg)
+                    project.emit_notification("log.warning", {"message": msg})
+                    continue
                 # ignore the .gns3 file
                 if file.endswith(".gns3"):
                     continue
@@ -126,6 +132,9 @@ async def export_project(
             # save empty directories
             for directory in dirs:
                 path = os.path.join(root, directory)
+                if os.path.islink(path):
+                    symlink_count += 1
+                    continue
                 if path == temporary_dir:
                     continue
                 if include_snapshots is False and path.endswith("snapshots"):
@@ -135,6 +144,14 @@ async def export_project(
         except FileNotFoundError as e:
             log.warning(f"Cannot export local file: {e}")
             continue
+    if symlink_count:
+        msg = (
+            f"{symlink_count} symbolic link(s) in the project directory were not exported: "
+            "links are no longer included in project archives. "
+            "Copy the target file into the project if you need it."
+        )
+        log.warning(msg)
+        project.emit_notification("log.warning", {"message": msg})
 
     # Export files from remote computes
     for compute in project.computes:
