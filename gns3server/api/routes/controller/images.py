@@ -395,6 +395,8 @@ async def prune_images(
         allowed_records=confirmed.image_records,
     )
     for candidate in report.deleted:
+        # per-image audit line, matching the single-delete and template-prune paths
+        log.info(f"Image '{candidate.path}' ({candidate.image_type}) has been deleted")
         try:
             await Controller.instance().propagate_image_deletion(candidate.image_type, candidate.path)
         except Exception as e:  # propagation must never fail the prune
