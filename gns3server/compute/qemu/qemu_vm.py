@@ -31,7 +31,9 @@ import shutil
 import socket
 import struct
 import subprocess
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import psutil
@@ -66,6 +68,9 @@ from .utils.qcow2 import Qcow2, Qcow2Error
 from .utils.ziputils import pack_zip, unpack_zip
 
 log = logging.getLogger(__name__)
+
+# GPT partition type GUID of an EFI System Partition
+EFI_SYSTEM_PARTITION_GUID = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
 
 # forbidden additional options
 FORBIDDEN_OPTIONS = {"-blockdev", "-drive", "-hda", "-hdb", "-hdc", "-hdd", "-fsdev", "-virtfs", "-nic", "-netdev"}
@@ -2300,6 +2305,39 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                 raise QemuError(f"Invalid JSON data returned by qemu-img: {e}")
             return json_data.get("format")
 
+    async def _warn_if_uefi_disk_in_bios_mode(self, disk_image):
+        """
+        Emits a warning if the boot disk holds an EFI System Partition but the
+        VM boots in BIOS mode (the guest would hang without a console).
+        This is a hint only: any failure is ignored and the VM is started as configured.
+        """
+
+        try:
+            disk_format = await self._find_disk_file_format(disk_image)
+            if not disk_format:
+                return
+            with tempfile.TemporaryDirectory(dir=self.working_dir) as tmp_dir:
+                output_file = os.path.join(tmp_dir, "gpt.raw")
+                # the GPT header (LBA 1) and the 128 default partition entries (LBA 2-33)
+                await subprocess_check_output(
+                    self._get_qemu_img(),
+                    *("dd", "-U", "-f", disk_format, "-O", "raw", "bs=512", "count=34"),
+                    f"if={disk_image}",
+                    f"of={output_file}",
+                )
+                with open(output_file, "rb") as f:
+                    data = f.read()
+        except Exception as e:  # a hint must never prevent the VM from starting
+            log.debug(f"Could not look for an EFI System Partition in '{disk_image}': {e}")
+            return
+        if data[512:520] == b"EFI PART" and EFI_SYSTEM_PARTITION_GUID.bytes_le in data[1024:]:
+            message = (
+                f"{self._name}: the boot disk looks installed for UEFI (EFI System Partition found) "
+                "but the UEFI boot mode is disabled, the VM may not boot. Enable the UEFI boot mode in the template."
+            )
+            log.warning(message)
+            self.project.emit("log.warning", {"message": message})
+
     async def _create_linked_clone(self, disk_name, disk_image, disk):
 
         try:
@@ -2522,6 +2560,9 @@ class QemuVM(KernelDatapathMixin, BaseNode):
                 except (OSError, subprocess.SubprocessError) as e:
                     stdout = self.read_qemu_img_stdout()
                     raise QemuError(f"Could not check '{disk_name}' disk image: {e}\n{stdout}")
+
+                if drive == "a" and not self._uefi and not self._bios_image:
+                    await self._warn_if_uefi_disk_in_bios_mode(disk_image)
 
             if self.linked_clone and os.path.dirname(disk_image) != self.working_dir:
                 # cloned_disk_image = os.path.splitext(os.path.basename(disk_image))
