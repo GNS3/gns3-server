@@ -18,14 +18,37 @@
 import uuid
 import os
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, AsyncMock
+from aiohttp.web import HTTPForbidden
 from tests.utils import asyncio_patch
 
 from gns3server.compute.vpcs import VPCS
 from gns3server.compute.dynamips import Dynamips
 from gns3server.compute.qemu import Qemu
 from gns3server.compute.error import NodeError, ImageMissingError
+from gns3server.compute.base_manager import BaseManager
 from gns3server.utils import force_unix_path
+
+
+async def test_write_image_confines_paths(tmp_path):
+    directory = tmp_path / "images"
+    directory.mkdir()
+    sibling = tmp_path / "images-other"
+    sibling.mkdir()
+    manager = BaseManager()
+    manager.get_images_directory = MagicMock(return_value=str(directory))
+    stream = AsyncMock()
+    stream.read.side_effect = [b"image", b""]
+    await manager.write_image("nested/image.img", stream)
+    assert (directory / "nested" / "image.img").read_bytes() == b"image"
+
+    with pytest.raises(HTTPForbidden):
+        await manager.write_image("../images-other/image.img", stream)
+
+    if os.name != "nt":
+        (directory / "link").symlink_to(sibling, target_is_directory=True)
+        with pytest.raises(HTTPForbidden):
+            await manager.write_image("link/image.img", stream)
 
 
 @pytest.fixture(scope="function")

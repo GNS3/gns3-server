@@ -17,6 +17,7 @@
 
 import sys
 import json
+import re
 import urllib
 import asyncio
 import aiohttp
@@ -35,6 +36,26 @@ from ..config import Config
 
 import logging
 log = logging.getLogger(__name__)
+
+_CONSOLE_WS_ROUTES = frozenset({
+    "/v2/projects/{project_id}/nodes/{node_id}/console/ws",
+    "/v2/compute/projects/{project_id}/docker/nodes/{node_id}/console/ws",
+    "/v2/compute/projects/{project_id}/dynamips/nodes/{node_id}/console/ws",
+    "/v2/compute/projects/{project_id}/iou/nodes/{node_id}/console/ws",
+    "/v2/compute/projects/{project_id}/qemu/nodes/{node_id}/console/ws",
+    "/v2/compute/projects/{project_id}/virtualbox/nodes/{node_id}/console/ws",
+    "/v2/compute/projects/{project_id}/vmware/nodes/{node_id}/console/ws",
+    "/v2/compute/projects/{project_id}/vpcs/nodes/{node_id}/console/ws",
+})
+_CONSOLE_WS_PATHS = {
+    route: re.compile(re.escape(route).replace(r"\{project_id\}", r"[^/]+").replace(r"\{node_id\}", r"[^/]+"))
+    for route in _CONSOLE_WS_ROUTES
+}
+
+
+def _is_console_websocket(request, route):
+    pattern = _CONSOLE_WS_PATHS.get(route)
+    return request.method == "GET" and pattern is not None and pattern.fullmatch(request.path) is not None
 
 
 async def parse_request(request, input_schema, raw):
@@ -106,8 +127,8 @@ class Route(object):
         :returns: Response if you need to auth the user otherwise None
         """
 
-        # FIXME: ugly exception to not require authentication for websocket consoles
-        if not server_config.getboolean("auth", False) or request.path.endswith("console/ws"):
+        # Preserve the legacy unauthenticated WebSocket console behavior.
+        if not server_config.getboolean("auth", False) or _is_console_websocket(request, route):
             return None
 
         user = server_config.get("user", "").strip()
@@ -264,8 +285,8 @@ class Route(object):
                 (excepting when streaming a PCAP file and WebSocket consoles).
                 """
 
-                #FIXME: ugly exceptions for capture and websocket console
-                if "node_id" in request.match_info and not "pcap" in request.path and not request.path.endswith("console/ws"):
+                # FIXME: ugly exception for capture streams
+                if "node_id" in request.match_info and "pcap" not in request.path and not _is_console_websocket(request, route):
                     node_id = request.match_info.get("node_id")
 
                     if "compute" in request.path:

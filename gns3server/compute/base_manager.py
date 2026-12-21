@@ -45,6 +45,7 @@ from .nios.nio_udp import NIOUDP
 from .nios.nio_tap import NIOTAP
 from .nios.nio_ethernet import NIOEthernet
 from ..utils.images import md5sum, remove_checksum, images_directories, default_images_directory, list_images
+from ..utils.path import is_safe_path
 from .error import NodeError, ImageMissingError
 
 CHUNK_SIZE = 1024 * 8  # 8KB
@@ -605,7 +606,7 @@ class BaseManager:
 
         directory = self.get_images_directory()
         path = os.path.abspath(os.path.join(directory, *os.path.split(filename)))
-        if os.path.commonprefix([directory, path]) != directory:
+        if not is_safe_path(path, directory):
             raise aiohttp.web.HTTPForbidden(text="Could not write image: {}, {} is forbidden".format(filename, path))
         log.info("Writing image file to '{}'".format(path))
         try:
