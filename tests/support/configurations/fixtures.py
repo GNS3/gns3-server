@@ -137,7 +137,7 @@ async def compute_request(node, engine, path, data=None, applied=None):
     """
     service = ConfigurationService(node, Engine(engine))
     if path == "/configuration-wipe/preflight":
-        await service.preflight_wipe()
+        await service.preflight_wipe((data or {}).get("device_type"))
         return SimpleNamespace(json={})
     if path == "/configuration-wipe":
         await service.wipe()

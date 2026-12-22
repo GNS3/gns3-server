@@ -226,8 +226,13 @@ class ConfigurationService:
         platform = get_platform(options.device_type)
         return (ExportFile(filename=platform.filename, content=content),)
 
-    async def preflight_wipe(self):
-        """Refuse, changing nothing, a node whose storage a wipe could not reset. The node may be running."""
+    async def preflight_wipe(self, device_type=None):
+        """Refuse, changing nothing, a node whose storage a wipe could not reset. The node may be running.
+
+        ``device_type`` names the entry the next start would restore, if any.
+        """
+        if device_type == "frr":
+            require_frr_restorable(self.node)
         try:
             if self.engine == Engine.docker and self.native:
                 await DockerIOLWipe(self.node).inspect()
@@ -645,17 +650,21 @@ def frr_volume_persisted(node):
     )
 
 
-def restore_frr_config(node, content):
+def require_frr_restorable(node):
     if (
         not is_frr_container(node)
         or not getattr(node, "_gns3_init", True)
         or extra_config_over(node, FRR_CONFIG, FRR_STAGED_CONFIG)
     ):
         raise ConfigurationError("configuration_apply_unsupported")
-    if node.status != "stopped":
-        raise ConfigurationError("stop_required")
     if not frr_volume_persisted(node):
         raise ConfigurationError("configuration_frr_volume_required")
+
+
+def restore_frr_config(node, content):
+    require_frr_restorable(node)
+    if node.status != "stopped":
+        raise ConfigurationError("stop_required")
     atomic_write(node.working_dir, FRR_STAGED_CONFIG, content)
 
 

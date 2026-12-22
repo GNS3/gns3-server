@@ -401,6 +401,7 @@ async def test_live_apply_uses_saved_configuration_and_credentials_without_enabl
         ("locked", "node_locked"),
         ("stopped", "start_required"),
         ("mismatched_recipe", "configuration_profile_mismatch"),
+        ("unclosed_banner", "configuration_invalid_content"),
     ],
 )
 async def test_live_apply_rejects_invalid_state_before_compute(client, startup_node, compute, condition, code):
@@ -415,6 +416,9 @@ async def test_live_apply_rejects_invalid_state_before_compute(client, startup_n
         node._status = "stopped"
     if condition == "mismatched_recipe":
         node.netmiko_device_type = "cisco_nxos"
+    if condition == "unclosed_banner":
+        node.netmiko_device_type = "cisco_nxos"
+        document = save_startup(store, node.id, "cisco_nxos", "banner motd #open\n", enabled=False)
     compute.post = AsyncMock()
     response = await client.post(
         f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-apply",
@@ -855,6 +859,11 @@ async def test_a_set_that_start_would_refuse_cannot_be_enabled_or_assigned(clien
     document["sets"][0]["nodes"][node.id] = wrong
     refused = await client.put(path, json=document)
     assert (refused.status_code, refused.json()["message"]) == (409, "configuration_profile_mismatch")
+    node.netmiko_device_type = "cisco_nxos"
+    malformed = {"device_type": "cisco_nxos", "content": "banner motd #open\n", "enabled": True}
+    document["sets"][0]["nodes"][node.id] = malformed
+    refused = await client.put(path, json=document)
+    assert (refused.status_code, refused.json()["message"]) == (409, "configuration_invalid_content")
     # The text can still be kept and edited with startup off.
     document["sets"][0]["nodes"][node.id] = wrong | {"enabled": False}
     assert (await client.put(path, json=document)).status_code == 200

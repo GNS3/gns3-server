@@ -100,7 +100,7 @@ these routes returns 404.
 | `POST /configuration-withdraw` | Withdraw an unused native file preparation |
 | `POST /configuration-media/preflight` | Check the profile, its required tools, and its attachment slot before a wipe |
 | `POST /configuration-media` | Stage startup media or withdraw it when the content is null |
-| `POST /configuration-wipe/preflight` | Check whether the node's runtime state can be reset |
+| `POST /configuration-wipe/preflight` | Check whether the node's runtime state can be reset and its startup entry (`device_type`) restored afterwards |
 | `POST /configuration-wipe` | Reset the stopped node's runtime state |
 
 ## Native boot media
@@ -408,7 +408,8 @@ node ids in the request are validated, so a caller without access learns nothing
 about which ids exist. It is destructive and has no undo.
 
 Before a node is stopped, the controller checks its startup entry and asks the compute
-whether the node's storage can be reset (`/configuration-wipe/preflight`); a refusal leaves
+whether the node's storage can be reset and the entry restored afterwards
+(`/configuration-wipe/preflight`); a refusal leaves
 a running guest running. The compute repeats the check immediately before it erases. The
 node is reserved for the whole wipe: a live apply requested meanwhile is refused with
 `configuration_operation_in_progress`. A node is listed in `stopped` only once it reports
@@ -473,7 +474,9 @@ unsafe path, a running node) leaves the journal untouched.
 ## Checks and results
 
 - Enabling or assigning an entry that the node's next start would apply runs that start's check, and is refused with the
-  same code (`device_type_required`, `configuration_profile_mismatch` and so on). Text can still be stored and edited with
+  same code (`device_type_required`, `configuration_profile_mismatch` and so on). That check covers the text replayed
+  through a QEMU console (an unclosed banner is `configuration_invalid_content`) and the kind of container an entry
+  belongs to. A live apply checks its text the same way before it touches the console. Text can still be stored and edited with
   startup OFF. A node that already booted starts normally even if its entry would be refused, because it is not applied.
 - A native set (IOU, Dynamips, Docker IOL) stays pending (`prepared`) until the node has launched, and is written again by
   a later Start. A direct node-property import changes the runtime journal only after the files were written.

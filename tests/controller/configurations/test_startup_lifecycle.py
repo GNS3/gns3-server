@@ -228,7 +228,7 @@ async def test_running_wipe_stops_before_erasing_and_preserves_saved_sets(tmp_pa
             raise ControllerError("compute unavailable")
         node.status = "stopped"
 
-    async def post(path):
+    async def post(path, data=None):
         # The compute is asked about the node's storage first, while the guest still runs.
         if path != "/configuration-wipe/preflight":
             assert node.status == "stopped"
@@ -313,6 +313,24 @@ async def test_wipe_refuses_when_the_enabled_entry_cannot_be_restored(
         ]
     else:
         node.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "properties,entry_type",
+    [
+        ({"environment": "GNS3_IOL_RUNNER=1"}, "linux_interfaces"),
+        ({"image": "alpine"}, "frr"),
+        ({"image": "alpine"}, "cisco_ios_telnet"),
+    ],
+)
+async def test_a_docker_node_keeps_its_state_when_its_entry_belongs_to_another_kind_of_container(
+    tmp_path, properties, entry_type
+):
+    project, node, store = controller_node(tmp_path, node_type="docker", properties=properties)
+    save_startup(store, node.id, entry_type, "saved\n")
+    assert await wipe_configurations(project, [node.id]) == {node.id: "configuration_apply_unsupported"}
+    node.post.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -566,7 +584,7 @@ async def test_a_live_apply_is_refused_while_its_node_is_being_wiped(tmp_path, d
             request_apply()
         node.status = "stopped"
 
-    async def post(path):
+    async def post(path, data=None):
         if during == "reset" and path == "/configuration-wipe":
             request_apply()
 
