@@ -765,6 +765,13 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         record (every node that ever started, on any GNS3 version) is never
         re-seeded — a re-seed would overwrite the node's saved configuration
         with the factory image content.
+
+        A tree the server does not fully own (a start-time native ownership
+        left behind by a session that never closed cleanly — crash, power
+        off) is reclaimed before the record check: the record inside is
+        unreadable from outside a foreign-owned root, and treating it as an
+        unseeded volume would re-seed over the node's saved content and
+        then crash writing the record.
         """
 
         volumes = [v for v in self._persistent_volume_list(image_info) if v != "/etc/network"]
@@ -775,6 +782,27 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 os.makedirs(os.path.dirname(host_dir), exist_ok=True)
                 to_seed.append((volume, host_dir))
             elif not os.path.exists(os.path.join(host_dir, ".gns3_perms")):
+                # A record "missing" from outside a foreign-owned tree is not
+                # an unseeded volume: it is the running-state native ownership
+                # a start established, left behind by a session that never
+                # closed cleanly (crash, power-off). The close-time reclaim
+                # normally restores it, but a node whose create crashes has no
+                # close to run — reclaim here instead, or the tree would be
+                # re-seeded over on every load and the record write would
+                # fail with a raw PermissionError.
+                if await self._volume_tree_is_foreign(host_dir):
+                    if not await self._reclaim_directory_ownership(host_dir):
+                        raise DockerError(
+                            f"Persistent volume '{volume}' on '{self._name}' is left owned by another user "
+                            f"(the previous session did not close cleanly) and could not be reclaimed. "
+                            f"Reclaim it manually with: "
+                            f'docker run --rm --user 0:0 -v "{host_dir}":/target --entrypoint /bin/sh '
+                            f"{self._image} -c 'chown -R {os.getuid()}:{os.getgid()} /target'"
+                        )
+                    if os.path.exists(os.path.join(host_dir, ".gns3_perms")):
+                        # the record was there all along, hidden behind the
+                        # foreign root: honor it, never re-seed over it
+                        continue
                 to_seed.append((volume, host_dir))
         if not to_seed:
             return
@@ -1012,13 +1040,20 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         stats = self._volume_tree_stats(host_dir, volume)
         record = os.path.join(host_dir, ".gns3_perms")
         tmp = f"{record}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            if not_in_image:
-                f.write("# gns3: volume not provided by the image\n")
-            for path in sorted(stats):
-                mode, uid, gid = stats[path]
-                f.write(f"{mode:o}:{uid}:{gid}:{path}\n")
-        os.replace(tmp, record)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                if not_in_image:
+                    f.write("# gns3: volume not provided by the image\n")
+                for path in sorted(stats):
+                    mode, uid, gid = stats[path]
+                    f.write(f"{mode:o}:{uid}:{gid}:{path}\n")
+            os.replace(tmp, record)
+        except OSError as e:
+            # a raw PermissionError here would surface as a bare traceback
+            # out of the ASGI layer: fail the create with a reason instead
+            raise DockerError(
+                f"Could not write the ownership record for persistent volume '{volume}' on '{self._name}': {e}"
+            )
 
     @staticmethod
     def _read_volume_perms_record(host_dir):
@@ -1972,6 +2007,25 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
                 )
             else:
                 self._permissions_fixed = True
+
+    async def _volume_tree_is_foreign(self, host_dir):
+        """
+        True when the volume tree is not fully owned by the server user:
+        the running-state native ownership a start established, left behind
+        when the previous session never closed cleanly.
+
+        The root itself is checked first: os.walk silently yields nothing
+        for a directory it cannot list, and the restrictive root a
+        start-time establish writes is exactly that — a walk alone would
+        report the tree as clean.
+        """
+
+        try:
+            if os.lstat(host_dir).st_uid != os.getuid():
+                return True
+        except OSError:
+            return False  # gone under us: the seed creates it fresh
+        return await wait_run_in_executor(self._directory_has_foreign_files, host_dir)
 
     def _directory_has_foreign_files(self, directory):
         """

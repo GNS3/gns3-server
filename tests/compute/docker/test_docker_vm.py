@@ -1744,6 +1744,95 @@ async def test_prepare_volumes_marks_volumes_missing_from_image(compute_project,
 
 
 @pytest.mark.asyncio
+async def test_prepare_volumes_reclaims_foreign_tree_hiding_a_record(compute_project, manager, mock_volume_seeding):
+
+    # A session that never closed cleanly (crash, power-off) leaves the
+    # volume tree in the native ownership a start established: the record
+    # exists on disk but is unreachable from outside the foreign root, so
+    # EACCES makes os.path.exists report it missing. The tree must be
+    # reclaimed, then the record honored — never re-seeded over.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    perms_path = os.path.join(host_dir, ".gns3_perms")
+    with open(perms_path, "w") as f:
+        f.write("755:0:0:/data\n")
+
+    # hide the record behind the foreign root until the reclaim restores access
+    reclaimed = []
+    real_exists = os.path.exists
+
+    def fake_exists(path):
+        if path == perms_path:
+            return bool(reclaimed)
+        return real_exists(path)
+
+    def reclaim_side_effect(directory):
+        reclaimed.append(directory)
+        return True
+
+    with (
+        patch.object(DockerVM, "_volume_tree_is_foreign", AsyncMock(return_value=True)),
+        patch.object(DockerVM, "_reclaim_directory_ownership", AsyncMock(side_effect=reclaim_side_effect)) as reclaim,
+        patch("os.path.exists", side_effect=fake_exists),
+    ):
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+
+    reclaim.assert_called_once_with(host_dir)
+    # the record hides behind the foreign root, it is not absent
+    mock_volume_seeding.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_reclaims_foreign_tree_then_seeds(compute_project, manager, mock_volume_seeding):
+
+    # Same foreign state, but no record at all (the crashed session never
+    # got to seed): reclaim first, then the normal seed self-heal applies.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+
+    with (
+        patch.object(DockerVM, "_volume_tree_is_foreign", AsyncMock(return_value=True)),
+        patch.object(DockerVM, "_reclaim_directory_ownership", AsyncioMagicMock(return_value=True)),
+    ):
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+
+    mock_volume_seeding.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_fails_when_foreign_tree_cannot_be_reclaimed(
+    compute_project, manager, mock_volume_seeding
+):
+
+    # A tree that cannot be reclaimed fails the create with a reason and a
+    # manual command, instead of a raw PermissionError out of the ASGI layer.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+
+    with (
+        patch.object(DockerVM, "_volume_tree_is_foreign", AsyncMock(return_value=True)),
+        patch.object(DockerVM, "_reclaim_directory_ownership", AsyncioMagicMock(return_value=False)),
+        pytest.raises(DockerError, match="could not be reclaimed"),
+    ):
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    mock_volume_seeding.assert_not_awaited()
+
+
+def test_write_volume_perms_record_reports_a_clear_error(vm, tmp_path):
+
+    # A record that cannot be written (the .tmp path blocked by an entry we
+    # cannot replace) fails with a reason, not a bare PermissionError.
+    directory = tmp_path / "vol"
+    directory.mkdir()
+    os.makedirs(directory / ".gns3_perms.tmp")  # open("w") cannot replace a directory, whatever the uid
+    with pytest.raises(DockerError, match="Could not write the ownership record"):
+        vm._write_volume_perms_record("/data", str(directory))
+
+
+@pytest.mark.asyncio
 async def test_seed_volume_follows_symlink_to_target_content(compute_project, manager, mock_volume_seeding):
 
     # XRd's /xr-storage/config is a symlink into /xr-storage-shadow: docker
@@ -3206,6 +3295,37 @@ def test_directory_has_foreign_files_detects_foreign_owner(vm, tmp_path):
     # stat reports another uid (the walk only uses scandir for recursion).
     with patch("os.stat", return_value=SimpleNamespace(st_uid=os.getuid() + 1)):
         assert vm._directory_has_foreign_files(str(tmp_path)) is True
+
+
+@pytest.mark.asyncio
+async def test_volume_tree_is_foreign_checks_the_root_itself(vm, tmp_path):
+
+    # os.walk yields nothing for a directory it cannot list, and the
+    # restrictive root a start-time establish writes is exactly that: the
+    # root is checked first, or a foreign tree would look clean.
+    directory = tmp_path / "vol"
+    directory.mkdir()
+    assert await vm._volume_tree_is_foreign(str(directory)) is False
+
+    with patch("os.lstat", return_value=SimpleNamespace(st_uid=os.getuid() + 1)):
+        assert await vm._volume_tree_is_foreign(str(directory)) is True
+
+
+@pytest.mark.asyncio
+async def test_volume_tree_is_foreign_detects_foreign_entries(vm, tmp_path):
+
+    directory = tmp_path / "vol"
+    directory.mkdir()
+    (directory / "root-owned").write_text("written by the container as root")
+    with patch("os.stat", return_value=SimpleNamespace(st_uid=os.getuid() + 1)):
+        assert await vm._volume_tree_is_foreign(str(directory)) is True
+
+
+@pytest.mark.asyncio
+async def test_volume_tree_is_foreign_missing_directory(vm):
+
+    # nothing on disk to reclaim: the seed creates the tree fresh
+    assert await vm._volume_tree_is_foreign("/does/not/exist") is False
 
 
 @pytest.mark.asyncio
