@@ -58,7 +58,7 @@ class DockerTemplateBase(TemplateBase):
     extra_hosts: Optional[str] = Field("", description="Docker extra hosts (added to /etc/hosts)")
     extra_volumes: Optional[List] = Field(
         [],
-        description="Additional directories to make persistent. An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
+        description="Additional directories to make persistent. An entry of the form host:container:rw or host:container:ro with both paths absolute binds a host path into the container (the mount mode is mandatory: bare host:container entries and paths containing ':' are refused)",
     )
     extra_configs: Optional[List[ExtraConfig]] = Field(
         default_factory=list, description="Configuration files injected into the container (bind-mounted read-only)"

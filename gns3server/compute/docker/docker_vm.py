@@ -59,11 +59,29 @@ log = logging.getLogger(__name__)
 
 
 class _HostBind(NamedTuple):
-    """A host path bind parsed from an extra_volumes entry ("host:container[:ro]")."""
+    """A host path bind parsed from an extra_volumes entry ("host:container:rw" or "host:container:ro")."""
 
     source: str
     target: str
     read_only: bool
+
+
+class _BindParse(NamedTuple):
+    """
+    Outcome of parsing an extra_volumes entry as a host path bind.
+
+    bind is set only for a valid bind entry. error, when set, is a
+    ready-to-raise refusal message. Bind-shaped errors (a bare
+    "host:container" pair, an unsupported mount option suffix) are reported
+    only when the allow_host_binds gate is enabled, so gate-off servers keep
+    the plain "host binds are disabled" refusal; the "colon in a container
+    path" error is gate-independent, because such an entry is invalid as a
+    plain container path too.
+    """
+
+    bind: _HostBind | None
+    error: str | None
+    bind_shaped: bool
 
 
 # Maximum symlink hops followed when seeding a volume whose in-image path is
@@ -477,26 +495,66 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
     @staticmethod
     def _parse_host_bind(entry):
         """
-        Parse an extra_volumes entry as a host path bind ("host:container[:ro]").
+        Parse an extra_volumes entry as a host path bind.
 
-        An entry is a host bind only if it has a colon-separated pair of
-        absolute paths (an optional trailing ":ro" mounts it read-only).
-        Anything else keeps the historical container-path semantics and is
-        returned as None. The raw entry is never modified: "/data:ro" stays
-        a (weird but legal) container path named "/data:ro".
+        A host bind entry is "host:container:rw" or "host:container:ro":
+        both paths absolute, mount mode always explicit. There is no
+        default: a bare "host:container" pair is refused, so a stored entry
+        always shows its mode. Refusals (see _BindParse) cover the bare
+        pair, an unsupported docker-style option suffix ("host:container:z")
+        and any colonful entry that is not a bind ("/data:ro") — the latter
+        because it is not a valid container path either.
         """
 
         if not isinstance(entry, str):
-            return None
+            return _BindParse(None, None, False)
         rest = entry
-        read_only = False
-        if rest.endswith(":ro"):
+        read_only = None
+        if rest.endswith(":rw"):
+            rest = rest[: -len(":rw")]
+            read_only = False
+        elif rest.endswith(":ro"):
             rest = rest[: -len(":ro")]
             read_only = True
         host_path, sep, container_path = rest.rpartition(":")
-        if sep and host_path.startswith("/") and container_path.startswith("/"):
-            return _HostBind(source=host_path, target=container_path.rstrip("/") or "/", read_only=read_only)
-        return None
+        pair_shaped = bool(sep and host_path.startswith("/") and container_path.startswith("/"))
+        if read_only is not None and pair_shaped:
+            return _BindParse(
+                _HostBind(source=host_path, target=container_path.rstrip("/") or "/", read_only=read_only),
+                None,
+                True,
+            )
+        if ":" in entry:
+            if sep and host_path.startswith("/") and ":" in host_path:
+                # "host:/container:z": a docker-style bind with an option
+                # this implementation does not support
+                return _BindParse(
+                    None,
+                    f"Host path bind '{entry}' uses an unsupported mount option: "
+                    "only ':rw' (read-write) and ':ro' (read-only) are supported",
+                    True,
+                )
+            if read_only is None and pair_shaped:
+                # bare "host:container" pair: docker would default it to
+                # read-write, we require the mode to be spelled out
+                return _BindParse(
+                    None,
+                    f"Host path bind '{entry}' is missing its mount mode: "
+                    "append ':rw' (read-write) or ':ro' (read-only)",
+                    True,
+                )
+            # "/data:ro" or any other colonful single path: nothing sensible
+            # persists at a container path with a colon, and it is not a
+            # bind either (no host path). Refused regardless of the
+            # allow_host_binds gate.
+            return _BindParse(
+                None,
+                f"Extra volume '{entry}' is invalid: ':' is not allowed in a container path. "
+                "A container path must be a plain absolute path (e.g. '/data'); "
+                "to mount a host path, use '<host path>:<container path>:rw' or ':ro'",
+                False,
+            )
+        return _BindParse(None, None, False)
 
     @staticmethod
     def _targets_overlap(a, b):
@@ -538,28 +596,42 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
     def _set_extra_volumes(self, extra_volumes):
         """
         Validate and store extra_volumes, splitting container paths (made
-        persistent on /gns3volumes) from host path binds ("/host:/container[:ro]").
+        persistent on /gns3volumes) from host path binds
+        ("/host:/container:rw" or ":ro").
 
         Host binds are kept out of the persistence chain by construction: they
         never enter _persistent_volume_list or the permission fixes, and are
         mounted directly by _mount_binds.
+
+        Bind-shaped entries (a host:container pair) only get their syntax
+        checked when the allow_host_binds gate is enabled: gate-off servers
+        keep the plain "host binds are disabled" refusal. Entries carrying a
+        colon but not shaped as a bind ("/data:ro") are refused regardless of
+        the gate, because they are not valid container paths either.
         """
 
         entries = list(extra_volumes or [])
         host_binds = []
         host_bind_entries = set()
         container_paths = []
+        allow_host_binds = Config.instance().settings.Docker.allow_host_binds
         for entry in entries:
-            bind = self._parse_host_bind(entry)
-            if bind is None:
+            parsed = self._parse_host_bind(entry)
+            if parsed.error is not None and not parsed.bind_shaped:
+                raise DockerError(parsed.error)
+            if not parsed.bind_shaped:
                 container_paths.append(entry)
                 continue
-            host_bind_entries.add(entry)
-            if not Config.instance().settings.Docker.allow_host_binds:
+            if not allow_host_binds:
                 raise DockerError(
                     f"Host path bind '{entry}' is refused: host binds in extra_volumes are disabled "
                     "on this server (allow_host_binds in the [Docker] section of the config)"
                 )
+            if parsed.error is not None:
+                raise DockerError(parsed.error)
+            bind = parsed.bind
+            assert bind is not None  # a bind-shaped parse without an error always carries a bind
+            host_bind_entries.add(entry)
             if not bind.source.startswith("/") or ".." in bind.source.split("/"):
                 raise DockerError(
                     f"Host path '{bind.source}' in extra volume '{entry}' must be an absolute path and not contain '..'."
@@ -1185,7 +1257,7 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             os.makedirs(source, exist_ok=True)
             binds.append({"Type": "bind", "Source": source, "Target": volume})
 
-        # Host path binds from extra_volumes ("host:container[:ro]"): mount a
+        # Host path binds from extra_volumes ("host:container:rw" or ":ro"): mount a
         # host path directly at its container path, outside the /gns3volumes
         # persistence chain (init.sh seeding, permission fixes never see it).
         # Refuse a target that an image-declared volume would shadow, or that

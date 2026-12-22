@@ -1202,14 +1202,16 @@ async def test_create_with_extra_volumes(compute_project, manager):
         assert vm._cid == "e90e34656806"
 
 
-# --- host path binds in extra_volumes ("host:container[:ro]") ---
+# --- host path binds in extra_volumes ("host:container:rw" or "host:container:ro") ---
 
 
 @pytest.mark.asyncio
 async def test_create_with_host_bind_refused_when_disabled(compute_project, manager):
 
     # Host binds are off by default: the refusal happens at node creation,
-    # before any container exists.
+    # before any container exists. Bind-shaped entries (a host:container
+    # pair) keep this plain refusal when the gate is off — the stricter
+    # syntax rules only apply once the feature is enabled.
     with pytest.raises(DockerError, match="allow_host_binds"):
         DockerVM(
             "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
@@ -1224,7 +1226,12 @@ async def test_create_with_host_bind(compute_project, manager):
     with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
         with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
             vm = DockerVM(
-                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=["/tmp/share:/data:rw"],
             )
             await vm.create()
             sent = mock.call_args.kwargs["data"]
@@ -1239,7 +1246,43 @@ async def test_create_with_host_bind(compute_project, manager):
             assert not any(e.startswith("GNS3_VOLUMES=") and "/data" in e for e in sent["Env"])
             assert not any(m["Target"].startswith("/gns3volumes/data") for m in sent["HostConfig"]["Mounts"])
             # raw entries round-trip unchanged
-            assert vm.asdict()["extra_volumes"] == ["/tmp/share:/data"]
+            assert vm.asdict()["extra_volumes"] == ["/tmp/share:/data:rw"]
+
+
+@pytest.mark.asyncio
+async def test_create_with_bare_host_bind_refused(compute_project, manager):
+
+    # No default mount mode: a bare "host:container" pair is refused so a
+    # stored entry always shows whether it is mounted :rw or :ro.
+    Config.instance().settings.Docker.allow_host_binds = True
+    with pytest.raises(DockerError, match="missing its mount mode"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_unsupported_option_refused(compute_project, manager):
+
+    # Docker-style option suffixes other than :rw/:ro are refused instead of
+    # being silently parsed as a container path.
+    Config.instance().settings.Docker.allow_host_binds = True
+    with pytest.raises(DockerError, match="unsupported mount option"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data:z"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_bind_shaped_entry_keeps_gate_refusal_when_disabled(compute_project, manager):
+
+    # With the gate off, bind-shaped entries keep the plain "disabled"
+    # refusal: the stricter syntax rules do not leak to servers without
+    # the feature.
+    with pytest.raises(DockerError, match="allow_host_binds"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data:z"]
+        )
 
 
 @pytest.mark.asyncio
@@ -1286,7 +1329,12 @@ async def test_create_with_host_bind_creates_missing_source_directory(compute_pr
     with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
         with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
             vm = DockerVM(
-                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=[f"{source}:/data"]
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=[f"{source}:/data:rw"],
             )
             await vm.create()
     assert source.is_dir()
@@ -1314,24 +1362,16 @@ async def test_create_with_host_bind_read_only(compute_project, manager):
 
 
 @pytest.mark.asyncio
-async def test_host_bind_container_path_semantics_preserved(compute_project, manager):
+async def test_extra_volume_colonful_container_path_refused(compute_project, manager):
 
-    # "/data:ro" has only one absolute path: it keeps the historical
-    # container-path semantics and must NOT be treated as a host bind.
-    response = {"Id": "e90e34656806", "Warnings": []}
-    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
-        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
-            vm = DockerVM(
-                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data:ro"]
-            )
-            await vm.create()
-            sent = mock.call_args.kwargs["data"]
-            assert vm.host_bind_targets == []
-            assert {
-                "Type": "bind",
-                "Source": os.path.join(vm.working_dir, "data:ro"),
-                "Target": "/data:ro",
-            } in sent["HostConfig"]["Mounts"]
+    # A single path carrying a colon ("/data:ro") is refused regardless of
+    # the allow_host_binds gate: it is not a valid container path (nothing
+    # sensible persists at a path with a colon) and not a bind either (no
+    # host path). The old behavior silently persisted a volume literally
+    # named "/data:ro".
+    for entry in ["/data:ro", "/data:rw", "/data:backup"]:
+        with pytest.raises(DockerError, match="':' is not allowed in a container path"):
+            DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=[entry])
 
 
 @pytest.mark.asyncio
@@ -1365,7 +1405,7 @@ async def test_create_with_host_bind_conflicts(compute_project, manager):
             compute_project,
             manager,
             "ubuntu:latest",
-            extra_volumes=["/data", "/tmp/share:/data"],
+            extra_volumes=["/data", "/tmp/share:/data:rw"],
         )
     # two host binds cannot cover each other either
     with pytest.raises(DockerError, match="overlaps"):
@@ -1375,7 +1415,7 @@ async def test_create_with_host_bind_conflicts(compute_project, manager):
             compute_project,
             manager,
             "ubuntu:latest",
-            extra_volumes=["/tmp/a:/data", "/tmp/b:/data/sub"],
+            extra_volumes=["/tmp/a:/data:rw", "/tmp/b:/data/sub:rw"],
         )
     # the host path must be absolute and cannot contain '..'
     with pytest.raises(DockerError, match="must be an absolute path"):
@@ -1385,7 +1425,7 @@ async def test_create_with_host_bind_conflicts(compute_project, manager):
             compute_project,
             manager,
             "ubuntu:latest",
-            extra_volumes=["/tmp/../etc:/data"],
+            extra_volumes=["/tmp/../etc:/data:rw"],
         )
 
 
@@ -1403,7 +1443,12 @@ async def test_create_with_host_bind_conflicts_with_image_volume(compute_project
     with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
         with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
             vm = DockerVM(
-                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=["/tmp/share:/data:rw"],
             )
             with pytest.raises(DockerError, match="conflicts with persisted volume"):
                 await vm.create()
@@ -1415,7 +1460,7 @@ async def test_host_bind_refused_outside_configured_roots(compute_project, manag
     Config.instance().settings.Docker.allow_host_binds = True
     monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", ["/srv/lab"])
     with pytest.raises(DockerError, match="host_bind_roots"):
-        DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/etc:/data"])
+        DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/etc:/data:rw"])
 
 
 @pytest.mark.asyncio
@@ -1434,7 +1479,7 @@ async def test_host_bind_allowed_within_configured_roots(compute_project, manage
                 compute_project,
                 manager,
                 "ubuntu:latest",
-                extra_volumes=[f"{root}:/data", f"{root}/share:/other"],
+                extra_volumes=[f"{root}:/data:rw", f"{root}/share:/other:rw"],
             )
             await vm.create()
             mounts = mock.call_args.kwargs["data"]["HostConfig"]["Mounts"]
@@ -1451,7 +1496,7 @@ async def test_host_bind_roots_match_by_path_component(compute_project, manager,
     monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", ["/srv/lab"])
     with pytest.raises(DockerError, match="host_bind_roots"):
         DockerVM(
-            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/srv/labc:/data"]
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/srv/labc:/data:rw"]
         )
 
 
@@ -1472,7 +1517,7 @@ async def test_host_bind_roots_symlink_escape_refused(compute_project, manager, 
             compute_project,
             manager,
             "ubuntu:latest",
-            extra_volumes=[f"{root / 'escape'}:/data"],
+            extra_volumes=[f"{root / 'escape'}:/data:rw"],
         )
 
 
@@ -1491,7 +1536,7 @@ async def test_host_bind_roots_trailing_slash_normalized(compute_project, manage
                 compute_project,
                 manager,
                 "ubuntu:latest",
-                extra_volumes=[f"{root}/x:/data"],
+                extra_volumes=[f"{root}/x:/data:rw"],
             )
             await vm.create()
             assert vm.host_bind_targets == ["/data"]

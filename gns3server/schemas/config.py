@@ -209,7 +209,7 @@ class BuiltinSymbolTheme(StrEnum):
 class DockerSettings(BaseModel):
     allow_host_binds: bool = Field(
         False,
-        description="Allow extra_volumes entries of the form host:container[:ro] to bind host paths into Docker containers",
+        description="Allow extra_volumes entries of the form host:container:rw or host:container:ro to bind host paths into Docker containers",
     )
     host_bind_roots: List[str] = Field(
         default_factory=list,

@@ -344,7 +344,7 @@ class Docker(BaseModel):
     extra_hosts: Optional[str] = Field(None, description="Hosts which will be written to /etc/hosts into container")
     extra_volumes: Optional[List[str]] = Field(
         None,
-        description="Additional directories to make persistent that are not included in the images VOLUME directive. An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
+        description="Additional directories to make persistent that are not included in the images VOLUME directive. An entry of the form host:container:rw or host:container:ro with both paths absolute binds a host path into the container (the mount mode is mandatory: bare host:container entries and paths containing ':' are refused)",
     )
     privileged: Optional[bool] = Field(None, title="Run the container in privileged mode")
     extra_configs: Optional[List[ExtraConfig]] = Field(
@@ -509,7 +509,7 @@ class DockerPropertiesV8(BaseModel):
     extra_volumes: Optional[List[str]] = Field(
         None,
         title="Additional directories to make persistent",
-        description="An entry of the form host:container[:ro] with both paths absolute binds a host path into the container",
+        description="An entry of the form host:container:rw or host:container:ro with both paths absolute binds a host path into the container (the mount mode is mandatory: bare host:container entries and paths containing ':' are refused)",
     )
     privileged: Optional[bool] = Field(None, title="Run the container in privileged mode")
     custom_adapters: Optional[List[CustomAdapterItem]] = Field(None, title="Custom adapters")

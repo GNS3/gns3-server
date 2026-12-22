@@ -475,9 +475,14 @@ be mounted back). This is accepted for the auto tier; set
 `umount(2)` is refused too — at the cost that SYS_ADMIN-hungry images (FRR)
 cannot boot on it.
 
-Host path binds — `extra_volumes` entries of the form `host:container[:ro]` —
-are gated behind the `[Docker] allow_host_binds` server setting (default
-off): binding host paths is a template-level capability for trusted users.
+Host path binds — `extra_volumes` entries of the form `host:container:rw` or
+`host:container:ro`, both paths absolute — are gated behind the
+`[Docker] allow_host_binds` server setting (default off): binding host paths
+is a template-level capability for trusted users. The mount mode is
+mandatory: there is no docker-style implicit read-write default, so every
+stored entry displays its mode. A bare `host:container` pair, a pair
+carrying another docker-style option (`host:container:z`), and any plain
+container path containing a colon (`/data:ro`) are refused.
 Enabling it means trusting template authors with the host filesystem — there
 are no path-level restrictions by default, because any writable location
 consumed by a host-side privileged process (cron entries, shell rc files,
@@ -663,6 +668,7 @@ ordering requirement left to verify when adopting a new NOS image.
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.9 | 2026-12-21 | Host path binds require an explicit mount mode: `host:container:rw` or `host:container:ro` (both paths absolute). A bare `host:container` pair — previously an implicit read-write bind — is refused, a docker-style option suffix other than `:rw`/`:ro` (`host:container:z`) is refused instead of being silently parsed as a container path, and a plain container path containing a colon (`/data:ro` — previously persisted as a volume literally named `/data:ro`) is refused regardless of the `allow_host_binds` gate. Bind-shaped entries keep the plain "host binds are disabled" refusal when the gate is off. |
 | 1.8 | 2026-12-07 | De-privileging: persistent volumes are bound directly at their real in-container paths and seeded host-side at create time for every Docker node (the `_prepare_volumes` hook moved from the vendor subclass into the base class; `/etc/network` is generated server-side and never seeded). init.sh lost its volume mount loop — nothing in the container calls `mount(2)` anymore — and now only applies each volume's recorded native ownership (`.gns3_perms`, fed via `GNS3_VOLUMES`) before the image entrypoint; images that skip init.sh get the same restore from a one-shot helper container. The `privileged` template setting is a tri-state (true / false / unset = auto): unset runs privileged only for containers that skip init.sh (systemd NOS); plain images run with NET_ADMIN + SYS_ADMIN and the default seccomp/AppArmor profiles (SYS_ADMIN kept for images whose daemons raise it at startup, e.g. FRR zebra; mount(2) stays seccomp-blocked; umount(2) of the container's own mounts stays possible and is accepted — set `privileged=false` for the strict NET_ADMIN-only tier) — closing the container-to-host filesystem access of issue #1944 for the default case. Host path binds (`extra_volumes` entries `host:container[:ro]`) added behind the `[Docker] allow_host_binds` server setting (default off), optionally restricted to the directories listed in `[Docker] host_bind_roots`. Volumes whose in-image path is a symlink (XRd's `/xr-storage/config` → `/xr-storage-shadow/config`) are seeded through the link target, so the bound directory carries the image's content instead of a dangling link crashing `makedirs` at create. |
 | 1.7 | 2026-08-22 | SKIP_INIT volume persistence rebuilt: host-side seeding at create time (`docker create` + `docker cp -a`, marker-gated so saved config is never overwritten) and direct bind mounts at the real in-container paths replace the post-start `docker exec` bridge. Root cause: the exec bridge raced the NOS reading its startup config — SR Linux read `config.json` at ~2–4 s and booted factory whenever concurrent node starts (server restart + project reload) delayed the exec past that point, while single-node stop/start and XRd (systemd touches `/xr-storage` tens of seconds in) never lost the race. New `_prepare_volumes` hook on `DockerVM`; `_fix_permissions` now targets the volume paths directly. |
 | 1.6 | 2026-08-20 | Terminal geometry and size forwarding: WS binary control frames `{"cols","rows"}` → NAWS / asyncssh resize (controller now forwards binary frames; compute intercepts them); tall 511×10000 default kept for non-NAWS clients, applied post-creation and restored on last disconnect (client size racing exec creation wins over the default); new `GNS3_CONSOLE_RESIZE=0` knob for paging CLIs (XRd) where a browser resize would break concurrent netmiko sessions on the shared exec; documented the SR Linux flicker root cause (tall rows × CPR-answering client → ~2.4× re-emitted output; rows-driven, width-independent). |
