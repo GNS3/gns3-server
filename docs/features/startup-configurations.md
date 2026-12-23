@@ -37,7 +37,7 @@ Without a boot media profile a QEMU node has no pre-boot delivery: no media is b
 and no guest disk is edited. It can have startup enabled when the console
 rule holds:
 
-1. its **Netmiko device type** names a console recipe (see the table below),
+1. its **configuration platform** (`config_platform`) names a console recipe (see the table below),
 2. the saved entry's device type matches that recipe, and
 3. its console type is Telnet or SSH.
 
@@ -52,11 +52,35 @@ configuration. Wipe resets the node's linked-clone overlays (and UEFI variables)
 | --- | --- |
 | Configuration set | Named collection of node configurations stored in the project (max 32; `Default` is protected; names are unique ignoring case). Each entry has its own startup ON/OFF flag. |
 | Startup set | The set assigned to a node (assignment `none` or `set`). Different nodes can use different sets. |
-| Console device type | Netmiko-style driver used for console capture and replay, taken from the node's Netmiko device type. |
+| Configuration platform | The `config_platform` field of a template or node: what this feature treats the node as. Nodes copy it from their template and can override it. |
+
+### Configuration platform
+
+`GET /v3/startup-configurations/platforms` lists the values: the console recipes, for QEMU and Docker nodes, plus
+`linux_interfaces` and `frr` for Docker nodes. Templates and nodes refuse any other value when they are created or
+updated. An unknown value in a project file does not stop the project from opening; the node reports
+`device_type_unsupported` instead. When the field is empty:
+
+- a Docker node is FRR if its image or environment says so, and uses the Linux network file otherwise. A container that
+  runs without GNS3's network setup (`GNS3_SKIP_INIT=1`) has no platform;
+- a QEMU node has no platform;
+- Dynamips, IOU, VPCS and Docker IOL nodes never need one.
+
+Each node reports the result in its read-only `configuration` field, for example
+`{"platform": "frr", "delivery": "native"}`. It is computed by the rule that starts and wipes nodes
+(`startup_delivery`), so clients do not need their own copy; it is null for node types without this feature.
+
+The field is independent of `netmiko_device_type`, which belongs to the automation tools and is never read here. Data
+saved before the field existed is converted once: templates by the database migration, the nodes of a project when it is
+opened (only when the field is missing; an empty value is kept) and appliance files when they are loaded.
+`gns3_frr_telnet` becomes `frr`; other automation-only types leave the field empty.
+
+The two fields are also checked separately. A template refuses a new `netmiko_device_type` that only configuration
+management knows, such as `cisco_asa` (an appliance installs without it), but one already saved does not block editing.
 
 Netmiko names are mapped to the existing recipes, so appliances need no recipe of
 their own: `cisco_asa`, `cisco_asa_ssh` and `cisco_asa_telnet` (ASAv) use the ASA
-recipe; `cisco_ios`, `cisco_xe`, `cisco_xe_ssh` and `cisco_xe_telnet` (IOSv,
+recipe; `cisco_ios`, `cisco_ios_telnet`, `cisco_xe`, `cisco_xe_ssh` and `cisco_xe_telnet` (IOSv,
 Catalyst 8000v in autonomous mode, CSR 1000v) use the IOS recipe; the `_telnet`
 variants of the other recipes (NX-OS, IOS XR, RouterOS, Viptela, PAN-OS, EOS and Junos (capture only)) are
 aliases of their base recipe (`normalize_device_type`). Only the platforms that were
@@ -76,6 +100,7 @@ web interface.
 | `GET /v3/startup-media-profiles` (not project scoped) | Catalog of boot media profiles `[{id, title, device_type, description}]` | yes |
 | `GET /startup-configurations` | Current sets document | yes |
 | `PUT /startup-configurations` | Replace the sets document (revision checked) | yes |
+| `GET /v3/startup-configurations/platforms` (not project scoped) | Values of `config_platform` `[{name, title, node_types, restorable}]` | yes |
 | `POST /startup-configurations/sets` | Create an empty set | yes |
 | `PUT /startup-configurations/selections` | Assign a set or clear startup for a list of nodes (assignment revision checked) | yes |
 | `GET /startup-configurations/sets/{id}/export?revision=N` | Portable ZIP archive of a set at the requested revision | yes |
@@ -110,7 +135,7 @@ and IOSvL2 read a small FAT disk, and vEOS reads the prepared flash partition of
 own disk. A QEMU node or template with `startup_media_profile` set uses the
 profile's delivery method. QEMU nodes without a profile use console restore for
 supported entries. The saved entry's `device_type` matches the profile
-(`cisco_ios_telnet` for the C8000v and IOSv, `cisco_viptela` for Viptela, `paloalto_panos` for PAN-OS, `arista_eos` for vEOS, `juniper_junos` for vSRX NG, `cisco_asa` for ASAv, `cisco_nxos` for Nexus 9000v, `cisco_xr` for IOS XRv 9000), so console
+(`cisco_ios` for the C8000v and IOSv, `cisco_viptela` for Viptela, `paloalto_panos` for PAN-OS, `arista_eos` for vEOS, `juniper_junos` for vSRX NG, `cisco_asa` for ASAv, `cisco_nxos` for Nexus 9000v, `cisco_xr` for IOS XRv 9000), so console
 capture/export keeps working; its content is the text the profile turns into media.
 
 ### How it works
@@ -150,7 +175,7 @@ the project notification carries the same text. A successful stage shows `prepar
 After launch the controller reports `media_delivered`. This confirms delivery to the
 guest. Check the guest console or running configuration for the result of its import.
 
-Nodes with a profile need no Telnet/SSH console and no Netmiko type for startup; they still
+Nodes with a profile need no Telnet/SSH console and no configuration platform for startup; they still
 need them for export and live apply.
 
 ### Profiles (`GET /v3/startup-media-profiles`)
@@ -160,10 +185,10 @@ need them for export and live apply.
 | `juniper-vsrx` | `juniper_junos` | `juniper.conf` (the entry text, unchanged), label `CONFIG` | vSRX 3.0 23.2R1.13: hostname and the rest of the captured configuration committed at the first boot; also a minimal text without `root-authentication` |
 | `arista-veos` | `arista_eos` | `startup-config` (the entry text, LF line endings) written into the flash partition of the node's own disk; no media is attached | vEOS-lab 4.37.0F (stock, single disk): hostname, user and interface description applied at the first boot with ZeroTouch off; the file is on the flash, so the node's own `write memory` saves persist |
 | `cisco-asav` | `cisco_asa` | `day0-config` (the entry text; see the enable password below), label `cidata` | Not verified on a real ASAv image; the previous implementation of the same approach worked |
-| `cisco-cat9kv` | `cisco_ios_telnet` | `iosxe_config.txt` (the entry text, unchanged), label `GNS3_BOOT` | Catalyst 9000v 17.12: startup config restored at the first boot after a Wipe (confirmed on a GNS3 node); the first boot is slow |
-| `cisco-c8000v-autonomous` | `cisco_ios_telnet` | `iosxe_config.txt` (the entry text, unchanged), label `GNS3_BOOT` | C8000v 17.18.03a autonomous (hostname and interface in `show running-config`, about 2.5 min to the prompt) |
-| `cisco-c8000v-controller` | `cisco_ios_telnet` | `ciscosdwan_cloud_init.cfg`, label `CONFIG` | C8000v 17.18.03a controller after a config reset (hostname, `username`, system-ip, site-id, org, vbond visible; see the prerequisite) |
-| `cisco-iosv` | `cisco_ios_telnet` | Disk media: `ios_config.txt` (the entry text) and `ios_config_checksum` (its MD5) on a FAT disk, label `IOSCFG` | IOSv-L3 15.9(3)M12 and IOSvL2 15.2 (20200929): `% Applying bootstrap config from flash2:...`; a `show running-config` capture delivered back to a fresh IOSv-L3 gave an identical running configuration |
+| `cisco-cat9kv` | `cisco_ios` | `iosxe_config.txt` (the entry text, unchanged), label `GNS3_BOOT` | Catalyst 9000v 17.12: startup config restored at the first boot after a Wipe (confirmed on a GNS3 node); the first boot is slow |
+| `cisco-c8000v-autonomous` | `cisco_ios` | `iosxe_config.txt` (the entry text, unchanged), label `GNS3_BOOT` | C8000v 17.18.03a autonomous (hostname and interface in `show running-config`, about 2.5 min to the prompt) |
+| `cisco-c8000v-controller` | `cisco_ios` | `ciscosdwan_cloud_init.cfg`, label `CONFIG` | C8000v 17.18.03a controller after a config reset (hostname, `username`, system-ip, site-id, org, vbond visible; see the prerequisite) |
+| `cisco-iosv` | `cisco_ios` | Disk media: `ios_config.txt` (the entry text) and `ios_config_checksum` (its MD5) on a FAT disk, label `IOSCFG` | IOSv-L3 15.9(3)M12 and IOSvL2 15.2 (20200929): `% Applying bootstrap config from flash2:...`; a `show running-config` capture delivered back to a fresh IOSv-L3 gave an identical running configuration |
 | `cisco-iosxrv9k` | `cisco_xr` | `iosxr_config.txt` (the entry text, LF line endings; see the admin account below), label `config-1` | XRv 9000 26.1.1: bootstrap applied by CVAC after the first boot; a `show running-config` capture delivered back to a fresh VM (see below) |
 | `cisco-nxosv9k` | `cisco_nxos` | `nxos_config.txt` (the entry text, LF line endings; see the admin account below), label `CONFIG` | Nexus 9000v 10.5(5): bootstrap applied at the first boot (about 4 min to the login prompt); a `show running-config` capture delivered back gave an identical running configuration (banner, VLAN, loopback, admin hash) |
 | `cisco-viptela` | `cisco_viptela` | NoCloud seed: `user-data` + `meta-data`, label `cidata` | vSmart, vBond and vManage 20.18.5 (host-name, system-ip, organization, vbond in `show running-config`); real 128-line vSmart export with SNMPv3 users, vpn 0/512 and banner applied completely |
@@ -203,7 +228,7 @@ default configuration); the media then takes index 2 and IOS applies it, not the
 disks showed as `flash1:` and `flash2:`, and the config of the media was the one in effect). A node whose second disk slots
 (hdb to hdd, or the config disk) are all virtio and in use cannot take the media and Start reports an error.
 
-Export (Fetch from device) uses the `cisco_ios_telnet` console recipe, which parses a real IOSvL2 and IOSv-L3 `show running-config`
+Export (Fetch from device) uses the `cisco_ios` console recipe, which parses a real IOSvL2 and IOSv-L3 `show running-config`
 unchanged. IOSvL2 builds that listing slowly (about 4 s for a small configuration, other commands answer at once).
 
 **IOS XRv 9000.** The image's host layer reads `iosxr_config.txt` from the CD-ROM and hands it to the XR VM as
@@ -441,7 +466,7 @@ unreachable or any other error).
 | QEMU linked clone | A factory reset: owned writable overlays (installed software and disk changes included), UEFI variables, vTPM state, the config disk (`config.img`, `config.zip`) and startup media. Non-linked-clone layouts and project-local base disks are refused, and so are writable disks added through the additional options (`-drive` without `readonly=on`, `snapshot=on` or `media=cdrom`, `-hda`, `-blockdev` and the like) with `configuration_extra_storage` |
 | Docker (generic Linux network file) | The saved `etc/network/interfaces` |
 | Docker FRR | `etc/frr/frr.conf` (with its `.sav` and any staged startup file) and `etc/network/interfaces`; `daemons` and `vtysh.conf` stay. FRR then starts with an empty configuration |
-| Docker without the built-in network setup, or with a Netmiko console type other than Linux | Not supported: `configuration_wipe_unsupported` |
+| Docker without the built-in network setup, or with a console recipe as its configuration platform | Not supported: `configuration_wipe_unsupported` |
 
 A Docker node with declared files (`extra_configs`) can be wiped and restored like any other. The operation is refused only when a declared file is mounted over the file it changes (`/etc/network/interfaces`, or the FRR configuration), because the declared file would hide the result. The declared files themselves can be downloaded as an export, but not saved as a set entry.
 
@@ -506,8 +531,8 @@ unsafe path, a running node) leaves the journal untouched.
 ## FRR containers
 
 A Docker node is an FRR node when its image repository is named `frr` (`gns3/frr`, `quay.io/frrouting/frr`) or its
-environment sets `FRR_PROFILE`, it declares no Netmiko device type, and it is not a vendor or IOL container
-(`is_frr_node`). A declared device type, `linux` included, keeps the previous handling.
+environment sets `FRR_PROFILE`, its configuration platform is empty, and it is not a vendor or IOL container
+(`is_frr_node`). The platform can also be set to `frr` explicitly; any other value takes precedence over the image.
 
 - **Persistence.** `/etc/frr` has to be a volume. The GNS3 `gns3/frr` image declares it; for another image add `/etc/frr`
   to the node's additional persistent directories (`configuration_frr_volume_required` otherwise).
@@ -543,7 +568,7 @@ environment sets `FRR_PROFILE`, it declares no Netmiko device type, and it is no
 Console capture reads the running configuration and never runs save/commit
 (`save_then_capture` is an explicit mutation). It may adjust paging and dismiss
 the Cisco setup wizard. It uses the guest console, not its management IP.
-Set the correct Netmiko device type and the guest's Default username/password;
+Set the correct configuration platform and the guest's Default username/password;
 the Default password is also used for enable. Close every console client of the
 node first: capture and replay need the exclusive lease. VPCS capture reads the
 saved script (`save` first). Managed Docker reads the saved network file, and
@@ -639,7 +664,7 @@ assignments from the snapshot.
 | `configuration_export_timeout` (408), `capture_capacity_exhausted` (429) | The export took too long, or too many captures are running: retry later. |
 | `startup_configurations_changed` / revision conflict | Another editor changed the document; reload and reconcile. |
 | `configuration_outcome_unknown` | A reset was interrupted; inspect node/compute state, nothing is repeated automatically. |
-| `device_type_required`, `device_type_unsupported`, `configuration_profile_mismatch` | Set the node's Netmiko device type to one with a console recipe that matches the saved entry. |
+| `device_type_required`, `device_type_unsupported`, `configuration_profile_mismatch` | Set the node's configuration platform to one that matches the saved entry. |
 | `configuration_restore_console_required` | Set the QEMU node's console type to Telnet or SSH. |
 | QEMU says `'virtio-gpu-pci' is not a valid device model name` | GNS3 requests this graphics device when using VNC. Check the selected QEMU binary's `-device help` output and install its matching graphics module on the compute host if you need VNC. For an IOSv CLI, select the appliance's default Telnet console. This failure occurs before the guest boots. |
 | `configuration_apply_unsupported` for a Viptela entry | Viptela startup is never replayed through the console. Select the `cisco-viptela` boot media profile on the node (or disable the entry). |
@@ -701,7 +726,7 @@ logs `LOAD_DAY0_CONFIG=false` and ignores the media until `request platform soft
 
 ### MikroTik RouterOS (CHR)
 
-A RouterOS node uses the Netmiko device type `mikrotik_routeros` and the console path: the saved text is replayed
+A RouterOS node uses the configuration platform `mikrotik_routeros` and the console path: the saved text is replayed
 through the serial console (Telnet or SSH) after a wipe, as for the other console platforms. There is no boot media.
 
 - **Login**: `admin` with an empty password is accepted. The recipe skips the licence question and the optional
