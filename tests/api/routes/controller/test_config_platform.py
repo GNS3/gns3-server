@@ -3,7 +3,9 @@
 import uuid
 
 import pytest
+from sqlalchemy import update
 
+from gns3server.db.models import Template
 from gns3server.schemas.configurations import CONFIG_PLATFORMS
 
 pytestmark = pytest.mark.asyncio
@@ -49,3 +51,24 @@ async def test_templates_accept_only_a_platform_of_their_type(client, template_t
     assert created.status_code == 201 and created.json()["config_platform"] is None
     url = f"/v3/templates/{created.json()['template_id']}"
     assert (await client.put(url, json={"config_platform": platform})).status_code == status
+
+
+async def test_a_platform_is_not_a_netmiko_device_type(client, db_session):
+    """It is refused as a new value, but a template that already stores one can still be edited."""
+    params = {"name": str(uuid.uuid4()), "compute_id": "local", "template_type": "qemu", "platform": "x86_64"}
+    refused = await client.post("/v3/templates", json=params | {"netmiko_device_type": "cisco_asa"})
+    assert refused.status_code == 400 and "cisco_asa" in refused.json()["message"]
+
+    created = await client.post("/v3/templates", json=params)
+    assert created.status_code == 201
+    template_id = created.json()["template_id"]
+    url = f"/v3/templates/{template_id}"
+    assert (await client.put(url, json={"netmiko_device_type": "cisco_asa"})).status_code == 400
+
+    query = update(Template).where(Template.template_id == uuid.UUID(template_id))
+    await db_session.execute(query.values(netmiko_device_type="cisco_asa"))
+    await db_session.commit()
+    saved = await client.put(url, json={"netmiko_device_type": "cisco_asa", "usage": "edited"})
+    assert saved.status_code == 200, saved.text
+    assert (saved.json()["netmiko_device_type"], saved.json()["usage"]) == ("cisco_asa", "edited")
+    assert (await client.put(url, json={"netmiko_device_type": "mikrotik_routeros"})).status_code == 400

@@ -295,16 +295,18 @@ class TemplatesService:
 
     async def update_template(self, template_id: UUID, template_update: schemas.TemplateUpdate) -> dict:
 
-        netmiko_error = unsupported_template_device_type_error(template_update.netmiko_device_type)
-        if netmiko_error:
-            raise ControllerBadRequestError(netmiko_error)
-
         if self.get_builtin_template(template_id):
             raise ControllerForbiddenError(f"Template '{template_id}' cannot be updated because it is built-in")
 
         db_template = await self._templates_repo.get_template(template_id)
         if not db_template:
             raise ControllerNotFoundError(f"Template '{template_id}' not found")
+
+        # Editors send every field back: a value saved before the check was narrowed must not block other changes.
+        changed = template_update.netmiko_device_type != db_template.netmiko_device_type
+        netmiko_error = changed and unsupported_template_device_type_error(template_update.netmiko_device_type)
+        if netmiko_error:
+            raise ControllerBadRequestError(netmiko_error)
 
         platform_error = config_platform_error(db_template.template_type, template_update.config_platform)
         if platform_error:
