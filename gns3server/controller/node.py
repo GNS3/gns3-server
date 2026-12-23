@@ -25,7 +25,7 @@ import uuid
 from os.path import commonpath
 
 from gns3server.schemas.configurations import config_platform_error
-from gns3server.services.configurations.boot_media.profiles import profile_fits_device
+from gns3server.services.configurations.boot_media.profiles import profile_fits_platform
 from gns3server.services.configurations.shared.node_lease import lifecycle_action, node_lease
 
 from ..config import Config
@@ -742,20 +742,20 @@ class Node:
         return replaced_properties
 
     def _check_configuration_settings(self, changes):
-        """Refuse a configuration platform of another node type, or a boot media profile of another device type."""
+        """Refuse a configuration platform of another node type, or a boot media profile of another platform."""
         error = config_platform_error(self._node_type, changes.get("config_platform"))
         if error:
             raise ControllerBadRequestError(error)
         if self._node_type != "qemu":
             return
         properties = changes.get("properties") or {}
-        if "netmiko_device_type" not in changes and "startup_media_profile" not in properties:
+        if "config_platform" not in changes and "startup_media_profile" not in properties:
             return
         profile = properties.get("startup_media_profile", self._properties.get("startup_media_profile"))
-        device_type = changes.get("netmiko_device_type", self._netmiko_device_type)
-        if profile and not profile_fits_device(profile, device_type):
+        platform = changes.get("config_platform", self._config_platform)
+        if profile and not profile_fits_platform(profile, platform):
             raise ControllerBadRequestError(
-                f"The startup configuration profile '{profile}' does not fit the node's device type '{device_type}'"
+                f"The startup configuration profile '{profile}' does not fit the node's configuration platform '{platform}'"
             )
 
     async def update(self, **kwargs):
@@ -1627,6 +1627,8 @@ class Node:
         if topology_dump:
             return topology
 
+        from gns3server.controller.configurations import node_configuration
+
         additional_data = {
             "project_id": self._project.id,
             "command_line": self._command_line,
@@ -1636,6 +1638,7 @@ class Node:
             "ports": [port.asdict() for port in self.ports],
             "missing_image": self.missing_image,
             "missing_images": self._missing_images,
+            "configuration": node_configuration(self),
         }
         topology.update(additional_data)
         return topology

@@ -72,7 +72,7 @@ class TestConfigurationExport:
     )
     async def test_permissions_are_checked_before_compute_access(self, client, test_user, node, compute, body, denied):
         node._node_type = "qemu"
-        node.netmiko_device_type = "cisco_ios"
+        node.config_platform = "cisco_ios"
         node._status = "started"
         compute.post = AsyncMock()
         refused = {"console": "Node.Console", "modify": "Node.Modify"}.get(denied)
@@ -155,7 +155,7 @@ class TestConfigurationExport:
 
         node._node_type = "docker"
         node._status = "started"
-        node.netmiko_device_type = metadata
+        node.config_platform = metadata
         content = b"auto eth0\niface eth0 inet dhcp\n"
         exported = export_result(node, Engine.docker, Source.saved_files, "etc/network/interfaces", content)
         compute.post = AsyncMock(return_value=MagicMock(json=exported.model_dump(mode="json")))
@@ -212,7 +212,7 @@ class TestConfigurationExport:
         self, client, node, compute, credentials
     ):
         node._node_type = "qemu"
-        node.netmiko_device_type = "cisco_nxos"
+        node.config_platform = "cisco_nxos"
         node.default_username = "admin"
         node.default_password = "SavedPassword-123"
         result = export_result(node, Engine.qemu, Source.running, "running-config.cfg", b"hostname R1\n")
@@ -262,7 +262,7 @@ class TestConfigurationExport:
         self, client, node, compute, metadata, options
     ):
         node._node_type = "qemu"
-        node.netmiko_device_type = metadata
+        node.config_platform = metadata
         compute.post = AsyncMock()
         response = await client.post(
             f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-export", json=options
@@ -288,7 +288,7 @@ class TestConfigurationExport:
         self, client, node, compute, driver, canonical, explicit_driver
     ):
         node._node_type = "qemu"
-        node.netmiko_device_type = driver
+        node.config_platform = driver
         result = export_result(node, Engine.qemu, Source.running, "running-config.cfg", b"version 15.9\nend\n")
         compute.post = AsyncMock(return_value=MagicMock(json=result.model_dump(mode="json")))
         response = await client.post(
@@ -306,7 +306,7 @@ class TestConfigurationExport:
 
     async def test_a_download_that_cannot_be_saved_to_the_set_is_an_error(self, client, node, compute):
         node._node_type = "docker"
-        node.netmiko_device_type = None
+        node.config_platform = None
         node._status = "stopped"
         result = ExportResult(
             project_id=UUID(node.project.id),
@@ -326,7 +326,7 @@ class TestSaveThenCaptureExport:
     @pytest.fixture
     def node(self, project, compute):
         node = Node(project, compute, "R1", node_type="iou")
-        node.netmiko_device_type = "cisco_ios"
+        node.config_platform = "cisco_ios"
         project._nodes[node.id] = node
         return node
 

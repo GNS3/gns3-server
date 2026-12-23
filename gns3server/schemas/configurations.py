@@ -77,6 +77,15 @@ CONFIG_PLATFORMS = {
 }
 
 
+class NodeConfiguration(BaseModel):
+    """How configuration management handles a node, resolved from its type, platform, image and boot media profile."""
+
+    platform: str | None = Field(description="Platform of the node, null when it has none")
+    delivery: Literal["native", "media", "console"] = Field(
+        description="How a startup configuration reaches the node: a file, boot media or its console"
+    )
+
+
 def config_platform_error(node_type, platform):
     """Why a node or template of this type cannot have this configuration platform, '' when it can."""
     if not platform or platform in CONFIG_PLATFORMS.get(node_type, ()):
@@ -92,11 +101,6 @@ def convert_netmiko_device_type(node_type, device_type):
     legacy = {"gns3_frr_telnet": "frr", "linux": "linux_interfaces", "linux_telnet": "linux_interfaces"}
     platform = legacy.get(device_type) or normalize_device_type(device_type)
     return platform if platform in CONFIG_PLATFORMS.get(node_type, ()) else None
-
-
-def docker_network_file(netmiko_device_type):
-    """True when a plain Docker node's startup is its ``/etc/network/interfaces`` (no console recipe declared)."""
-    return normalize_device_type(netmiko_device_type) in (None, "", "linux", "linux_telnet")
 
 
 MAX_FILE_BYTES = 2 * 1024 * 1024

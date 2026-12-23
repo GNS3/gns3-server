@@ -53,16 +53,6 @@ def test_unrelated_netmiko_names_are_not_adopted_as_console_recipes(value):
     assert normalize_device_type(value) not in CONSOLE_DEVICE_TYPES
 
 
-@pytest.mark.parametrize(
-    ("netmiko", "expected"),
-    [(None, True), ("", True), ("linux", True), ("linux_telnet", True), ("cisco_ios", False), ("frr", False)],
-)
-def test_one_rule_says_which_docker_nodes_start_from_the_network_file(netmiko, expected):
-    from gns3server.schemas.configurations import docker_network_file
-
-    assert docker_network_file(netmiko) is expected
-
-
 def test_save_support_is_declared_explicitly_per_platform():
     assert get_platform("cisco_ios").supports_save
     assert get_platform("cisco_nxos").supports_save

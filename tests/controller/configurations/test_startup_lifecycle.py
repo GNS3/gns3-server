@@ -80,7 +80,7 @@ async def test_restore_preflight_failure_leaves_running_guest_alone(
     project, node, store = controller_node(
         tmp_path,
         status="started",
-        netmiko_device_type="cisco_ios",
+        config_platform="cisco_ios",
         properties={"startup_media_profile": profile},
         stop=AsyncMock(),
         default_username="admin",
@@ -137,7 +137,7 @@ async def test_first_wipe_delivers_the_selected_set_once_then_keeps_guest_saves(
         root.mkdir()
         node = SimpleNamespace(id=str(uuid4()), working_dir=str(root), status="stopped", properties={})
     node.project, node.node_type, node.locked = project, engine, False
-    node.netmiko_device_type = driver if engine == "qemu" else None
+    node.config_platform = driver if engine == "qemu" else None
     project.nodes[node.id] = node
     monkeypatch.setattr("gns3server.compute.configurations.dynamips_query", AsyncMock(return_value=["0"]))
     applied = []
@@ -216,7 +216,7 @@ async def test_running_wipe_stops_before_erasing_and_preserves_saved_sets(tmp_pa
         properties={},
         locked=False,
         status=status,
-        netmiko_device_type=None,
+        config_platform=None,
     )
     project.nodes[node.id] = node
     calls = []
@@ -251,7 +251,7 @@ async def test_a_console_platform_without_readback_reports_the_restore_as_accept
     # The other console platforms are covered by the first-wipe matrix; RouterOS has no comparable read-back.
     driver = "mikrotik_routeros"
     project, node, store = controller_node(
-        tmp_path, netmiko_device_type=driver, default_username="admin", default_password="test"
+        tmp_path, config_platform=driver, default_username="admin", default_password="test"
     )
     content = "saved startup configuration\n"
     save_startup(store, node.id, driver, content)
@@ -270,7 +270,7 @@ async def test_a_console_platform_without_readback_reports_the_restore_as_accept
 @pytest.mark.parametrize("driver", ["mikrotik_routeros", "cisco_nxos", "cisco_xr"])
 async def test_cancelling_a_startup_replay_before_it_runs_does_not_leave_the_node_busy(tmp_path, driver):
     project, node, store = controller_node(
-        tmp_path, netmiko_device_type=driver, default_username="admin", default_password="test"
+        tmp_path, config_platform=driver, default_username="admin", default_password="test"
     )
     save_startup(store, node.id, driver, "saved startup configuration\n")
     assert await wipe_configurations(project, [node.id]) == {node.id: "wiped"}
@@ -302,7 +302,7 @@ async def test_cancelling_a_startup_replay_before_it_runs_does_not_leave_the_nod
 async def test_wipe_refuses_when_the_enabled_entry_cannot_be_restored(
     tmp_path, console_type, netmiko, entry_type, enabled, expected
 ):
-    fields = {"netmiko_device_type": netmiko} if netmiko else {}
+    fields = {"config_platform": netmiko} if netmiko else {}
     project, node, store = controller_node(tmp_path, console_type=console_type, **fields)
     save_startup(store, node.id, entry_type, "hostname Saved\ninterface Gi0\n", enabled=enabled)
     assert await wipe_configurations(project, [node.id]) == {node.id: expected}
@@ -333,6 +333,15 @@ async def test_a_docker_node_keeps_its_state_when_its_entry_belongs_to_another_k
     node.post.assert_not_awaited()
 
 
+def test_a_docker_node_needs_a_console_platform_to_start_from_a_console_entry(tmp_path):
+    entry = StartupEntry(device_type="cisco_xr", content="hostname Saved\n", enabled=True)
+    _, node, _ = controller_node(tmp_path, node_type="docker", properties={"image": "xrd"}, config_platform="cisco_xr")
+    validate_startup_entry(node, entry)
+    node.config_platform = None
+    with pytest.raises(ConfigurationError, match="configuration_apply_unsupported"):
+        validate_startup_entry(node, entry)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", ["cisco_nxos", "cisco_asa"])
 @pytest.mark.parametrize("choice", ["none", "assigned_set"])
@@ -343,7 +352,7 @@ async def test_a_console_qemu_node_restores_only_the_set_it_is_assigned(tmp_path
         project=project,
         node_type="qemu",
         properties={},
-        netmiko_device_type=driver,
+        config_platform=driver,
         console_type="telnet",
         get=startup_state_reply(),
         post=AsyncMock(),
@@ -377,7 +386,7 @@ async def test_a_console_qemu_node_restores_only_the_set_it_is_assigned(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize("assigned", [False, True])
 async def test_the_start_after_a_wipe_delivers_the_nodes_assignment_not_the_project_default(tmp_path, assigned):
-    project, node, store = controller_node(tmp_path, netmiko_device_type="cisco_asa")
+    project, node, store = controller_node(tmp_path, config_platform="cisco_asa")
     document = store.read()
     # The default set holds an entry of another recipe: delivering it would be refused, so it must never be used.
     default_entry = StartupEntry(device_type="cisco_ios", enabled=True, content="hostname Default\n")
@@ -418,7 +427,7 @@ async def test_missing_or_mismatched_device_type_blocks_start_and_wipe_before_ru
     project, node, store = controller_node(
         tmp_path,
         status="started",
-        netmiko_device_type=declared,
+        config_platform=declared,
         # A wiped node: its next start would apply the entry.
         get=startup_state_reply(),
         stop=AsyncMock(),
@@ -450,7 +459,7 @@ async def test_missing_or_mismatched_device_type_blocks_start_and_wipe_before_ru
     ],
 )
 def test_asav_and_c8000v_netmiko_names_enable_startup_through_existing_recipes(netmiko, saved):
-    node = SimpleNamespace(node_type="qemu", netmiko_device_type=netmiko, console_type="telnet")
+    node = SimpleNamespace(node_type="qemu", config_platform=netmiko, console_type="telnet")
     # The entry stores the canonical recipe name, whichever alias the node uses.
     entry = StartupEntry(device_type=netmiko, content="hostname Saved\n", enabled=True)
     assert entry.device_type == saved
@@ -460,14 +469,14 @@ def test_asav_and_c8000v_netmiko_names_enable_startup_through_existing_recipes(n
 def test_a_qemu_node_without_a_console_recipe_cannot_enable_startup():
     entry = StartupEntry(device_type="cisco_asa", content="hostname Saved\n", enabled=True)
     for netmiko, code in ((None, "device_type_required"), ("cisco_ftd", "device_type_unsupported")):
-        node = SimpleNamespace(node_type="qemu", netmiko_device_type=netmiko, console_type="telnet")
+        node = SimpleNamespace(node_type="qemu", config_platform=netmiko, console_type="telnet")
         with pytest.raises(ConfigurationError, match=code):
             validate_startup_entry(node, entry)
     # Disabled or empty entries never need a recipe, and other engines never did.
-    node = SimpleNamespace(node_type="qemu", netmiko_device_type=None, console_type="telnet")
+    node = SimpleNamespace(node_type="qemu", config_platform=None, console_type="telnet")
     validate_startup_entry(node, entry.model_copy(update={"enabled": False}))
     validate_startup_entry(node, entry.model_copy(update={"content": ""}))
-    validate_startup_entry(SimpleNamespace(node_type="vpcs", netmiko_device_type=None), None)
+    validate_startup_entry(SimpleNamespace(node_type="vpcs", config_platform=None), None)
 
 
 @pytest.mark.asyncio
@@ -620,7 +629,7 @@ async def test_docker_restart_keeps_saved_state_until_wipe(tmp_path, engine, dri
         post=AsyncMock(),
         default_username="admin",
         default_password="test",
-        netmiko_device_type=driver,
+        config_platform=driver,
         console_type="telnet",
     )
 
@@ -730,7 +739,7 @@ async def test_an_interrupted_or_unreadable_runtime_state_blocks_start(tmp_path,
         project=project,
         node_type="qemu",
         properties={},
-        netmiko_device_type="cisco_nxos",
+        config_platform="cisco_nxos",
         console_type="telnet",
         get=AsyncMock(return_value=SimpleNamespace(json=value)),
         post=AsyncMock(),
@@ -746,7 +755,7 @@ async def test_an_interrupted_or_unreadable_runtime_state_blocks_start(tmp_path,
 @pytest.mark.parametrize("runtime_state", ["legacy_existing", "initialized"])
 async def test_an_ordinary_restart_ignores_an_entry_it_would_never_apply(tmp_path, runtime_state):
     project, node, store = controller_node(
-        tmp_path, netmiko_device_type="cisco_xr", default_username="", default_password=""
+        tmp_path, config_platform="cisco_xr", default_username="", default_password=""
     )
     node.get = startup_state_reply(runtime_state)
     save_startup(store, node.id, "cisco_nxos", "hostname Saved\n")
@@ -793,7 +802,7 @@ async def test_a_booted_or_prepared_runtime_is_never_replayed(tmp_path, runtime_
         node_type="qemu",
         working_dir=str(tmp_path),
         properties={},
-        netmiko_device_type="cisco_nxos",
+        config_platform="cisco_nxos",
         console_type="telnet",
         post=AsyncMock(),
     )
@@ -878,7 +887,7 @@ async def test_qemu_start_uses_saved_node_credentials_and_records_result(tmp_pat
         project=project,
         node_type="qemu",
         properties={},
-        netmiko_device_type=driver,
+        config_platform=driver,
         console_type="telnet",
         post=AsyncMock(),
         default_username="saved-admin",

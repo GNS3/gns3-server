@@ -527,8 +527,8 @@ async def export_configuration(
         ):
             raise HTTPException(status_code=403, detail="configuration_access_denied")
         if engine == Engine.qemu:
-            console_driver(node.netmiko_device_type)
-        driver = console_driver(options.device_type or node.netmiko_device_type)
+            console_driver(node.config_platform)
+        driver = console_driver(options.device_type or node.config_platform)
         options = options.model_copy(update={"device_type": driver})
     if not running and node.status == "started" and engine == Engine.docker and driver_for(node) == "frr":
         await access(node.project, user, repository, [node.id], console=True)

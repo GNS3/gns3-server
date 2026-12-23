@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field, field_validator
 
 from ..common import ConsoleType, CustomAdapter, ErrorMessage, NodeStatus
-from ..configurations import ConfigPlatform
+from ..configurations import ConfigPlatform, NodeConfiguration
 from ..update import PartialUpdateModel
 from .labels import Label
 
@@ -229,6 +229,10 @@ class Node(NodeBase):
     )
     missing_images: List[MissingImage] = Field(
         default_factory=list, description="List of missing images referenced by the node. Read only"
+    )
+    configuration: Optional[NodeConfiguration] = Field(
+        None,
+        description="How configuration management handles the node, null when its type is not supported. Read only",
     )
 
 

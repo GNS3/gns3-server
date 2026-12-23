@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("restore_controller")
 @pytest.fixture
 def startup_node(project, compute):
     node = Node(project, compute, "ASA1", node_type="qemu")
-    node.netmiko_device_type = "cisco_asa"
+    node.config_platform = "cisco_asa"
     node._status = "started"
     project._nodes[node.id] = node
     return node
@@ -103,7 +103,7 @@ async def test_export_options_keep_the_small_body_limit(client, startup_node, co
 async def test_wipe_reports_each_node_and_preserves_saved_sets(client, startup_node, compute):
     node = startup_node
     node._node_type = "iou"
-    node.netmiko_device_type = "cisco_ios"
+    node.config_platform = "cisco_ios"
     stopped = Node(node.project, compute, "PC1", node_type="vpcs")
     stopped._status = "stopped"
     node.project._nodes[stopped.id] = stopped
@@ -324,7 +324,7 @@ async def test_bulk_capture_excludes_infrastructure_nodes(client, startup_node, 
 async def test_webterm_http_save_then_capture_from_empty_editor(client, startup_node, compute):
     node = startup_node
     node._node_type = "docker"
-    node.netmiko_device_type = None
+    node.config_platform = None
     node._status = "stopped"
     path = f"/v3/projects/{node.project.id}/startup-configurations"
     document = (await client.get(path)).json()
@@ -365,7 +365,7 @@ async def test_live_apply_uses_saved_configuration_and_credentials_without_enabl
     from gns3server.services.configurations.sets.store import StartupStore
 
     node = startup_node
-    node.netmiko_device_type = driver
+    node.config_platform = driver
     content = "hostname live\n"
     node.default_username = "admin"
     node.default_password = "saved-login"
@@ -415,9 +415,9 @@ async def test_live_apply_rejects_invalid_state_before_compute(client, startup_n
     if condition == "stopped":
         node._status = "stopped"
     if condition == "mismatched_recipe":
-        node.netmiko_device_type = "cisco_nxos"
+        node.config_platform = "cisco_nxos"
     if condition == "unclosed_banner":
-        node.netmiko_device_type = "cisco_nxos"
+        node.config_platform = "cisco_nxos"
         document = save_startup(store, node.id, "cisco_nxos", "banner motd #open\n", enabled=False)
     compute.post = AsyncMock()
     response = await client.post(
@@ -450,7 +450,7 @@ async def test_set_archive_export_and_import_round_trip(client, startup_node, co
     assert "attachment;" in export.headers["content-disposition"]
 
     other = Node(node.project, compute, "ASA2", node_type="qemu")
-    other.netmiko_device_type = "cisco_asa"
+    other.config_platform = "cisco_asa"
     other._status = "stopped"
     node.project._nodes[other.id] = other
     imported = await client.post(
@@ -750,7 +750,7 @@ async def test_the_catalog_lists_every_profile(app, client):
 async def test_a_selection_of_nodes_gets_one_choice_in_one_write(client, startup_node, compute):
     first = startup_node
     second = Node(first.project, compute, "ASA2", node_type="qemu")
-    second.netmiko_device_type = "cisco_asa"
+    second.config_platform = "cisco_asa"
     first.project._nodes[second.id] = second
     store = StartupStore(first.project)
     document, extra = store.create_set("Core", revision=store.read().revision)
@@ -859,7 +859,7 @@ async def test_a_set_that_start_would_refuse_cannot_be_enabled_or_assigned(clien
     document["sets"][0]["nodes"][node.id] = wrong
     refused = await client.put(path, json=document)
     assert (refused.status_code, refused.json()["message"]) == (409, "configuration_profile_mismatch")
-    node.netmiko_device_type = "cisco_nxos"
+    node.config_platform = "cisco_nxos"
     malformed = {"device_type": "cisco_nxos", "content": "banner motd #open\n", "enabled": True}
     document["sets"][0]["nodes"][node.id] = malformed
     refused = await client.put(path, json=document)

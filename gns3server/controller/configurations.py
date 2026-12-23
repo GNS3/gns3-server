@@ -29,7 +29,6 @@ from gns3server.schemas.configurations import (
     Source,
     StartupEntry,
     compatible_device_type,
-    docker_network_file,
     normalize_device_type,
 )
 from gns3server.services.configurations.boot_media import BootMediaProfile, MediaContext, get_profile
@@ -48,7 +47,7 @@ from gns3server.services.configurations.shared.errors import (
 from gns3server.services.configurations.shared.failure_context import describe_failure, failure_context
 from gns3server.services.configurations.shared.node_lease import lifecycle_action, node_lease
 from gns3server.services.configurations.shared.safe_io import read_json, run_file_io, write_json
-from gns3server.utils.docker_node_type import FRR_CONFIG, docker_node_kind, is_frr_node
+from gns3server.utils.docker_node_type import FRR_CONFIG, docker_node_kind, is_frr_node, skips_init
 
 log = logging.getLogger(__name__)
 
@@ -140,9 +139,9 @@ def credentials_for(node, device_type, provided=None):
     )
 
 
-def console_driver(netmiko_device_type):
-    """The console recipe for a Netmiko device type; raises why the node has none."""
-    driver = normalize_device_type(netmiko_device_type)
+def console_driver(device_type):
+    """The console recipe for a configuration platform; raises why the node has none."""
+    driver = normalize_device_type(device_type)
     if driver not in CONSOLE_DEVICE_TYPES:
         raise ConfigurationError("device_type_required" if not driver else "device_type_unsupported")
     return driver
@@ -175,7 +174,7 @@ def is_frr_container(node):
 def startup_delivery(node, entry=None):
     engine = node.node_type
     properties = getattr(node, "properties", None) or {}
-    declared = getattr(node, "netmiko_device_type", None)
+    declared = getattr(node, "config_platform", None)
     native_engine = engine in ("dynamips", "iou", "vpcs") or (
         engine == "docker"
         and docker_node_kind(getattr(node, "console_type", None), properties.get("environment")) == "iol"
@@ -185,13 +184,25 @@ def startup_delivery(node, entry=None):
         driver = "vpcs" if engine == "vpcs" else "cisco_ios"
     elif engine == "docker" and not declared and is_frr_container(node):
         driver = "frr"
-    elif engine == "docker" and docker_network_file(declared):
+    elif (
+        engine == "docker"
+        and not declared
+        and not skips_init(getattr(node, "console_type", None), properties.get("environment"))
+    ):
         driver = "linux_interfaces"
     else:
-        driver = normalize_device_type(declared)
+        driver = declared or None
     driver = entry.device_type if entry is not None else driver
     method = "media" if profile_id else "native" if native_engine or driver in DOCKER_FILE_DEVICE_TYPES else "console"
     return StartupDelivery(method, driver, profile_id, native_engine)
+
+
+def node_configuration(node):
+    """The platform and delivery clients should show for a node; None when its type has no configuration engine."""
+    if node.node_type not in STARTUP_ENGINES:
+        return None
+    delivery = startup_delivery(node)
+    return {"platform": delivery.driver, "delivery": delivery.method}
 
 
 def driver_for(node, entry=None):
@@ -373,8 +384,8 @@ def docker_accepts(node, device_type, delivery):
         return device_type == "cisco_ios"
     if device_type == "frr":
         return is_frr_container(node)
-    # A plain Linux container has no appliance console to replay a configuration on.
-    return device_type == "linux_interfaces" or not docker_network_file(getattr(node, "netmiko_device_type", None))
+    # Only a container with a console platform has an appliance console to replay a configuration on.
+    return device_type == "linux_interfaces" or getattr(node, "config_platform", None) in CONSOLE_DEVICE_TYPES
 
 
 def validate_startup_entry(node, entry=None, *, delivery=None):
@@ -398,7 +409,7 @@ def validate_startup_entry(node, entry=None, *, delivery=None):
         return
     if not get_platform(entry.device_type).restorable:
         raise ConfigurationError("configuration_apply_unsupported")
-    if console_driver(getattr(node, "netmiko_device_type", None)) != entry.device_type:
+    if console_driver(getattr(node, "config_platform", None)) != entry.device_type:
         raise ConfigurationError("configuration_profile_mismatch")
     if getattr(node, "console_type", None) not in (None, "telnet", "ssh"):
         raise ConfigurationError("configuration_restore_console_required")
@@ -550,7 +561,7 @@ async def apply(node, selected_id, entry, *, job=None):
 
 
 def validate_live_recipe(node, entry):
-    if node.node_type == "qemu" and normalize_device_type(node.netmiko_device_type) != entry.device_type:
+    if node.node_type == "qemu" and node.config_platform != entry.device_type:
         raise ConfigurationError("configuration_profile_mismatch")
     validate_console_content(entry)
 

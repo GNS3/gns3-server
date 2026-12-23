@@ -28,7 +28,6 @@ from gns3server.schemas.configurations import (
     ExportResult,
     Source,
     compatible_device_type,
-    docker_network_file,
 )
 from gns3server.services.configurations.boot_media.staging import stage_media, wipe_paths
 from gns3server.services.configurations.console.platforms import get_platform
@@ -723,10 +722,8 @@ def _wipe_paths(node, engine, root):
     elif engine == "vpcs":
         paths = [root / "startup.vpc"]
     elif engine == "docker":
-        if (
-            not getattr(node, "_gns3_init", True)
-            or extra_config_over(node, "etc/network/interfaces", *((FRR_CONFIG,) if is_frr_container(node) else ()))
-            or not docker_network_file(getattr(node, "netmiko_device_type", None))
+        if not getattr(node, "_gns3_init", True) or extra_config_over(
+            node, "etc/network/interfaces", *((FRR_CONFIG,) if is_frr_container(node) else ())
         ):
             raise ConfigurationError("configuration_wipe_unsupported")
         paths = [root / "etc/network/interfaces"]

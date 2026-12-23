@@ -120,6 +120,7 @@ VALID_NODE_FIELDS = {
     "console_host",
     "missing_image",
     "missing_images",
+    "configuration",
 }
 
 VALID_LINK_FIELDS = {
