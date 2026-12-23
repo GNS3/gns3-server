@@ -80,13 +80,13 @@ async def test_restore_preflight_failure_leaves_running_guest_alone(
     project, node, store = controller_node(
         tmp_path,
         status="started",
-        netmiko_device_type="cisco_ios_telnet",
+        netmiko_device_type="cisco_ios",
         properties={"startup_media_profile": profile},
         stop=AsyncMock(),
         default_username="admin",
         default_password="admin",
     )
-    save_startup(store, node.id, "cisco_ios_telnet", content)
+    save_startup(store, node.id, "cisco_ios", content)
     if compute_preflight:
         node.post.side_effect = ComputeConflictError("compute", {"message": code})
     assert await wipe_configurations(project, [node.id]) == {node.id: code}
@@ -114,9 +114,9 @@ async def start_node(node):
         ("qemu", "cisco_nxos"),
         ("qemu", "cisco_xr"),
         ("qemu", "cisco_asa"),
-        ("qemu", "cisco_ios_telnet"),
-        ("iou", "cisco_ios_telnet"),
-        ("dynamips", "cisco_ios_telnet"),
+        ("qemu", "cisco_ios"),
+        ("iou", "cisco_ios"),
+        ("dynamips", "cisco_ios"),
         ("vpcs", "vpcs"),
     ],
 )
@@ -321,7 +321,7 @@ async def test_wipe_refuses_when_the_enabled_entry_cannot_be_restored(
     [
         ({"environment": "GNS3_IOL_RUNNER=1"}, "linux_interfaces"),
         ({"image": "alpine"}, "frr"),
-        ({"image": "alpine"}, "cisco_ios_telnet"),
+        ({"image": "alpine"}, "cisco_ios"),
     ],
 )
 async def test_a_docker_node_keeps_its_state_when_its_entry_belongs_to_another_kind_of_container(
@@ -380,7 +380,7 @@ async def test_the_start_after_a_wipe_delivers_the_nodes_assignment_not_the_proj
     project, node, store = controller_node(tmp_path, netmiko_device_type="cisco_asa")
     document = store.read()
     # The default set holds an entry of another recipe: delivering it would be refused, so it must never be used.
-    default_entry = StartupEntry(device_type="cisco_ios_telnet", enabled=True, content="hostname Default\n")
+    default_entry = StartupEntry(device_type="cisco_ios", enabled=True, content="hostname Default\n")
     alternate_entry = StartupEntry(device_type="cisco_asa", enabled=True, content="hostname Assigned\n")
     document = store.put_entry(document.selected, node.id, default_entry, revision=document.revision)
     alternate = ConfigurationSet(name="Assigned", nodes={UUID(node.id): alternate_entry})
@@ -405,11 +405,11 @@ async def test_the_start_after_a_wipe_delivers_the_nodes_assignment_not_the_proj
 @pytest.mark.parametrize(
     "declared,device_type,error",
     [
-        (None, "cisco_ios_telnet", "device_type_required"),
-        ("", "cisco_ios_telnet", "device_type_required"),
-        ("linux", "cisco_ios_telnet", "device_type_unsupported"),
+        (None, "cisco_ios", "device_type_required"),
+        ("", "cisco_ios", "device_type_required"),
+        ("linux", "cisco_ios", "device_type_unsupported"),
         ("cisco_ios", "cisco_nxos", "configuration_profile_mismatch"),
-        ("cisco_asa_ssh", "cisco_ios_telnet", "configuration_profile_mismatch"),
+        ("cisco_asa_ssh", "cisco_ios", "configuration_profile_mismatch"),
     ],
 )
 async def test_missing_or_mismatched_device_type_blocks_start_and_wipe_before_runtime_changes(
@@ -442,11 +442,11 @@ async def test_missing_or_mismatched_device_type_blocks_start_and_wipe_before_ru
         ("cisco_asa", "cisco_asa"),
         ("cisco_asa_ssh", "cisco_asa"),
         ("cisco_asa_telnet", "cisco_asa"),
-        # Catalyst 8000v and CSR 1000v run the IOS-XE CLI, recipe cisco_ios_telnet.
-        ("cisco_xe", "cisco_ios_telnet"),
-        ("cisco_xe_ssh", "cisco_ios_telnet"),
-        ("cisco_xe_telnet", "cisco_ios_telnet"),
-        ("cisco_ios", "cisco_ios_telnet"),
+        # Catalyst 8000v and CSR 1000v run the IOS-XE CLI, recipe cisco_ios.
+        ("cisco_xe", "cisco_ios"),
+        ("cisco_xe_ssh", "cisco_ios"),
+        ("cisco_xe_telnet", "cisco_ios"),
+        ("cisco_ios", "cisco_ios"),
     ],
 )
 def test_asav_and_c8000v_netmiko_names_enable_startup_through_existing_recipes(netmiko, saved):
@@ -477,7 +477,7 @@ async def test_a_qemu_node_with_startup_off_boots_the_base_image_without_a_conso
     if how == "assigned_none":
         SelectionStore(project).assign(node.id, Selection(), 0)
     else:
-        entry = StartupEntry(device_type="cisco_ios_telnet", content="hostname Saved\n", enabled=False)
+        entry = StartupEntry(device_type="cisco_ios", content="hostname Saved\n", enabled=False)
         store.put_entry(store.read().selected, node.id, entry, revision=0)
     assert await prepare_start(node) is None
     node.get.assert_not_awaited()
@@ -606,7 +606,7 @@ async def test_a_live_apply_is_refused_while_its_node_is_being_wiped(tmp_path, d
     "engine,driver,properties",
     [
         ("docker", "linux_interfaces", {}),
-        ("docker", "cisco_ios_telnet", {"environment": "GNS3_IOL_RUNNER=1"}),
+        ("docker", "cisco_ios", {"environment": "GNS3_IOL_RUNNER=1"}),
     ],
 )
 async def test_docker_restart_keeps_saved_state_until_wipe(tmp_path, engine, driver, properties):
@@ -762,7 +762,7 @@ async def test_an_ordinary_restart_ignores_an_entry_it_would_never_apply(tmp_pat
 async def test_a_native_set_is_prepared_again_until_the_node_has_launched(tmp_path, state, sent):
     project, node, store = controller_node(tmp_path, node_type="iou")
     node.get = startup_state_reply(state)
-    save_startup(store, node.id, "cisco_ios_telnet", "hostname Saved\n")
+    save_startup(store, node.id, "cisco_ios", "hostname Saved\n")
     assert (await prepare_start(node) is not None) is sent
     assert node.post.await_count == (1 if sent else 0)
 
@@ -771,7 +771,7 @@ async def test_a_native_set_is_prepared_again_until_the_node_has_launched(tmp_pa
 async def test_turning_startup_off_withdraws_a_native_preparation_once(tmp_path):
     project, node, store = controller_node(tmp_path, node_type="iou")
     node.get = startup_state_reply()
-    entry = StartupEntry(device_type="cisco_ios_telnet", content="hostname Saved\n", enabled=True)
+    entry = StartupEntry(device_type="cisco_ios", content="hostname Saved\n", enabled=True)
     store.put_entry(store.read().selected, node.id, entry, revision=0)
     assert await prepare_start(node) is not None
     store.put_entry(store.read().selected, node.id, entry.model_copy(update={"enabled": False}), revision=1)
@@ -868,7 +868,7 @@ async def test_sets_and_native_runtime_work_in_a_symlinked_project_folder(tmp_pa
     [
         ("cisco_asa", "hostname restored\n"),
         ("cisco_nxos", "hostname restored\n"),
-        ("cisco_ios_telnet", "hostname restored\n"),
+        ("cisco_ios", "hostname restored\n"),
     ],
 )
 async def test_qemu_start_uses_saved_node_credentials_and_records_result(tmp_path, driver, content):
@@ -897,7 +897,7 @@ async def test_qemu_start_uses_saved_node_credentials_and_records_result(tmp_pat
     assert node.post.await_args.kwargs["data"]["credentials"] == {
         "username": "saved-admin",
         "password": "saved-password",
-        "enable_secret": "saved-password" if driver in ("cisco_asa", "cisco_ios_telnet") else "",
+        "enable_secret": "saved-password" if driver in ("cisco_asa", "cisco_ios") else "",
     }
     assert node.post.await_args.kwargs["data"]["wait_ready"] is True
     assert node.post.await_args.kwargs["data"]["device_type"] == driver
@@ -924,7 +924,7 @@ async def test_native_ios_sets_use_the_shared_apply_endpoint_before_start_only_w
     prepared = await prepare_start(node)
     node.post.assert_awaited_once_with(
         "/configuration-apply",
-        data={"device_type": "cisco_ios_telnet", "content": "hostname selected\n"},
+        data={"device_type": "cisco_ios", "content": "hostname selected\n"},
     )
     node.put.assert_not_called()
     assert state(project)["nodes"][node.id]["status"] == "prepared"
@@ -935,7 +935,7 @@ async def test_native_ios_sets_use_the_shared_apply_endpoint_before_start_only_w
 
 @pytest.mark.parametrize(
     "driver",
-    ["cisco_asa", "cisco_ios_telnet", "cisco_nxos", "mikrotik_routeros"],
+    ["cisco_asa", "cisco_ios", "cisco_nxos", "mikrotik_routeros"],
 )
 @pytest.mark.parametrize("override", [None, "", "explicit-enable"])
 def test_default_credentials_resolve_privilege_password_and_preserve_explicit_override(driver, override):

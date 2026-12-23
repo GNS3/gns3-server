@@ -250,7 +250,7 @@ async def test_nexus_replay_failure_reports_command_index_without_configuration_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("driver", ["cisco_ios_telnet", "cisco_nxos"])
+@pytest.mark.parametrize("driver", ["cisco_ios", "cisco_nxos"])
 async def test_startup_waits_passively_and_preserves_interactive_console_during_boot(appliance, monkeypatch, driver):
     from gns3server.compute.configurations import ConfigurationService
     from gns3server.schemas.configurations import ApplyOptions, Engine
@@ -315,7 +315,7 @@ async def test_startup_waits_passively_and_preserves_interactive_console_during_
         await asyncio.wait_for(task, 12)
         spawn.assert_awaited_once()
         assert b"hostname restored" in commands
-        assert (b"write memory" if driver == "cisco_ios_telnet" else b"copy running-config startup-config") in commands
+        assert (b"write memory" if driver == "cisco_ios" else b"copy running-config startup-config") in commands
         assert proxy._exclusive_console is None
         assert proxy._console_readiness.tail == b"R1#"  # The prompt only: private output is not cached.
     finally:
@@ -351,11 +351,11 @@ def test_restore_keeps_banner_body_and_removes_display_headers():
     content = "! header\nASA Version 9.19(1)\nhostname fw\n: end\n"
     assert list(cli_commands(content, "cisco_asa")) == ["hostname fw"]
     content = "version 15.9\nbanner motd ^C\n! preserved\nR1#\nend\n^C\nhostname R1\nend\n"
-    commands = list(cli_commands(content, "cisco_ios_telnet"))
+    commands = list(cli_commands(content, "cisco_ios"))
     assert commands[0] == "banner motd %\n! preserved\nR1#\nend\n%"
     assert commands[-1] == "hostname R1"
     with pytest.raises(CaptureFailure, match="configuration_invalid_content"):
-        list(cli_commands("banner motd ^C\ntruncated", "cisco_ios_telnet"))
+        list(cli_commands("banner motd ^C\ntruncated", "cisco_ios"))
 
 
 def test_apply_does_not_interpret_echoed_banner_as_error_or_prompt(scripted_session):

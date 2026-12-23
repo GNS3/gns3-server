@@ -12,6 +12,7 @@ import pytest
 from gns3server.schemas.configurations import (
     ArchiveImport,
     Selection,
+    StartupEntry,
 )
 from gns3server.services.configurations.sets import archive
 from gns3server.services.configurations.sets.selections import SelectionStore, remove_node_configuration
@@ -60,7 +61,7 @@ def text_manifest(node_id="00000000-0000-0000-0000-000000000001"):
             {
                 "node_id": node_id,
                 "node_type": "iou",
-                "device_type": "cisco_ios_telnet",
+                "device_type": "cisco_ios",
                 "enabled": True,
                 "file": "nodes/r1.cfg",
             }
@@ -72,8 +73,8 @@ def test_archive_round_trip_creates_new_set_and_preserves_assignments(tmp_path):
     node_id, other_id = str(uuid4()), str(uuid4())
     project = configuration_project(tmp_path, [(node_id, "R1", "iou"), (other_id, "R2", "iou")])
     store = StartupStore(project)
-    save_startup(store, node_id, "cisco_ios_telnet", "hostname R1\n")
-    save_startup(store, other_id, "cisco_ios_telnet", "hostname R2\n", enabled=False)
+    save_startup(store, node_id, "cisco_ios", "hostname R1\n")
+    save_startup(store, other_id, "cisco_ios", "hostname R2\n", enabled=False)
     filename, payload = archive.build(project, store.read().selected)
     assert filename.endswith(".gns3startup.zip")
     manifest = archive.read(payload)
@@ -104,7 +105,7 @@ def test_import_counts_duplicate_names_and_can_select_and_assign(tmp_path):
     node_id = str(uuid4())
     project = configuration_project(tmp_path, [(node_id, "R1", "iou")])
     store = StartupStore(project)
-    save_startup(store, node_id, "cisco_ios_telnet", "hostname R1\n")
+    save_startup(store, node_id, "cisco_ios", "hostname R1\n")
     _, payload = archive.build(project, store.read().selected)
     parsed = archive.read(payload)
     request = ArchiveImport(archive=encoded(payload), select=True, assign_nodes=True)
@@ -121,7 +122,7 @@ def test_import_uses_explicit_mapping_and_rejects_unknown_targets(tmp_path):
     source_id, target_id = str(uuid4()), str(uuid4())
     project = configuration_project(tmp_path, [(source_id, "R1", "iou")])
     store = StartupStore(project)
-    save_startup(store, source_id, "cisco_ios_telnet", "hostname R1\n")
+    save_startup(store, source_id, "cisco_ios", "hostname R1\n")
     _, payload = archive.build(project, store.read().selected)
     manifest = archive.read(payload)
 
@@ -208,8 +209,8 @@ def test_import_rejects_two_sources_mapped_to_one_target(tmp_path):
     first, second = str(uuid4()), str(uuid4())
     project = configuration_project(tmp_path, [(first, "R1", "iou"), (second, "R2", "iou")])
     store = StartupStore(project)
-    save_startup(store, first, "cisco_ios_telnet", "hostname R1\n")
-    save_startup(store, second, "cisco_ios_telnet", "hostname R2\n")
+    save_startup(store, first, "cisco_ios", "hostname R1\n")
+    save_startup(store, second, "cisco_ios", "hostname R2\n")
     _, payload = archive.build(project, store.read().selected)
     manifest = archive.read(payload)
     request = ArchiveImport(
@@ -226,7 +227,7 @@ def exported_archive(tmp_path, nodes):
     source = configuration_project(tmp_path / "source", nodes)
     store = StartupStore(source)
     for index, (node_id, name, _) in enumerate(nodes):
-        save_startup(store, node_id, "cisco_ios_telnet", f"hostname {name}\n")
+        save_startup(store, node_id, "cisco_ios", f"hostname {name}\n")
     _, payload = archive.build(source, store.read().selected)
     return payload
 
@@ -234,6 +235,23 @@ def exported_archive(tmp_path, nodes):
 def import_into(project, payload, **fields):
     request = ArchiveImport(archive=encoded(payload), **fields)
     return request, archive.read(request.payload())
+
+
+def test_a_set_and_an_archive_saved_with_the_old_ios_name_are_read(tmp_path):
+    """3.1.0a8 stored ``cisco_ios_telnet``."""
+    r1 = str(uuid4())
+    payload = exported_archive(tmp_path, [(r1, "R1", "iou")])
+    old = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(payload)) as source, zipfile.ZipFile(old, "w") as target:
+        for name in source.namelist():
+            target.writestr(name, source.read(name).replace(b'"cisco_ios"', b'"cisco_ios_telnet"'))
+    assert b"cisco_ios_telnet" in b"".join(zipfile.ZipFile(old).read(name) for name in zipfile.ZipFile(old).namelist())
+    project = configuration_project(tmp_path / "target", [(r1, "R1", "iou")])
+    request, manifest = import_into(project, old.getvalue())
+    result = import_set(project, request, manifest)
+    assert result["skipped"] == [] and result["set"].nodes[UUID(r1)].device_type == "cisco_ios"
+
+    assert StartupEntry(device_type="cisco_ios_telnet").device_type == "cisco_ios"
 
 
 def test_import_into_another_project_matches_nodes_by_name(tmp_path):
@@ -406,13 +424,13 @@ def test_node_files_have_safe_unique_names_and_the_extension_of_their_device(tmp
     node_ids, payload = exported(
         tmp_path,
         [
-            ("R1", "cisco_ios_telnet", "a\n"),
-            ("R1", "cisco_ios_telnet", "b\n"),  # The same node name twice.
+            ("R1", "cisco_ios", "a\n"),
+            ("R1", "cisco_ios", "b\n"),  # The same node name twice.
             ("../../etc/passwd rout\u00e9r", "cisco_nxos", "c\n"),
             ("fw", "paloalto_panos", "<config/>\n"),
             ("tik", "mikrotik_routeros", "d\n"),
             ("pc", "vpcs", "e\n"),
-            ("empty", "cisco_ios_telnet", ""),
+            ("empty", "cisco_ios", ""),
         ],
     )
     manifest = archive.read(payload)
@@ -424,7 +442,7 @@ def test_node_files_have_safe_unique_names_and_the_extension_of_their_device(tmp
 
 
 def test_a_pack_edited_offline_and_zipped_again_imports_the_edited_text(tmp_path):
-    node_ids, payload = exported(tmp_path, [("R1", "cisco_ios_telnet", "hostname R1\n")])
+    node_ids, payload = exported(tmp_path, [("R1", "cisco_ios", "hostname R1\n")])
     members = unpacked(payload)
     node_file = next(name for name in members if name != archive.MANIFEST_NAME)
     # A Windows editor (byte order mark, CRLF), a "compress folder" tool (folder entries) and macOS leftovers.
@@ -466,7 +484,7 @@ def manifest_for(*nodes, version=2):
     value = text_manifest()
     value["version"] = version
     value["nodes"] = [
-        {"node_id": str(uuid4()), "node_type": "iou", "device_type": "cisco_ios_telnet", "enabled": True, **node}
+        {"node_id": str(uuid4()), "node_type": "iou", "device_type": "cisco_ios", "enabled": True, **node}
         for node in nodes
     ]
     return json.dumps(value).encode()
@@ -520,8 +538,8 @@ def test_export_leaves_out_a_deleted_node(tmp_path):
     kept, deleted = str(uuid4()), str(uuid4())
     project = configuration_project(tmp_path, [(kept, "R1", "iou"), (deleted, "R2", "iou")])
     store = StartupStore(project)
-    save_startup(store, kept, "cisco_ios_telnet", "hostname R1\n")
-    save_startup(store, deleted, "cisco_ios_telnet", "enable secret x\n")
+    save_startup(store, kept, "cisco_ios", "hostname R1\n")
+    save_startup(store, deleted, "cisco_ios", "enable secret x\n")
     del project.nodes[deleted]
     _, payload = archive.build(project, store.read().selected, eligible={kept})
     names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -533,8 +551,8 @@ def test_remove_node_configuration_removes_its_entries_and_choice_but_keeps_othe
     kept, deleted = str(uuid4()), str(uuid4())
     project = configuration_project(tmp_path, [(kept, "R1", "iou"), (deleted, "R2", "iou")])
     store = StartupStore(project)
-    save_startup(store, kept, "cisco_ios_telnet", "hostname R1\n")
-    save_startup(store, deleted, "cisco_ios_telnet", "enable secret x\n")
+    save_startup(store, kept, "cisco_ios", "hostname R1\n")
+    save_startup(store, deleted, "cisco_ios", "enable secret x\n")
     choices = SelectionStore(project)
     choices.assign_many(
         {kept: Selection(kind="none"), deleted: Selection(kind="none")}, choices.selections()["revision"]

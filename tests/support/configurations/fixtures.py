@@ -49,7 +49,7 @@ def scripted_session(monkeypatch):
 
     from gns3server.services.configurations.console.session import ConsoleSession
 
-    def create(chunks, *, driver="cisco_ios_telnet", content=None, fragmented=False, wait_ready=False):
+    def create(chunks, *, driver="cisco_ios", content=None, fragmented=False, wait_ready=False):
         if fragmented:
             chunks = [character for chunk in chunks for character in "\r\n" + chunk]
         chunks = iter(chunk.encode() for chunk in chunks)

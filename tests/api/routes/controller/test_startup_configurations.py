@@ -103,7 +103,7 @@ async def test_export_options_keep_the_small_body_limit(client, startup_node, co
 async def test_wipe_reports_each_node_and_preserves_saved_sets(client, startup_node, compute):
     node = startup_node
     node._node_type = "iou"
-    node.netmiko_device_type = "cisco_ios_telnet"
+    node.netmiko_device_type = "cisco_ios"
     stopped = Node(node.project, compute, "PC1", node_type="vpcs")
     stopped._status = "stopped"
     node.project._nodes[stopped.id] = stopped
@@ -113,7 +113,7 @@ async def test_wipe_reports_each_node_and_preserves_saved_sets(client, startup_n
     path = f"/v3/projects/{node.project.id}/startup-configurations"
     document = (await client.get(path)).json()
     document["sets"][0]["nodes"][node.id] = {
-        "device_type": "cisco_ios_telnet",
+        "device_type": "cisco_ios",
         "content": "hostname R1",
         "enabled": True,
     }
@@ -680,8 +680,8 @@ async def test_deleting_project_default_disables_nodes_that_inherited_it(client,
         ("qemu", "cisco_asa"),
         ("vpcs", "vpcs"),
         ("docker", "linux_interfaces"),
-        ("iou", "cisco_ios_telnet"),
-        ("dynamips", "cisco_ios_telnet"),
+        ("iou", "cisco_ios"),
+        ("dynamips", "cisco_ios"),
     ],
 )
 @pytest.mark.parametrize("status", ["started", "stopped", "suspended"])
@@ -854,7 +854,7 @@ ASA_TEXT = "ASA Version 9.19(1)\nhostname asa\n: end\n"
 async def test_a_set_that_start_would_refuse_cannot_be_enabled_or_assigned(client, startup_node, compute):
     node = startup_node  # An ASA console node: an IOS entry fits its engine, not its console recipe.
     path = f"/v3/projects/{node.project.id}/startup-configurations"
-    wrong = {"device_type": "cisco_ios_telnet", "content": "hostname R1\n", "enabled": True}
+    wrong = {"device_type": "cisco_ios", "content": "hostname R1\n", "enabled": True}
     document = (await client.get(path)).json()
     document["sets"][0]["nodes"][node.id] = wrong
     refused = await client.put(path, json=document)
@@ -888,7 +888,7 @@ async def test_capture_uses_the_nodes_current_driver_not_the_old_entrys(client, 
     store.put_entry(
         selected,
         node.id,
-        StartupEntry(device_type="cisco_ios_telnet", content="hostname old\n", enabled=False),
+        StartupEntry(device_type="cisco_ios", content="hostname old\n", enabled=False),
         revision=0,
     )
     result = export_result(node, Engine.qemu, Source.running, "running-config.cfg", ASA_TEXT.encode())

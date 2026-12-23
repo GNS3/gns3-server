@@ -58,7 +58,7 @@ def patches(monkeypatch, captures):
     """Serve the replay and the read-back from one console entry point."""
     replays = []
 
-    async def console(node, credentials, *, device_type="cisco_ios_telnet", deadline=25, backup=False, **rest):
+    async def console(node, credentials, *, device_type="cisco_ios", deadline=25, backup=False, **rest):
         if rest.get("content") is not None:
             replays.append({"content": rest["content"], "wait_ready": rest.get("wait_ready")})
             return b"applied\n"

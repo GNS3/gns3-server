@@ -909,10 +909,10 @@ async def test_update_netmiko_device_type(node, compute):
     node._project.emit_notification = AsyncioMagicMock()
     node._project.dump = MagicMock()
 
-    await node.update(netmiko_device_type="cisco_ios_telnet")
+    await node.update(netmiko_device_type="cisco_ios")
     assert not compute.put.called
-    assert node.netmiko_device_type == "cisco_ios_telnet"
-    assert node.asdict()["netmiko_device_type"] == "cisco_ios_telnet"
+    assert node.netmiko_device_type == "cisco_ios"
+    assert node.asdict()["netmiko_device_type"] == "cisco_ios"
 
     # the field can also be cleared with an empty string
     await node.update(netmiko_device_type="")

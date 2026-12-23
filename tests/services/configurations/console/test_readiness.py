@@ -21,7 +21,7 @@ SYSLOG = (
 
 def test_a_prompt_followed_by_other_output_is_not_ready():
     assert not get_platform("cisco_nxos").console_ready(SYSLOG)
-    assert not get_platform("cisco_ios_telnet").console_ready("Router#\r\n%LINK-3-UPDOWN: Interface changed\r\n")
+    assert not get_platform("cisco_ios").console_ready("Router#\r\n%LINK-3-UPDOWN: Interface changed\r\n")
 
 
 def test_only_the_last_line_decides():
@@ -36,7 +36,7 @@ def test_boot_output_after_a_prompt_keeps_the_console_not_ready(boot_line):
     assert not get_platform("cisco_nxos").console_ready(f"switch login:\r\n{boot_line}\r\n")
 
 
-@pytest.mark.parametrize("driver", ["cisco_asa", "cisco_xe", "cisco_ios_telnet"])
+@pytest.mark.parametrize("driver", ["cisco_asa", "cisco_xe", "cisco_ios"])
 @pytest.mark.parametrize("loader", ["rommon 1 >", "loader >", "grub>", "boot>"])
 def test_loader_prompts_are_never_ready(driver, loader):
     platform = get_platform(driver)
@@ -86,7 +86,7 @@ async def test_readiness_timeout_reports_the_ready_phase_with_the_last_console_l
         _process=object(),
     )
     with pytest.raises(ConfigurationError, match="configuration_apply_timeout") as caught:
-        await wait_for_console_ready(node, "cisco_ios_telnet", 0.2)
+        await wait_for_console_ready(node, "cisco_ios", 0.2)
     assert caught.value.context == {"phase": "ready", "device_error": "rebooting | Press any key <masked>"}
     assert "hunter2" not in describe_failure(caught.value.context)
     assert "vsmart-2" in caplog.text and "rebooting" in caplog.text

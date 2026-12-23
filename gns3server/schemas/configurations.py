@@ -3,13 +3,13 @@
 import base64
 import binascii
 from enum import StrEnum
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 ConsoleDeviceType = Literal[
-    "cisco_ios_telnet",
+    "cisco_ios",
     "cisco_nxos",
     "cisco_asa",
     "cisco_xr",
@@ -30,12 +30,13 @@ def normalize_device_type(value):
     #
     # ASAv and Catalyst 8000v/CSR run the ASA and IOS-XE CLIs. Netmiko names
     # them cisco_asa(_ssh) and cisco_xe(_ssh/_telnet), so they reuse those
-    # existing recipes instead of needing recipes of their own.
+    # existing recipes instead of needing recipes of their own. cisco_ios_telnet is
+    # also the name 3.1.0a8 saved for IOS in projects and archives.
     aliases = {
-        "cisco_ios": "cisco_ios_telnet",
-        "cisco_xe": "cisco_ios_telnet",
-        "cisco_xe_ssh": "cisco_ios_telnet",
-        "cisco_xe_telnet": "cisco_ios_telnet",
+        "cisco_ios_telnet": "cisco_ios",
+        "cisco_xe": "cisco_ios",
+        "cisco_xe_ssh": "cisco_ios",
+        "cisco_xe_telnet": "cisco_ios",
         "cisco_nxos_telnet": "cisco_nxos",
         "cisco_asa_telnet": "cisco_asa",
         "cisco_asa_ssh": "cisco_asa",
@@ -58,7 +59,7 @@ def compatible_device_type(node_type, device_type):
     if node_type == "vpcs":
         return device_type == "vpcs"
     if node_type in ("dynamips", "iou"):
-        return device_type == "cisco_ios_telnet"
+        return device_type == "cisco_ios"
     if node_type == "qemu":
         return device_type in CONSOLE_DEVICE_TYPES
     return node_type == "docker" and (device_type in CONSOLE_DEVICE_TYPES or device_type in DOCKER_FILE_DEVICE_TYPES)
@@ -338,7 +339,7 @@ class ArchiveNode(ContractModel):
     node_id: UUID
     node_name: str = Field(default="", max_length=128)
     node_type: str = Field(default="", max_length=40)
-    device_type: str = Field(min_length=1, max_length=64)
+    device_type: Annotated[str, BeforeValidator(normalize_device_type)] = Field(min_length=1, max_length=64)
     enabled: bool = Field(default=False, strict=True)
     # An empty entry is a legal set member: it keeps membership metadata
     # without transferring content.

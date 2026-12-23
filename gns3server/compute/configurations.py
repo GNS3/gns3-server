@@ -328,7 +328,7 @@ class ConfigurationService:
     async def _prepare_files(self, options):
         """Write native files before boot."""
         if self.native:
-            if options.device_type != "cisco_ios_telnet":
+            if options.device_type != "cisco_ios":
                 raise ConfigurationError("configuration_apply_unsupported")
             if self.node.status != "stopped":
                 raise ConfigurationError("stop_required")

@@ -172,7 +172,7 @@ class TestComputeConfigurationRestore:
         ):
             response = await compute_client.post(
                 f"/v3/compute/projects/{vm.project.id}/iou/nodes/{vm.id}/configuration-apply",
-                json={"device_type": "cisco_ios_telnet", "content": "hostname restored\n"},
+                json={"device_type": "cisco_ios", "content": "hostname restored\n"},
             )
         assert response.status_code == 409
         assert response.json()["message"] == "configuration_apply_failed"

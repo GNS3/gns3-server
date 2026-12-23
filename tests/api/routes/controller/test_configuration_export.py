@@ -72,7 +72,7 @@ class TestConfigurationExport:
     )
     async def test_permissions_are_checked_before_compute_access(self, client, test_user, node, compute, body, denied):
         node._node_type = "qemu"
-        node.netmiko_device_type = "cisco_ios_telnet"
+        node.netmiko_device_type = "cisco_ios"
         node._status = "started"
         compute.post = AsyncMock()
         refused = {"console": "Node.Console", "modify": "Node.Modify"}.get(denied)
@@ -257,7 +257,7 @@ class TestConfigurationExport:
         assert "secret-not-for-logs" not in caplog.text and "write memory" not in caplog.text
 
     @pytest.mark.parametrize("metadata", [None, "", "linux", "linux_ssh", "unsupported_os"])
-    @pytest.mark.parametrize("options", [{}, {"device_type": "cisco_ios_telnet"}])
+    @pytest.mark.parametrize("options", [{}, {"device_type": "cisco_ios"}])
     async def test_qemu_without_supported_metadata_is_rejected_before_console_access(
         self, client, node, compute, metadata, options
     ):
@@ -274,7 +274,7 @@ class TestConfigurationExport:
     @pytest.mark.parametrize(
         "driver,canonical",
         [
-            ("cisco_ios_telnet", "cisco_ios_telnet"),
+            ("cisco_ios", "cisco_ios"),
             ("cisco_nxos", "cisco_nxos"),
             ("cisco_asa", "cisco_asa"),
             ("cisco_xr", "cisco_xr"),

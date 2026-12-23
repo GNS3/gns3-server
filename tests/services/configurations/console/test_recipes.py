@@ -17,7 +17,7 @@ def test_every_public_console_driver_has_a_complete_adapter():
         assert callable(platform.parser)
         # Viptela, PAN-OS, EOS and Junos are capture-only: their startup is delivered as boot media.
         assert callable(platform.restorer) or name in ("cisco_viptela", "paloalto_panos", "arista_eos", "juniper_junos")
-    assert get_platform("cisco_ios") is get_platform("cisco_ios_telnet")
+    assert get_platform("cisco_ios_telnet") is get_platform("cisco_ios")
 
 
 @pytest.mark.parametrize(
@@ -27,10 +27,11 @@ def test_every_public_console_driver_has_a_complete_adapter():
         ("cisco_asa", "cisco_asa"),
         ("cisco_asa_ssh", "cisco_asa"),
         ("cisco_asa_telnet", "cisco_asa"),
-        ("cisco_xe", "cisco_ios_telnet"),
-        ("cisco_xe_ssh", "cisco_ios_telnet"),
-        ("cisco_xe_telnet", "cisco_ios_telnet"),
-        ("cisco_ios", "cisco_ios_telnet"),
+        ("cisco_xe", "cisco_ios"),
+        ("cisco_xe_ssh", "cisco_ios"),
+        ("cisco_xe_telnet", "cisco_ios"),
+        ("cisco_ios", "cisco_ios"),
+        ("cisco_ios_telnet", "cisco_ios"),
         ("cisco_nxos_telnet", "cisco_nxos"),
         ("cisco_xr_telnet", "cisco_xr"),
         ("paloalto_panos", "paloalto_panos"),

@@ -182,7 +182,7 @@ def startup_delivery(node, entry=None):
     )
     profile_id = properties.get("startup_media_profile") if engine == "qemu" else None
     if native_engine:
-        driver = "vpcs" if engine == "vpcs" else "cisco_ios_telnet"
+        driver = "vpcs" if engine == "vpcs" else "cisco_ios"
     elif engine == "docker" and not declared and is_frr_container(node):
         driver = "frr"
     elif engine == "docker" and docker_network_file(declared):
@@ -370,7 +370,7 @@ def has_media_profile(node):
 def docker_accepts(node, device_type, delivery):
     """Whether this kind of container can start from an entry of ``device_type``."""
     if delivery.native_engine:
-        return device_type == "cisco_ios_telnet"
+        return device_type == "cisco_ios"
     if device_type == "frr":
         return is_frr_container(node)
     # A plain Linux container has no appliance console to replay a configuration on.
