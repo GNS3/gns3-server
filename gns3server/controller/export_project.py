@@ -372,6 +372,13 @@ def _export_local_image(image, zstream, export_name=None, image_type=None):
             log.warning(f"Image '{image}' is not in an image directory and is not exported")
             continue
 
+        if os.path.islink(path):
+            # A symlinked image is not exported: the archive would carry only the target
+            # path, and the image content must be provided by the importing side through
+            # its own channels (image directories, etc).
+            log.warning(f"Image '{image}' is a symbolic link and is not exported")
+            continue
+
         if os.path.exists(path):
             arcname = os.path.join("images", directory, export_name or os.path.basename(image))
             _patch_mtime(path)
