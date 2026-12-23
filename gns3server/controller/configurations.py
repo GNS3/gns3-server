@@ -167,6 +167,11 @@ class PreparedStartup:
     delivery: StartupDelivery
 
 
+def is_frr_container(node):
+    properties = getattr(node, "properties", None) or {}
+    return is_frr_node(getattr(node, "console_type", None), properties.get("environment"), properties.get("image"))
+
+
 def startup_delivery(node, entry=None):
     engine = node.node_type
     properties = getattr(node, "properties", None) or {}
@@ -178,11 +183,7 @@ def startup_delivery(node, entry=None):
     profile_id = properties.get("startup_media_profile") if engine == "qemu" else None
     if native_engine:
         driver = "vpcs" if engine == "vpcs" else "cisco_ios_telnet"
-    elif (
-        engine == "docker"
-        and not declared
-        and is_frr_node(getattr(node, "console_type", None), properties.get("environment"), properties.get("image"))
-    ):
+    elif engine == "docker" and not declared and is_frr_container(node):
         driver = "frr"
     elif engine == "docker" and docker_network_file(declared):
         driver = "linux_interfaces"
@@ -366,6 +367,16 @@ def has_media_profile(node):
     return startup_delivery(node).method == "media"
 
 
+def docker_accepts(node, device_type, delivery):
+    """Whether this kind of container can start from an entry of ``device_type``."""
+    if delivery.native_engine:
+        return device_type == "cisco_ios_telnet"
+    if device_type == "frr":
+        return is_frr_container(node)
+    # A plain Linux container has no appliance console to replay a configuration on.
+    return device_type == "linux_interfaces" or not docker_network_file(getattr(node, "netmiko_device_type", None))
+
+
 def validate_startup_entry(node, entry=None, *, delivery=None):
     """Validate the resolved delivery before boot or a destructive wipe."""
     delivery = delivery or startup_delivery(node, entry)
@@ -373,7 +384,11 @@ def validate_startup_entry(node, entry=None, *, delivery=None):
         return
     if entry is not None and not compatible_device_type(node.node_type, entry.device_type):
         raise ConfigurationError("configuration_apply_unsupported")
-    if node.node_type != "qemu" or entry is None or not entry.enabled or not entry.content.strip():
+    if entry is None or not entry.enabled or not entry.content.strip():
+        return
+    if node.node_type == "docker" and not docker_accepts(node, entry.device_type, delivery):
+        raise ConfigurationError("configuration_apply_unsupported")
+    if node.node_type != "qemu":
         return
     if delivery.method == "media":
         profile = delivery.profile
@@ -387,6 +402,7 @@ def validate_startup_entry(node, entry=None, *, delivery=None):
         raise ConfigurationError("configuration_profile_mismatch")
     if getattr(node, "console_type", None) not in (None, "telnet", "ssh"):
         raise ConfigurationError("configuration_restore_console_required")
+    validate_console_content(entry)
 
 
 async def startup_state(node):
@@ -448,7 +464,6 @@ async def prepare_start(node):
     pending = ("clean", "prepared") if delivery.method == "native" else ("clean",)
     if await startup_state(node) not in pending:
         return None
-    validate_console_content(node, entry, delivery)
     if delivery.method == "native":
         # Recorded before the request: a lost reply must still lead to a withdrawal.
         write_json(preparation_marker(node), {"set_id": str(selected_id)})
@@ -465,12 +480,11 @@ async def prepare_start(node):
     return prepared
 
 
-def validate_console_content(node, entry, delivery):
-    if node.node_type == "qemu" and delivery.method == "console":
-        try:
-            get_platform(entry.device_type).preflight(entry.content)
-        except CaptureFailure as error:
-            raise ConfigurationError(str(error)) from None
+def validate_console_content(entry):
+    try:
+        get_platform(entry.device_type).preflight(entry.content)
+    except CaptureFailure as error:
+        raise ConfigurationError(str(error)) from None
 
 
 def usable_admin_password(node, device_type):
@@ -538,6 +552,7 @@ async def apply(node, selected_id, entry, *, job=None):
 def validate_live_recipe(node, entry):
     if node.node_type == "qemu" and normalize_device_type(node.netmiko_device_type) != entry.device_type:
         raise ConfigurationError("configuration_profile_mismatch")
+    validate_console_content(entry)
 
 
 async def _apply(node, selected_id, entry, *, job=None):
@@ -731,11 +746,12 @@ MEDIA_PREFLIGHT_CODES = BOOT_MEDIA_ERRORS | {
     "configuration_invalid_content",
     "configuration_login_required",
 }
-COMPUTE_WIPE_CODES = MEDIA_PREFLIGHT_CODES | WIPE_ERRORS
+COMPUTE_WIPE_CODES = (
+    MEDIA_PREFLIGHT_CODES | WIPE_ERRORS | {"configuration_apply_unsupported", "configuration_frr_volume_required"}
+)
 CONTROLLER_WIPE_CODES = COMPUTE_WIPE_CODES | {
     "device_type_required",
     "device_type_unsupported",
-    "configuration_apply_unsupported",
     "configuration_restore_console_required",
 }
 
@@ -797,17 +813,16 @@ async def preflight_wipe_restore(node):
     entry = resolved[1] if resolved else None
     delivery = startup_delivery(node, entry)
     validate_startup_entry(node, entry, delivery=delivery)
-    if entry is None or not entry.content.strip():
-        return delivery
-    if delivery.method == "console":
-        validate_console_content(node, entry, delivery)
-    elif delivery.method == "media":
+    restored = entry is not None and bool(entry.content.strip())
+    if restored and delivery.method == "media":
         profile = delivery.profile
         await node.post(
             "/configuration-media/preflight",
             data=media_payload(node, profile, entry),
             timeout=profile.stage_seconds,
         )
+    # Ask the compute whether it can reset the storage, and then take the entry, before the guest is taken down.
+    await node.post("/configuration-wipe/preflight", data={"device_type": entry.device_type if restored else None})
     return delivery
 
 
@@ -823,8 +838,6 @@ async def wipe_node(data, node, stopped):
             # Resolve appliance setup while the node is still intact.
             # Wipe must not discard the uploaded project source.
             delivery = await preflight_wipe_restore(node)
-            # Ask the compute whether it can reset the storage before the guest is taken down.
-            await node.post("/configuration-wipe/preflight")
             if not await cancel_startup_apply(data, node.id):
                 return "configuration_operation_in_progress"
             # The lease prevents a concurrent Start between the confirmed

@@ -104,6 +104,15 @@ async def test_a_node_that_cannot_take_the_file_is_refused(tmp_path, fields, cod
 
 
 @pytest.mark.asyncio
+async def test_a_wipe_is_refused_when_the_node_could_not_take_its_file_afterwards(tmp_path):
+    service = ConfigurationService(frr_node(tmp_path, _volumes=["/etc/network"]), Engine.docker)
+    with pytest.raises(ConfigurationError, match="configuration_frr_volume_required"):
+        await service.preflight_wipe("frr")
+    # Without an entry to restore, the node can still be wiped.
+    await service.preflight_wipe()
+
+
+@pytest.mark.asyncio
 async def test_a_stopped_node_exports_its_saved_file(tmp_path):
     node = frr_node(tmp_path)
     (tmp_path / CONFIG).write_text("hostname saved\n")
