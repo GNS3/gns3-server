@@ -185,7 +185,7 @@ class NodeCreate(NodeBase):
     name: str
     node_type: NodeType
     node_id: UUID = Field(default_factory=uuid4)
-    config_platform: Optional[ConfigPlatform] = Field(  # type: ignore[assignment]
+    config_platform: Optional[ConfigPlatform] = Field(
         None, description=NodeBase.model_fields["config_platform"].description
     )
     strict_names: bool = Field(
@@ -200,7 +200,7 @@ class NodeUpdate(PartialUpdateModel, NodeBase):
     """
 
     update_excluded_fields = ("node_id", "compute_id", "node_type")
-    config_platform: Optional[ConfigPlatform] = Field(  # type: ignore[assignment]
+    config_platform: Optional[ConfigPlatform] = Field(
         None, description=NodeBase.model_fields["config_platform"].description
     )
 

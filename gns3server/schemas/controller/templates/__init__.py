@@ -104,7 +104,7 @@ class TemplateCreate(TemplateBase):
 
     name: str
     template_type: NodeType
-    config_platform: Optional[ConfigPlatform] = Field(  # type: ignore[assignment]
+    config_platform: Optional[ConfigPlatform] = Field(
         None, description=TemplateBase.model_fields["config_platform"].description
     )
     model_config = ConfigDict(extra="allow")
@@ -112,7 +112,7 @@ class TemplateCreate(TemplateBase):
 
 class TemplateUpdate(PartialUpdateModel, TemplateBase):
     update_excluded_fields = ("template_id",)
-    config_platform: Optional[ConfigPlatform] = Field(  # type: ignore[assignment]
+    config_platform: Optional[ConfigPlatform] = Field(
         None, description=TemplateBase.model_fields["config_platform"].description
     )
     model_config = ConfigDict(extra="allow")
