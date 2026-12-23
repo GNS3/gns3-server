@@ -14,7 +14,7 @@ ConsoleDeviceType = Literal[
     "cisco_asa",
     "cisco_xr",
     "cisco_viptela",
-    "mikrotik_routeros",
+    "mikrotik_chr",
     "paloalto_panos",
     "arista_eos",
     "juniper_junos",
@@ -30,8 +30,8 @@ def normalize_device_type(value):
     #
     # ASAv and Catalyst 8000v/CSR run the ASA and IOS-XE CLIs. Netmiko names
     # them cisco_asa(_ssh) and cisco_xe(_ssh/_telnet), so they reuse those
-    # existing recipes instead of needing recipes of their own. cisco_ios_telnet is
-    # also the name 3.1.0a8 saved for IOS in projects and archives.
+    # existing recipes instead of needing recipes of their own. cisco_ios_telnet and
+    # mikrotik_routeros are also the names 3.1.0a8 saved in projects and archives.
     aliases = {
         "cisco_ios_telnet": "cisco_ios",
         "cisco_xe": "cisco_ios",
@@ -41,7 +41,8 @@ def normalize_device_type(value):
         "cisco_asa_telnet": "cisco_asa",
         "cisco_asa_ssh": "cisco_asa",
         "cisco_xr_telnet": "cisco_xr",
-        "mikrotik_routeros_telnet": "mikrotik_routeros",
+        "mikrotik_routeros": "mikrotik_chr",
+        "mikrotik_routeros_telnet": "mikrotik_chr",
         "cisco_viptela_telnet": "cisco_viptela",
         "paloalto_panos_telnet": "paloalto_panos",
         "arista_eos_telnet": "arista_eos",

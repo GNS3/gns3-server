@@ -724,9 +724,9 @@ images print the loader's `GNS3: startup configuration applied.` about 15 s afte
 before `System Ready` plus about one minute. A controller image that was initialized once
 logs `LOAD_DAY0_CONFIG=false` and ignores the media until `request platform software sdwan config reset`.
 
-### MikroTik RouterOS (CHR)
+### MikroTik (CHR)
 
-A RouterOS node uses the configuration platform `mikrotik_routeros` and the console path: the saved text is replayed
+A Mikrotik node uses the configuration platform `mikrotik_chr` and the console path: the saved text is replayed
 through the serial console (Telnet or SSH) after a wipe, as for the other console platforms. There is no boot media.
 
 - **Login**: `admin` with an empty password is accepted. The recipe skips the licence question and the optional

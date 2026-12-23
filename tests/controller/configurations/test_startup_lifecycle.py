@@ -249,7 +249,7 @@ async def test_running_wipe_stops_before_erasing_and_preserves_saved_sets(tmp_pa
 @pytest.mark.asyncio
 async def test_a_console_platform_without_readback_reports_the_restore_as_accepted(tmp_path):
     # The other console platforms are covered by the first-wipe matrix; RouterOS has no comparable read-back.
-    driver = "mikrotik_routeros"
+    driver = "mikrotik_chr"
     project, node, store = controller_node(
         tmp_path, config_platform=driver, default_username="admin", default_password="test"
     )
@@ -267,7 +267,7 @@ async def test_a_console_platform_without_readback_reports_the_restore_as_accept
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("driver", ["mikrotik_routeros", "cisco_nxos", "cisco_xr"])
+@pytest.mark.parametrize("driver", ["mikrotik_chr", "cisco_nxos", "cisco_xr"])
 async def test_cancelling_a_startup_replay_before_it_runs_does_not_leave_the_node_busy(tmp_path, driver):
     project, node, store = controller_node(
         tmp_path, config_platform=driver, default_username="admin", default_password="test"
@@ -944,7 +944,7 @@ async def test_native_ios_sets_use_the_shared_apply_endpoint_before_start_only_w
 
 @pytest.mark.parametrize(
     "driver",
-    ["cisco_asa", "cisco_ios", "cisco_nxos", "mikrotik_routeros"],
+    ["cisco_asa", "cisco_ios", "cisco_nxos", "mikrotik_chr"],
 )
 @pytest.mark.parametrize("override", [None, "", "explicit-enable"])
 def test_default_credentials_resolve_privilege_password_and_preserve_explicit_override(driver, override):

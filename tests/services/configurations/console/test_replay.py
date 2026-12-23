@@ -109,7 +109,7 @@ async def test_real_worker_restores_each_platform_with_save_or_commit(appliance,
     }
     if driver in expected:
         assert expected[driver] in commands
-    if driver == "mikrotik_routeros":
+    if driver == "mikrotik_chr":
         assert b"/system identity set name=R1" in commands
     assert not node._configuration_console_proxy._console_recovery_required
 
@@ -405,7 +405,7 @@ async def test_routeros_save_then_capture_uses_automatic_persistence(appliance):
     transcript.capture_header = b""
     transcript.content = b"# 2026-11-16 by RouterOS 7.24.6\n/system identity set name=CHR\n"
     result = await run_console_session(
-        node, ConsoleCredentials(username="admin"), device_type="mikrotik_routeros", save=True, deadline=5
+        node, ConsoleCredentials(username="admin"), device_type="mikrotik_chr", save=True, deadline=5
     )
     assert result == transcript.content
     assert b"write memory" not in transcript.commands
@@ -448,7 +448,7 @@ async def test_routeros_replay_skips_what_the_router_already_has_but_stops_on_ot
         "/ip address add address=10.0.0.1/24 interface=br0\n"
         "/system identity set name=CHR\n"
     )
-    await run_console_session(node, ConsoleCredentials(), device_type="mikrotik_routeros", content=content, deadline=8)
+    await run_console_session(node, ConsoleCredentials(), device_type="mikrotik_chr", content=content, deadline=8)
     assert commands[-1] == b"/system identity set name=CHR"
 
     commands.clear()
@@ -456,7 +456,7 @@ async def test_routeros_replay_skips_what_the_router_already_has_but_stops_on_ot
         await run_console_session(
             node,
             ConsoleCredentials(),
-            device_type="mikrotik_routeros",
+            device_type="mikrotik_chr",
             content=ROUTEROS_TEXT.format("/interface bridge set br9 name=x\n/system identity set name=CHR\n"),
             deadline=8,
         )
@@ -472,7 +472,7 @@ async def test_routeros_replay_cancels_a_prompt_for_a_missing_value_and_names_th
         await run_console_session(
             node,
             ConsoleCredentials(),
-            device_type="mikrotik_routeros",
+            device_type="mikrotik_chr",
             content=ROUTEROS_TEXT.format("/ip dhcp-client add disabled=no\n/system identity set name=CHR\n"),
             deadline=8,
         )
@@ -541,7 +541,7 @@ async def test_routeros_startup_of_a_full_export_resets_to_an_empty_router_then_
     await run_console_session(
         node,
         ConsoleCredentials(username="admin"),
-        device_type="mikrotik_routeros",
+        device_type="mikrotik_chr",
         content=FULL_EXPORT,
         wait_ready=True,
         deadline=10,
@@ -569,7 +569,7 @@ async def test_routeros_only_resets_for_a_startup_apply_of_a_full_export(applian
     await run_console_session(
         node,
         ConsoleCredentials(username="admin"),
-        device_type="mikrotik_routeros",
+        device_type="mikrotik_chr",
         content=content,
         wait_ready=wait_ready,
         running=running,

@@ -128,7 +128,7 @@ async def test_platforms_without_a_comparable_capture_are_not_verified(monkeypat
     replays = patches(monkeypatch, [])
     uploaded = "# 2026-11-16 by RouterOS 6.46.5\n/system identity set name=r1\n/ip dns set servers=1.1.1.1\n"
     await ConfigurationService(node, Engine.qemu).apply(
-        ApplyOptions(device_type="mikrotik_routeros", content=uploaded, wait_ready=True)
+        ApplyOptions(device_type="mikrotik_chr", content=uploaded, wait_ready=True)
     )
     assert len(replays) == 1
 

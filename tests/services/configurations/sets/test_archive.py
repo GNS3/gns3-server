@@ -252,6 +252,7 @@ def test_a_set_and_an_archive_saved_with_the_old_ios_name_are_read(tmp_path):
     assert result["skipped"] == [] and result["set"].nodes[UUID(r1)].device_type == "cisco_ios"
 
     assert StartupEntry(device_type="cisco_ios_telnet").device_type == "cisco_ios"
+    assert StartupEntry(device_type="mikrotik_routeros").device_type == "mikrotik_chr"
 
 
 def test_import_into_another_project_matches_nodes_by_name(tmp_path):
@@ -428,7 +429,7 @@ def test_node_files_have_safe_unique_names_and_the_extension_of_their_device(tmp
             ("R1", "cisco_ios", "b\n"),  # The same node name twice.
             ("../../etc/passwd rout\u00e9r", "cisco_nxos", "c\n"),
             ("fw", "paloalto_panos", "<config/>\n"),
-            ("tik", "mikrotik_routeros", "d\n"),
+            ("tik", "mikrotik_chr", "d\n"),
             ("pc", "vpcs", "e\n"),
             ("empty", "cisco_ios", ""),
         ],

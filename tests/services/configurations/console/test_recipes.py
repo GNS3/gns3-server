@@ -34,6 +34,8 @@ def test_every_public_console_driver_has_a_complete_adapter():
         ("cisco_ios_telnet", "cisco_ios"),
         ("cisco_nxos_telnet", "cisco_nxos"),
         ("cisco_xr_telnet", "cisco_xr"),
+        ("mikrotik_routeros", "mikrotik_chr"),
+        ("mikrotik_routeros_telnet", "mikrotik_chr"),
         ("paloalto_panos", "paloalto_panos"),
         ("paloalto_panos_telnet", "paloalto_panos"),
         ("arista_eos", "arista_eos"),

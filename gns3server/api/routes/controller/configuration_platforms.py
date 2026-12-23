@@ -19,7 +19,7 @@ TITLES = {
     "frr": "FRRouting (Docker)",
     "juniper_junos": "Juniper Junos",
     "linux_interfaces": "Linux network file (Docker)",
-    "mikrotik_routeros": "MikroTik RouterOS",
+    "mikrotik_chr": "MikroTik CHR",
     "paloalto_panos": "Palo Alto PAN-OS",
 }
 
