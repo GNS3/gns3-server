@@ -24,6 +24,7 @@ import re
 import uuid
 from os.path import commonpath
 
+from gns3server.schemas.configurations import config_platform_error
 from gns3server.services.configurations.boot_media.profiles import profile_fits_device
 from gns3server.services.configurations.shared.node_lease import lifecycle_action, node_lease
 
@@ -123,6 +124,7 @@ class Node:
         "category",
         "console_auto_start",
         "netmiko_device_type",
+        "config_platform",
         "default_username",
         "default_password",
     ]
@@ -188,6 +190,7 @@ class Node:
         self._first_port_name = None
         self._console_auto_start = False
         self._netmiko_device_type = None
+        self._config_platform = None
         self._default_username = None
         self._default_password = None
         # Set when the node cannot be created on its compute because one or
@@ -318,6 +321,14 @@ class Node:
     @netmiko_device_type.setter
     def netmiko_device_type(self, val):
         self._netmiko_device_type = val
+
+    @property
+    def config_platform(self):
+        return self._config_platform
+
+    @config_platform.setter
+    def config_platform(self, val):
+        self._config_platform = val
 
     @property
     def default_username(self):
@@ -730,8 +741,11 @@ class Node:
             new_properties.pop("md5sum", None)
         return replaced_properties
 
-    def _check_startup_media_profile(self, changes):
-        """Refuse a startup boot media profile of another appliance than the node's device type."""
+    def _check_configuration_settings(self, changes):
+        """Refuse a configuration platform of another node type, or a boot media profile of another device type."""
+        error = config_platform_error(self._node_type, changes.get("config_platform"))
+        if error:
+            raise ControllerBadRequestError(error)
         if self._node_type != "qemu":
             return
         properties = changes.get("properties") or {}
@@ -759,7 +773,7 @@ class Node:
     async def _update(self, **kwargs):
 
         self.project.check_mutable(f"updating node '{self._name}'")
-        self._check_startup_media_profile(kwargs)
+        self._check_configuration_settings(kwargs)
 
         # When updating properties used only on controller we don't need to call the compute
         update_compute = False
@@ -1589,6 +1603,7 @@ class Node:
             "console_type": self._console_type,
             "console_auto_start": self._console_auto_start,
             "netmiko_device_type": self._netmiko_device_type,
+            "config_platform": self._config_platform,
             "default_username": self._default_username,
             "default_password": self._default_password,
             "aux": self._aux,

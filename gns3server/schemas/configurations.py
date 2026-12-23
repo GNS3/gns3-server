@@ -65,6 +65,35 @@ def compatible_device_type(node_type, device_type):
     return node_type == "docker" and (device_type in CONSOLE_DEVICE_TYPES or device_type in DOCKER_FILE_DEVICE_TYPES)
 
 
+# The ``config_platform`` of a template or node: what configuration management treats it as. Empty means automatic
+# for Docker (FRR by image, the network file otherwise) and none for QEMU; the other engines need no value.
+ConfigPlatform = Annotated[
+    ConsoleDeviceType | Literal["linux_interfaces", "frr"], BeforeValidator(normalize_device_type)
+]
+
+CONFIG_PLATFORMS = {
+    "qemu": CONSOLE_DEVICE_TYPES,
+    "docker": CONSOLE_DEVICE_TYPES | set(DOCKER_FILE_DEVICE_TYPES),
+}
+
+
+def config_platform_error(node_type, platform):
+    """Why a node or template of this type cannot have this configuration platform, '' when it can."""
+    if not platform or platform in CONFIG_PLATFORMS.get(node_type, ()):
+        return ""
+    return f"Configuration platform '{platform}' cannot be used on a {node_type} node"
+
+
+def convert_netmiko_device_type(node_type, device_type):
+    """The ``config_platform`` of data saved before that field existed; None when the value has no equivalent.
+
+    Used once per template, node or appliance. Configuration management itself never reads the Netmiko device type.
+    """
+    legacy = {"gns3_frr_telnet": "frr", "linux": "linux_interfaces", "linux_telnet": "linux_interfaces"}
+    platform = legacy.get(device_type) or normalize_device_type(device_type)
+    return platform if platform in CONFIG_PLATFORMS.get(node_type, ()) else None
+
+
 def docker_network_file(netmiko_device_type):
     """True when a plain Docker node's startup is its ``/etc/network/interfaces`` (no console recipe declared)."""
     return normalize_device_type(netmiko_device_type) in (None, "", "linux", "linux_telnet")

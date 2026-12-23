@@ -28,6 +28,7 @@ from typing import Optional
 import pydantic
 
 from gns3server.schemas.compute.dynamips_nodes import DynamipsCreate
+from gns3server.schemas.configurations import convert_netmiko_device_type
 from gns3server.schemas.controller.topology import Topology
 from gns3server.utils.hostname import (
     is_ios_hostname_valid,
@@ -221,6 +222,11 @@ def load_topology(path):
             raise ControllerError(
                 f"Topology {path} contains a node with node_type '{node['node_type']}' which is not supported anymore in this version of GNS3."
             )
+        if "config_platform" not in node:
+            # Saved before the field existed. An empty value is a choice and stays as it is.
+            platform = convert_netmiko_device_type(node["node_type"], node.get("netmiko_device_type"))
+            if platform:
+                node["config_platform"] = platform
 
     try:
         _check_topology_schema(topo, path)

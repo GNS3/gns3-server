@@ -64,6 +64,7 @@ VALID_TEMPLATE_FIELDS = {
     "compute_id",
     "usage",
     "netmiko_device_type",
+    "config_platform",
     "appliance_metadata",
     "tags",
     "builtin",

@@ -42,6 +42,7 @@ class Template(BaseTable):
     builtin = Column(Boolean, default=False)
     usage = Column(String)
     netmiko_device_type = Column(String)
+    config_platform = Column(String)
     appliance_metadata = Column(JSON)
     template_type: Mapped[str] = mapped_column(String, nullable=True)
     tags = Column(JSON)

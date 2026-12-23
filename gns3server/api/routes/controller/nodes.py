@@ -45,7 +45,7 @@ from gns3server.controller.controller_error import (
 from gns3server.controller.node import Node
 from gns3server.controller.project import Project
 from gns3server.db.repositories.rbac import RbacRepository
-from gns3server.schemas.configurations import MAX_FILE_BYTES
+from gns3server.schemas.configurations import MAX_FILE_BYTES, config_platform_error
 from gns3server.utils import force_unix_path
 from gns3server.utils.http_client import HTTPClient
 
@@ -158,6 +158,9 @@ async def create_node(node_create: schemas.NodeCreate, project: Project = Depend
 
 async def _create_node(project: Project, node_create: schemas.NodeCreate) -> dict:
 
+    error = config_platform_error(node_create.node_type, node_create.config_platform)
+    if error:
+        raise ControllerBadRequestError(error)
     controller = Controller.instance()
     compute = controller.get_compute(str(node_create.compute_id))
     node_data = jsonable_encoder(node_create, exclude_unset=True)

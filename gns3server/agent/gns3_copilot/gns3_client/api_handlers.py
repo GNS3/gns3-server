@@ -91,6 +91,7 @@ VALID_NODE_FIELDS = {
     "console_type",
     "console_auto_start",
     "netmiko_device_type",
+    "config_platform",
     "default_username",
     "default_password",
     "aux",
