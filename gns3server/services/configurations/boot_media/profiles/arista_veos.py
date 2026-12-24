@@ -108,7 +108,7 @@ def data_extents(descriptor, start, end):
 
 def sparse_copy(source, destination, offset, length):
     """Copy a byte range of a raw disk into a new private file of that size, keeping its holes."""
-    with source.open("rb") as origin, destination.open("xb") as target:
+    with source.open("rb", buffering=0) as origin, destination.open("xb") as target:
         target.truncate(length)
         for position, end in data_extents(origin.fileno(), offset, offset + length):
             origin.seek(position)
@@ -143,7 +143,7 @@ async def debugfs(workdir, disk, request, *, write=False):
 
 def merge_flash(original, flash, offset):
     """Write the flash partition file back into the raw disk, for a whole-disk conversion."""
-    with original.open("r+b") as target, flash.open("rb") as source:
+    with original.open("r+b") as target, flash.open("rb", buffering=0) as source:
         for position, end in data_extents(source.fileno(), 0, os.fstat(source.fileno()).st_size):
             source.seek(position)
             target.seek(position + offset)
