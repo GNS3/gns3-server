@@ -22,6 +22,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 
 from gns3server.compute.compute_error import ComputeError, ComputeForbiddenError
 from gns3server.compute.notification_manager import NotificationManager
@@ -212,3 +213,28 @@ async def test_update_project():
     project = Project(project_id=str(uuid.uuid4()))
     await project.update(variables=variables)
     assert project.variables == variables
+
+
+@pytest.mark.asyncio
+async def test_list_node_files_does_not_follow_symlinks(tmpdir):
+    """
+    Listing a node directory must not traverse symlinked path components: a
+    symlink planted inside a container persistent volume (pointing at a host
+    directory) would expose the host filesystem layout to the file manager.
+    """
+
+    p = Project(project_id="00010203-0405-0607-0809-0a0b0c0d0e0f")
+    node_dir = os.path.join(p.path, "project-files", "docker", "node-1")
+    os.makedirs(os.path.join(node_dir, "data"))
+    outside_dir = str(tmpdir / "outside")
+    os.makedirs(outside_dir)
+    with open(os.path.join(outside_dir, "secret.txt"), "w+") as f:
+        f.write("SECRET")
+    os.symlink(outside_dir, os.path.join(node_dir, "data", "home"))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await p.list_node_files("project-files/docker/node-1", subpath="data/home")
+    assert exc_info.value.status_code == 403
+
+    entries = await p.list_node_files("project-files/docker/node-1", subpath="data")
+    assert [entry["path"] for entry in entries] == ["data/home"]

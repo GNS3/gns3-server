@@ -453,8 +453,14 @@ class Project:
         else:
             target_path = node_full_path
 
-        # Security check: ensure the path is within the node directory
-        if not os.path.commonpath([target_path, node_full_path]) == node_full_path:
+        # Security check: ensure the path is within the node directory. The
+        # containment is checked on real paths: a symlink planted inside a
+        # container persistent volume must not open the host filesystem to the
+        # file manager (listing a link such as "data/home -> /home" would
+        # otherwise expose host directory names and metadata).
+        node_real_path = os.path.realpath(node_full_path)
+        target_real_path = os.path.realpath(target_path)
+        if os.path.commonpath([target_real_path, node_real_path]) != node_real_path:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Path is outside the node directory")
         if not os.path.exists(target_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Path not found")
