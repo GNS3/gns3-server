@@ -245,3 +245,45 @@ async def test_list_node_files_does_not_follow_symlinks(tmpdir):
     assert by_path["data/home"]["is_symlink"] is True
     assert by_path["data/regular.txt"]["is_symlink"] is False
     assert by_path["data/regular.txt"]["size"] == 4
+
+
+@pytest.mark.asyncio
+async def test_delete_node_file_symlink(tmpdir):
+    """
+    Deleting a symlink removes the link itself and never touches its target:
+    links planted inside container persistent volumes must be cleanable even
+    when they resolve outside the project directory.
+    """
+
+    from gns3server.api.routes.compute.projects import delete_compute_project_file
+
+    p = Project(project_id="00010203-0405-0607-0809-0a0b0c0d0e0f")
+    node_dir = os.path.join(p.path, "project-files", "docker", "node-1")
+    os.makedirs(os.path.join(node_dir, "data"))
+    outside_file = str(tmpdir / "outside.txt")
+    with open(outside_file, "w+") as f:
+        f.write("SECRET")
+    outside_dir = str(tmpdir / "outside-dir")
+    os.makedirs(outside_dir)
+
+    os.symlink(outside_file, os.path.join(node_dir, "data", "etc"))
+    os.symlink("/nonexistent-target", os.path.join(node_dir, "data", "dangling"))
+    os.symlink(outside_dir, os.path.join(node_dir, "data", "home"))
+
+    await delete_compute_project_file("project-files/docker/node-1/data/etc", p)
+    assert not os.path.lexists(os.path.join(node_dir, "data", "etc"))
+    assert os.path.exists(outside_file)
+
+    await delete_compute_project_file("project-files/docker/node-1/data/dangling", p)
+    assert not os.path.lexists(os.path.join(node_dir, "data", "dangling"))
+
+    # deleting through a symlinked parent component is refused
+    with pytest.raises(HTTPException):
+        await delete_compute_project_file("project-files/docker/node-1/data/home/whatever.txt", p)
+    assert os.path.exists(outside_dir)
+
+    # a regular file in the volume still deletes
+    with open(os.path.join(node_dir, "data", "regular.txt"), "w+") as f:
+        f.write("DATA")
+    await delete_compute_project_file("project-files/docker/node-1/data/regular.txt", p)
+    assert not os.path.exists(os.path.join(node_dir, "data", "regular.txt"))
