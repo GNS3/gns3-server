@@ -1,0 +1,45 @@
+name: appliance-registry-guard
+
+on:
+  pull_request:
+    branches:
+      - master
+      - 3.1
+
+permissions:
+  contents: read
+
+jobs:
+  guard-bundled-appliances:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Reject bundled appliance and symbol changes outside the sync process
+        # The label is the maintainer-only escape hatch: only users with
+        # triage permissions can add labels to a pull request, so a
+        # contributor cannot whitelist their own bundle. Adding the label
+        # does not retrigger this workflow, and re-running the job alone
+        # replays the original event payload, which does not contain the
+        # label. After labeling a sync pull request (or a server change that
+        # must update the bundled copies in the same pull request), close and
+        # reopen it (or push a new commit) so this job sees the label.
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'appliance-bundle') }}
+        run: |
+          CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- gns3server/appliances/ gns3server/custom_symbols/ || true)
+          if [ -n "$CHANGED" ]; then
+            echo "::error::This pull request modifies files under gns3server/appliances/ or gns3server/custom_symbols/."
+            echo "::error::Bundled appliances and custom symbols are kept in sync with the official GNS3/gns3-registry"
+            echo "::error::repository via scripts/sync_appliances.sh, which replaces both directories wholesale from the registry."
+            echo "::error::Direct changes are overwritten by the next sync: submit appliance and symbol changes to gns3-registry instead"
+            echo "::error::and refresh the bundled copies with scripts/sync_appliances.sh."
+            echo "::error::Maintainers: label this pull request with 'appliance-bundle' and re-open it (or push a new commit)"
+            echo "::error::for registry sync pull requests or server changes that must update the bundled copies in the same pull request."
+            echo ""
+            echo "Changed files:"
+            echo "$CHANGED"
+            exit 1
+          fi
+          echo "No bundled appliance or symbol files changed; check passed."
