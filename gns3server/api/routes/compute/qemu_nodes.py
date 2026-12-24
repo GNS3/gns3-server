@@ -416,6 +416,18 @@ async def console_ws(
         await node.start_websocket_console(websocket)
 
 
+@router.websocket("/{node_id}/aux/ws")
+async def aux_console_ws(
+    websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: QemuVM = Depends(dep_node)
+) -> None:
+    """
+    Auxiliary console WebSocket.
+    """
+
+    if websocket:
+        await node.start_websocket_console(websocket, aux=True)
+
+
 @router.websocket("/{node_id}/console/vnc")
 async def vnc_console_ws(
     websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: QemuVM = Depends(dep_node)

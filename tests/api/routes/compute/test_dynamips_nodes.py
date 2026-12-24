@@ -22,6 +22,8 @@ import pytest
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
+from gns3server.api.routes.compute import dynamips_nodes
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -116,6 +118,10 @@ class TestDynamipsNodesRoutes:
             f.write("1")
         os.chmod(path, stat.S_IREAD)
         return path
+
+    async def test_aux_console_ws_route_registered(self) -> None:
+        # the auxiliary console WebSocket route must be registered on the Dynamips router
+        assert any(getattr(route, "path", "").endswith("/aux/ws") for route in dynamips_nodes.router.routes)
 
     async def test_images(
         self, app: FastAPI, compute_client: AsyncClient, tmpdir, fake_image: str, fake_file: str

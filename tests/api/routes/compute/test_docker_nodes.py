@@ -21,6 +21,7 @@ import pytest_asyncio
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
+from gns3server.api.routes.compute import docker_nodes
 from gns3server.compute.docker import Docker
 from gns3server.compute.docker.iol_docker_vm import IOLDockerVM
 from gns3server.compute.project import Project
@@ -66,6 +67,10 @@ class TestDockerNodesRoutes:
                     )
         assert response.status_code == status.HTTP_201_CREATED
         return response.json()
+
+    async def test_aux_console_ws_route_registered(self) -> None:
+        # the auxiliary console WebSocket route must be registered on the Docker router
+        assert any(getattr(route, "path", "").endswith("/aux/ws") for route in docker_nodes.router.routes)
 
     async def test_docker_create(
         self, app: FastAPI, compute_client: AsyncClient, compute_project: Project, base_params: dict

@@ -26,6 +26,7 @@ import shutil
 import stat
 import struct
 import tempfile
+from typing import Any
 
 import asyncssh
 import psutil
@@ -571,31 +572,42 @@ class BaseNode:
 
         return self.status == "started"
 
-    async def start_websocket_console(self, websocket):
+    async def start_websocket_console(self, websocket, aux: bool = False):
         """
         Connect to console using Websocket.
 
         :param websocket: FastAPI WebSocket object
+        :param aux: connect to the auxiliary console instead of the main console
         """
 
+        console_type = self._aux_type if aux else self._console_type
+        console_port = self.aux if aux else self.console
+        console_kind = "auxiliary console" if aux else "console"
+
         log.info(
-            f"New client {websocket.client.host}:{websocket.client.port}  has connected to compute console WebSocket"
+            f"New client {websocket.client.host}:{websocket.client.port}  has connected to compute {console_kind} WebSocket"
         )
 
         if not self.is_running_for_console():
             await websocket.close(code=1000)
-            log.warning(f"Cannot open console WebSocket: node {self.name} is not started")
+            log.warning(f"Cannot open {console_kind} WebSocket: node {self.name} is not started")
             return
 
-        if self._console_type not in ("telnet", "ssh", "docker_exec"):
+        if aux and console_port is None:
+            await websocket.close(code=1000)
+            log.warning(f"Cannot open auxiliary console WebSocket: node {self.name} has no auxiliary console allocated")
+            return
+
+        supported_types = ("telnet", "ssh") if aux else ("telnet", "ssh", "docker_exec")
+        if console_type not in supported_types:
             await websocket.close(code=1000)
             log.warning(
-                f"Cannot open console WebSocket: node {self.name} console type '{self._console_type}' is not supported"
+                f"Cannot open {console_kind} WebSocket: node {self.name} console type '{console_type}' is not supported"
             )
             return
 
-        telnet_reader = None
-        telnet_writer = None
+        telnet_reader: asyncio.StreamReader | asyncssh.SSHReader[Any] | None = None
+        telnet_writer: asyncio.StreamWriter | asyncssh.SSHWriter[Any] | None = None
         ssh_connection = None
         ssh_process = None
 
@@ -613,12 +625,12 @@ class BaseNode:
 
         try:
             host = self._manager.port_manager.console_host
-            if self._console_type == "ssh":
+            if console_type == "ssh":
                 # For SSH consoles (wrapped or not), connect to the external SSH port via an
                 # SSH client. The AsyncioSSHServer on that port handles multi-client broadcasting
                 # to/from the node's process streams. Connecting directly to _internal_console_port
                 # would conflict with the exclusive connection already held by the SSH proxy.
-                port = self.console
+                port = console_port
                 ssh_connection = await asyncssh.connect(
                     host,
                     port=port,
@@ -630,10 +642,10 @@ class BaseNode:
                 telnet_reader = ssh_process.stdout
                 telnet_writer = ssh_process.stdin
             else:
-                port = self.console
+                port = console_port
                 (telnet_reader, telnet_writer) = await asyncio.open_connection(host, port)
 
-            log.info(f"Connected to local console stream {host}:{port} (console type={self._console_type})")
+            log.info(f"Connected to local console stream {host}:{port} (console type={console_type})")
         except (ConnectionError, OSError, asyncssh.Error) as e:
             await websocket.close(code=1000)
             log.warning(f"Cannot connect to node {self.name} console server: {e}")
@@ -678,10 +690,11 @@ class BaseNode:
             docker exec pty).
             """
 
-            if self._console_type == "ssh":
+            if console_type == "ssh" and ssh_process is not None:
                 with contextlib.suppress(AttributeError):
                     ssh_process.change_terminal_size(cols, rows)
-            else:
+            elif isinstance(telnet_writer, asyncio.StreamWriter):
+                # bytes only go to a TCP stream; the SSH writer's stdin takes str
                 telnet_writer.write(
                     bytes([255, 251, 31])  # IAC WILL NAWS
                     + bytes([255, 250, 31])  # IAC SB NAWS

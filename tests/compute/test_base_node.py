@@ -604,6 +604,76 @@ async def test_console_websocket_client_disconnect_while_node_output_streams(
 
 
 @pytest.mark.asyncio
+async def test_aux_websocket_console_uses_aux_port(compute_project, manager, port_manager, monkeypatch):
+    # aux=True must open the TCP stream to the auxiliary console port, not the main console port
+    node = DockerVM(
+        "test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager, "ubuntu", aux_type="telnet"
+    )
+    node.status = "started"
+    node._console_type = "telnet"
+
+    connected_ports = []
+
+    telnet_reader = MagicMock()
+    telnet_reader.at_eof.return_value = True
+    telnet_writer = MagicMock()
+    telnet_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(host, port, *args, **kwargs):
+        connected_ports.append(port)
+        return telnet_reader, telnet_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+
+    await node.start_websocket_console(websocket, aux=True)
+
+    assert connected_ports == [node.aux]
+    websocket.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_aux_websocket_console_ssh_connects_to_external_aux_port(compute_project, manager, monkeypatch):
+    # SSH auxiliary consoles must be reached through an SSH client connecting to the
+    # external aux port (the AsyncioSSHServer there), like the main console does.
+    node = DockerVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager, "ubuntu", aux_type="ssh")
+    node.status = "started"
+
+    connection = MagicMock(create_process=AsyncMock(return_value=MagicMock()), wait_closed=AsyncMock())
+    connect_mock = AsyncMock(return_value=connection)
+    monkeypatch.setattr("gns3server.compute.base_node.asyncssh.connect", connect_mock)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+
+    await node.start_websocket_console(websocket, aux=True)
+
+    assert connect_mock.call_args.kwargs["port"] == node.aux
+    websocket.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_aux_websocket_console_rejects_when_no_aux_allocated(compute_project, manager, monkeypatch):
+    # a node without an auxiliary console (aux_type=none, no port allocated) must be
+    # rejected cleanly instead of attempting to connect to port None
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node.status = "started"
+
+    open_mock = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_mock)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+
+    await node.start_websocket_console(websocket, aux=True)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_delete_node_working_directory(node):
 
     working_dir = node.working_dir
