@@ -1841,13 +1841,18 @@ async def test_a_boot_media_start_failing_after_the_launch_still_consumes_the_pr
     assert runtime(vm)["state"] == "initialized"
 
 
-def _gpt_head(type_guid):
-    """First 34 sectors of a disk with a GPT holding one partition of the given type."""
+def _gpt_head(type_guid, active_mbr_type=None):
+    """
+    First 34 sectors of a disk with a GPT holding one partition of the given type,
+    and optionally an active MBR partition.
+    """
 
     data = bytearray(34 * 512)
     data[512:520] = b"EFI PART"
     struct.pack_into("<QII", data, 512 + 72, 2, 128, 128)
     data[1024:1040] = uuid.UUID(type_guid).bytes_le
+    if active_mbr_type is not None:
+        data[446], data[450] = 0x80, active_mbr_type
     return bytes(data)
 
 
@@ -1856,6 +1861,8 @@ def _gpt_head(type_guid):
     "head, expect_warning",
     [
         (_gpt_head("C12A7328-F81F-11D2-BA4B-00A0C93EC93B"), True),  # EFI System Partition
+        (_gpt_head("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 0x83), False),  # also boots in BIOS mode (MikroTik CHR)
+        (_gpt_head("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 0xEE), True),  # active protective MBR entry
         (_gpt_head("0FC63DAF-8483-4772-8E79-3D69D8477DE4"), False),  # Linux filesystem only
         (bytes(34 * 512), False),  # MBR / no GPT
         (None, False),  # qemu-img dd failed, no output file
