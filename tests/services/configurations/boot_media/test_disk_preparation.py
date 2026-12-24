@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gns3server.services.configurations.boot_media import disk_editor
 from gns3server.services.configurations.boot_media.media_profile import MediaContext
 from gns3server.services.configurations.boot_media.profiles import arista_veos as veos
 from gns3server.services.configurations.boot_media.profiles import cisco_asav as asav
@@ -151,7 +152,7 @@ async def test_the_flash_behind_the_first_partition_is_found_and_zerotouch_is_sw
 async def test_too_many_changed_ranges_fall_back_to_converting_the_whole_disk(tmp_path, monkeypatch):
     base, offsets = make_base(tmp_path, [0x83], boot_config_in=0)
     before = base.read_bytes()
-    monkeypatch.setattr(veos, "MAX_RANGES", 0)
+    monkeypatch.setattr(disk_editor, "MAX_RANGES", 0)
     overlay = await prepare(tmp_path, veos_node(base))
     assert base.read_bytes() == before
     raw = edited_flash(tmp_path, overlay)
@@ -242,14 +243,14 @@ async def test_a_write_that_does_not_reach_the_flash_is_caught_by_the_read_back(
 @pytest.mark.asyncio
 async def test_an_overlay_write_that_silently_failed_is_caught_by_the_final_comparison(tmp_path, monkeypatch):
     base, _ = make_base(tmp_path, [0x83], boot_config_in=0)
-    real = veos.tool
+    real = disk_editor.tool
 
     async def silent_qemu_io(arguments, workdir, **options):
         if Path(arguments[0]).name == "qemu-io":
             return  # exits 0 without having written anything
         await real(arguments, workdir, **options)
 
-    monkeypatch.setattr(veos, "tool", silent_qemu_io)
+    monkeypatch.setattr(disk_editor, "tool", silent_qemu_io)
     with pytest.raises(ConfigurationError, match="boot_media_build_failed"):
         await prepare(tmp_path, veos_node(base))
 
@@ -262,10 +263,10 @@ def test_the_copies_keep_every_block_of_a_disk_with_small_holes(tmp_path):
             stream.seek(index * 4096)
             stream.write(block)
     size = disk.stat().st_size
-    veos.sparse_copy(disk, copy, 0, size)
+    disk_editor.sparse_copy(disk, copy, 0, size)
     assert copy.read_bytes() == disk.read_bytes()
     merged.write_bytes(bytes(size))
-    veos.merge_flash(merged, disk, 0)
+    disk_editor.merge_partition(merged, disk, 0)
     assert merged.read_bytes() == disk.read_bytes()
 
 
@@ -280,7 +281,7 @@ async def test_a_working_directory_with_a_question_mark_is_refused_not_misread_b
 
 
 def test_every_tool_runs_with_the_time_limit_of_the_hook_not_the_media_build_default():
-    assert veos.TOOL_SECONDS > 60 and veos.TOOL_SECONDS < veos.PROFILE.stage_seconds
+    assert 60 < disk_editor.TOOL_SECONDS < veos.PROFILE.stage_seconds
 
 
 # ----------------------------------------------------------------------------
