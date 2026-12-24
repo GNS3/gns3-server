@@ -16,6 +16,7 @@
     "default_username": "admin",
     "default_password": "",
     "netmiko_device_type": "arista_eos_telnet",
+    "config_platform": "arista_eos",
     "settings": [
         {
             "name": "default",

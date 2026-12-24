@@ -2330,6 +2330,9 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         except Exception as e:  # a hint must never prevent the VM from starting
             log.debug(f"Could not look for an EFI System Partition in '{disk_image}': {e}")
             return
+        # an active MBR partition (other than the protective 0xEE one) boots in BIOS mode
+        if any(data[i : i + 1] == b"\x80" and data[i + 4] not in (0x00, 0xEE) for i in range(446, 510, 16)):
+            return
         if data[512:520] == b"EFI PART" and EFI_SYSTEM_PARTITION_GUID.bytes_le in data[1024:]:
             message = (
                 f"{self._name}: the boot disk looks installed for UEFI (EFI System Partition found) "

@@ -15,6 +15,7 @@
     "maintainer_email": "developers@gns3.net",
     "usage": "There is no default password and enable password. A minimal default configuration is applied from the startup config disk (console without timeout, privilege level 15, no domain lookup).",
     "netmiko_device_type": "cisco_ios_telnet",
+    "config_platform": "cisco_ios",
     "settings": [
         {
             "name": "default",

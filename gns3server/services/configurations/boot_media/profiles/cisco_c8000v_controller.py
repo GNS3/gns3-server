@@ -91,7 +91,7 @@ PROFILE = BootMediaProfile(
     id="cisco-c8000v-controller",
     title="Cisco C8000v controller",
     description="Delivers ciscosdwan_cloud_init.cfg on a CD-ROM; plain SD-WAN CLI text is wrapped in a bootstrap.",
-    device_types=("cisco_ios_telnet",),
+    device_types=("cisco_ios",),
     volume_label="CONFIG",
     render=render,
 )

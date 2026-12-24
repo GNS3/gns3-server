@@ -16,6 +16,7 @@
     "default_username": "root",
     "default_password": "",
     "netmiko_device_type": "juniper_junos_telnet",
+    "config_platform": "juniper_junos",
     "settings": [
         {
             "name": "default",

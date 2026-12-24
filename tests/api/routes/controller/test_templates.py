@@ -265,6 +265,8 @@ class TestTemplateRoutes:
             ("nokia_sros_telnet", "nokia_sros_telnet"),
             # SSH-only types cannot drive a telnet console: dropped
             ("nokia_sros_ssh", None),
+            # a configuration platform is not a Netmiko console type: dropped
+            ("cisco_asa", None),
         ],
     )
     async def test_appliance_template_netmiko_device_type(

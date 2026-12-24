@@ -33,6 +33,7 @@ from gns3server.controller.controller_error import (
     ControllerNotFoundError,
 )
 from gns3server.db.repositories.templates import TemplatesRepository
+from gns3server.schemas.configurations import config_platform_error
 from gns3server.utils.template_device_types import unsupported_template_device_type_error
 
 log = logging.getLogger(__name__)
@@ -233,6 +234,9 @@ class TemplatesService:
                 raise ControllerBadRequestError(netmiko_error)
             log.warning("Ignoring appliance template '%s' device type: %s", template_create.name, netmiko_error)
             template_create.netmiko_device_type = None
+        platform_error = config_platform_error(template_create.template_type, template_create.config_platform)
+        if platform_error:
+            raise ControllerBadRequestError(platform_error)
 
         if await self._templates_repo.get_template_by_name_and_version(template_create.name, template_create.version):
             if template_create.version:
@@ -291,16 +295,22 @@ class TemplatesService:
 
     async def update_template(self, template_id: UUID, template_update: schemas.TemplateUpdate) -> dict:
 
-        netmiko_error = unsupported_template_device_type_error(template_update.netmiko_device_type)
-        if netmiko_error:
-            raise ControllerBadRequestError(netmiko_error)
-
         if self.get_builtin_template(template_id):
             raise ControllerForbiddenError(f"Template '{template_id}' cannot be updated because it is built-in")
 
         db_template = await self._templates_repo.get_template(template_id)
         if not db_template:
             raise ControllerNotFoundError(f"Template '{template_id}' not found")
+
+        # Editors send every field back: a value saved before the check was narrowed must not block other changes.
+        changed = template_update.netmiko_device_type != db_template.netmiko_device_type
+        netmiko_error = changed and unsupported_template_device_type_error(template_update.netmiko_device_type)
+        if netmiko_error:
+            raise ControllerBadRequestError(netmiko_error)
+
+        platform_error = config_platform_error(db_template.template_type, template_update.config_platform)
+        if platform_error:
+            raise ControllerBadRequestError(platform_error)
 
         # Check for duplicate name (excluding current template)
         if template_update.name is not None:

@@ -49,16 +49,18 @@ def current(connection):
 
 MEDIA_REVISION = "a4d1f6b83c52"
 INDEXES_REVISION = "c5b2d8e1f730"
-HEAD = "b8e2c7d41a90"
+PRIVILEGED_REVISION = "b8e2c7d41a90"
+HEAD = "d3f8a1c6e492"
 
 
 def test_there_is_a_single_head_after_the_restore_revision(cfg):
     script = ScriptDirectory.from_config(cfg)
     assert script.get_heads() == [HEAD]
-    # the chain from the last released revision: media, LLM config indexes, privileged
+    # the chain from the last released revision: media, LLM config indexes, privileged, config platform
     assert script.get_revision(MEDIA_REVISION).down_revision == RELEASED_REVISION
     assert script.get_revision(INDEXES_REVISION).down_revision == MEDIA_REVISION
-    assert script.get_revision(HEAD).down_revision == INDEXES_REVISION
+    assert script.get_revision(PRIVILEGED_REVISION).down_revision == INDEXES_REVISION
+    assert script.get_revision(HEAD).down_revision == PRIVILEGED_REVISION
 
 
 def test_an_unknown_revision_is_reported_and_left_alone(database, cfg, caplog):

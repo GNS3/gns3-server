@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field, field_validator
 
 from ..common import ConsoleType, CustomAdapter, ErrorMessage, NodeStatus
+from ..configurations import ConfigPlatform, NodeConfiguration
 from ..update import PartialUpdateModel
 from .labels import Label
 
@@ -142,6 +143,13 @@ class NodeBase(BaseModel):
         ),
         pattern=r"^[a-z0-9_]+$|^$",
     )
+    config_platform: Optional[str] = Field(
+        None,
+        description=(
+            "Platform used for startup configurations and configuration export, overrides the template value "
+            "(see GET /v3/startup-configurations/platforms for the supported values)"
+        ),
+    )
     default_username: Optional[str] = Field(
         None,
         description="Default username to log into the node, seeded from the template appliance metadata",
@@ -177,6 +185,9 @@ class NodeCreate(NodeBase):
     name: str
     node_type: NodeType
     node_id: UUID = Field(default_factory=uuid4)
+    config_platform: Optional[ConfigPlatform] = Field(
+        None, description=NodeBase.model_fields["config_platform"].description
+    )
     strict_names: bool = Field(
         False,
         description="Return a 409 error instead of renaming the node when the requested name is already used",
@@ -189,6 +200,9 @@ class NodeUpdate(PartialUpdateModel, NodeBase):
     """
 
     update_excluded_fields = ("node_id", "compute_id", "node_type")
+    config_platform: Optional[ConfigPlatform] = Field(
+        None, description=NodeBase.model_fields["config_platform"].description
+    )
 
 
 class Node(NodeBase):
@@ -215,6 +229,10 @@ class Node(NodeBase):
     )
     missing_images: List[MissingImage] = Field(
         default_factory=list, description="List of missing images referenced by the node. Read only"
+    )
+    configuration: Optional[NodeConfiguration] = Field(
+        None,
+        description="How configuration management handles the node, null when its type is not supported. Read only",
     )
 
 

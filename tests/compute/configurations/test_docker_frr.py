@@ -34,7 +34,6 @@ def frr_node(root: Path, **fields):
         "_gns3_init": True,
         "_cid": "abc123",
         "extra_configs": [],
-        "netmiko_device_type": None,
     }
     return SimpleNamespace(**{**values, **fields})
 
@@ -61,12 +60,13 @@ def test_vendor_containers_are_never_treated_as_frr(console_type, environment):
 
 
 @pytest.mark.parametrize(
-    "netmiko,driver", [(None, "frr"), ("", "frr"), ("linux", "linux_interfaces"), ("arista_eos", "arista_eos")]
+    "platform,driver",
+    [(None, "frr"), ("", "frr"), ("linux_interfaces", "linux_interfaces"), ("arista_eos", "arista_eos")],
 )
-def test_the_controller_starts_an_frr_node_from_its_file_unless_a_device_type_says_otherwise(netmiko, driver):
+def test_the_controller_starts_an_frr_node_from_its_file_unless_a_platform_says_otherwise(platform, driver):
     node = SimpleNamespace(
         node_type="docker",
-        netmiko_device_type=netmiko,
+        config_platform=platform,
         console_type="telnet",
         properties={"image": "gns3/frr:latest", "environment": ""},
     )

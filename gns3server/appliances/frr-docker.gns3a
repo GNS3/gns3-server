@@ -14,6 +14,7 @@
     "maintainer_email": "developers@gns3.net",
     "usage": "The console opens directly in the FRR CLI (vtysh). Type 'exit' to reach a Linux shell; run 'vtysh' to return to the routing CLI. Save your config with 'write memory' — /etc/frr is a persistent project volume, so it survives node delete and recreate.",
     "netmiko_device_type": "gns3_frr_telnet",
+    "config_platform": "frr",
     "settings": [
         {
             "name": "Default template settings",

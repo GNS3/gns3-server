@@ -53,6 +53,17 @@ class TestNodeRoutes:
         project._nodes[node.id] = node
         return node
 
+    async def test_config_platform_has_to_fit_the_node_type(
+        self, client: AsyncClient, project: Project, compute: Compute, node: Node
+    ) -> None:
+
+        url = f"/v3/projects/{project.id}/nodes"
+        params = {"name": "n", "node_type": "vpcs", "compute_id": compute.id}
+        assert (await client.post(url, json=params | {"config_platform": "cisco_asa"})).status_code == 400
+        params["node_type"] = "qemu"
+        assert (await client.post(url, json=params | {"config_platform": "nonsense"})).status_code == 422
+        assert (await client.put(f"{url}/{node.id}", json={"config_platform": "cisco_asa"})).status_code == 400
+
     async def test_create_node(self, app: FastAPI, client: AsyncClient, project: Project, compute: Compute) -> None:
 
         response = MagicMock()

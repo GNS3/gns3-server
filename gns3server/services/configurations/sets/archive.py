@@ -38,7 +38,7 @@ MAX_UNCOMPRESSED_BYTES = 2 * MAX_ARCHIVE_BYTES
 MAX_MEMBERS = 4096
 MAX_MANIFEST_BYTES = MAX_UNCOMPRESSED_BYTES
 NODE_FILE = re.compile(r"nodes/[^/\\]+")
-EXTENSIONS = {"paloalto_panos": "xml", "mikrotik_routeros": "rsc", "vpcs": "vpc", "frr": "conf"}
+EXTENSIONS = {"paloalto_panos": "xml", "mikrotik_chr": "rsc", "vpcs": "vpc", "frr": "conf"}
 # Files that archiving tools add on their own; they carry nothing of the set.
 TOOL_FILES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
 

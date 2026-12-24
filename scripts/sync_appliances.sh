@@ -120,4 +120,5 @@ gh pr create \
     --base "$BASE_BRANCH" \
     --head "$PR_BRANCH" \
     --title "$PR_TITLE" \
+    --label "appliance-bundle" \
     --body-file "$PR_BODY"

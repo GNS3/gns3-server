@@ -1,4 +1,4 @@
-"""Console recipe for MikroTik RouterOS."""
+"""Console recipe for MikroTik CHR."""
 
 import re
 
@@ -88,7 +88,7 @@ class RouterOSLoginDialog:
 
 
 PLATFORM = ConsolePlatform(
-    "mikrotik_routeros",
+    "mikrotik_chr",
     (),
     ConfigurationFormat(
         r"^# (?:.* by RouterOS|.*RouterOS \d)", required=(r"^/\S",), validator=routeros_export_complete
