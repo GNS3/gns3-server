@@ -18,9 +18,9 @@
 import os
 import uuid
 import json
+import stat
 import zipfile
 import pytest
-import aiohttp
 
 from tests.utils import asyncio_patch, AsyncioMagicMock
 from unittest.mock import patch, MagicMock
@@ -28,7 +28,7 @@ from unittest.mock import patch, MagicMock
 from gns3server.utils.asyncio import aiozipstream
 from gns3server.controller.project import Project
 from gns3server.controller.export_project import export_project
-from gns3server.controller.import_project import import_project, _move_files_to_compute
+from gns3server.controller.import_project import import_project, _move_files_to_compute, _extract_members
 from gns3server.version import __version__
 
 
@@ -119,6 +119,24 @@ async def write_file(path, z):
             f.write(chunk)
 
 
+def test_extract_members_skips_symlink_entries(tmpdir):
+    zip_path = str(tmpdir / "symlink.zip")
+    with zipfile.ZipFile(zip_path, "w") as z:
+        z.writestr("project.gns3", "{}")
+        zip_info = zipfile.ZipInfo("vm1/dynamips/symlink")
+        zip_info.create_system = 3
+        zip_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        z.writestr(zip_info, "/tmp/anywhere")
+
+    destination = str(tmpdir / "extracted")
+    os.makedirs(destination)
+    with zipfile.ZipFile(zip_path) as z:
+        _extract_members(z, destination)
+
+    assert os.path.isfile(os.path.join(destination, "project.gns3"))
+    assert not os.path.lexists(os.path.join(destination, "vm1", "dynamips", "symlink"))
+
+
 @pytest.fixture
 def export_project_with_symlink(tmpdir, controller):
     async def _export(symlink_target):
@@ -168,38 +186,37 @@ async def test_import_project_containing_symlink(controller, export_project_with
     assert project.name == "test"
     assert project.id == project_id
     symlink_path = os.path.join(project.path, "vm1", "dynamips", "symlink")
-    assert os.path.islink(symlink_path)
-    assert os.readlink(symlink_path) == symlink_target
+    assert not os.path.lexists(symlink_path)
 
 
 async def test_import_project_containing_absolute_symlink(controller, export_project_with_symlink):
     """
     Test importing a project containing an absolute symlink.
-    This should fail because absolute symlinks are not allowed for security reasons.
+    Absolute symlink entries are skipped during import.
     """
 
     project_id = str(uuid.uuid4())
     symlink_target = "/tmp/anywhere"
     zip_path = await export_project_with_symlink(symlink_target)
 
-    with pytest.raises(aiohttp.web.HTTPConflict):
-        with open(zip_path, "rb") as f:
-            await import_project(controller, project_id, f)
+    with open(zip_path, "rb") as f:
+        project = await import_project(controller, project_id, f)
+    assert not os.path.lexists(os.path.join(project.path, "vm1", "dynamips", "symlink"))
 
 
 async def test_import_project_containing_escaping_symlink(controller, export_project_with_symlink):
     """
     Test importing a project containing a symlink that escapes the project directory.
-    This should fail because symlinks that escape the project directory are not allowed for security reasons.
+    Escaping symlink entries are skipped during import.
     """
 
     project_id = str(uuid.uuid4())
     symlink_target = "../../../../symlink_target"
     zip_path = await export_project_with_symlink(symlink_target)
 
-    with pytest.raises(aiohttp.web.HTTPConflict):
-        with open(zip_path, "rb") as f:
-            await import_project(controller, project_id, f)
+    with open(zip_path, "rb") as f:
+        project = await import_project(controller, project_id, f)
+    assert not os.path.lexists(os.path.join(project.path, "vm1", "dynamips", "symlink"))
 
 
 async def test_import_upgrade(tmpdir, controller):
