@@ -10,6 +10,7 @@
     "product_url": "http://www.mikrotik.com/download",
     "registry_version": 4,
     "netmiko_device_type": "mikrotik_routeros",
+    "config_platform": "mikrotik_chr",
     "status": "stable",
     "maintainer": "Azorian Solutions",
     "maintainer_email": "help@azorian.solutions",

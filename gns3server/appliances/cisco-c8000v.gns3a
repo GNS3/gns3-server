@@ -14,6 +14,7 @@
     "maintainer_email": "developers@gns3.net",
     "usage": "There is no default password and enable password. A default configuration is present. Use the virtio-net-pci adapter type if your QEMU has no vmxnet3 device, e.g. on RHEL, AlmaLinux, Rocky, CentOS.",
     "netmiko_device_type": "cisco_ios_telnet",
+    "config_platform": "cisco_ios",
     "settings": [
         {
             "name": "default",

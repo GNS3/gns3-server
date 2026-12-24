@@ -35,21 +35,21 @@
             "version": "1.0.0",
             "md5sum": "afe7b74683971fec48802997f6470ca5",
             "filesize": 17825792,
-            "direct_download_url": "https://dropzone.westermo.com/file.aspx?id=e6a7676d-85a7-4374-8961-c68aacb74921"
+            "direct_download_url": "https://api-0831ddf0-b06c-4a4e-bcf7-afba78872de1.digizuite.app/digizuitecore/legacyservice/api/assetstream/6139/-1.disk"
         },
         {
-            "filename": "WeOS-zero-5.31.0.disk",
-            "version": "5.31.0",
-            "filesize": 84934656,
-            "md5sum": "72284fabff5d56e39099e45ec4dd58c7",
-            "direct_download_url": "https://dropzone.westermo.com/file.aspx?id=90f7679d-8c2f-46a2-b00b-57fd0d6fb107"
+            "filename": "WeOS-zero-5.32.0.disk",
+            "version": "5.32.0",
+            "filesize": 87031808,
+            "md5sum": "0b49a7f1c2854b9ac64e64b38132fa54",
+            "direct_download_url": "https://api-0831ddf0-b06c-4a4e-bcf7-afba78872de1.digizuite.app/digizuitecore/legacyservice/api/assetstream/8571/-1.disk"
         }
     ],
     "versions": [
         {
-            "name": "5.31.0",
+            "name": "5.32.0",
             "images": {
-                "hda_disk_image": "WeOS-zero-5.31.0.disk",
+                "hda_disk_image": "WeOS-zero-5.32.0.disk",
                 "hdb_disk_image": "Config-zero-1.0.0.disk"
             }
         }

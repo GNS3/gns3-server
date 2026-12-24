@@ -17,6 +17,7 @@
     "default_username": "admin",
     "default_password": "admin",
     "netmiko_device_type": "paloalto_panos_telnet",
+    "config_platform": "paloalto_panos",
     "settings": [
         {
             "name": "default",
