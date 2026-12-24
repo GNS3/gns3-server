@@ -137,8 +137,7 @@ async def import_project(
 
         try:
             with zipfile_zstd.ZipFile(stream) as zip_file:
-                await wait_run_in_executor(zip_file.extractall, path)
-                _remove_symlink_entries(zip_file, path)
+                await wait_run_in_executor(_extract_members, zip_file, path)
         except zipfile_zstd.BadZipFile:
             raise ControllerError("Cannot extract files from GNS3 project (invalid zip)")
 
@@ -257,42 +256,38 @@ async def import_project(
             reservation.release()
 
 
-def _remove_symlink_entries(zip_file, path):
+def _extract_members(zip_file, path):
     """
-    ZipFile does not create symlinks: a symlink entry is extracted as a regular
-    file whose content is the target path. GNS3 used to turn those entries back
-    into symlinks, but the per-link checks ran at creation time, so a chain of
-    individually valid entries could re-point a directory link after earlier
-    links had been approved, and writing the topology through the final link
-    escaped the project directory (arbitrary file write). Symbolic links are
-    therefore no longer restored: the placeholder files are removed and a
-    warning is logged.
+    Extract every member of the archive except symlink entries.
+
+    ZipFile does not create symlinks: a symlink entry would be materialized as
+    a regular file whose content is the target path. GNS3 used to turn those
+    entries back into symlinks, but the per-link checks ran at creation time,
+    so a chain of individually valid entries could re-point a directory link
+    after earlier links had been approved, and writing the topology through
+    the final link escaped the project directory (arbitrary file write).
+    Symbolic links are therefore no longer restored: their entries are skipped
+    and a warning is logged. Filtering before extraction also keeps the
+    placeholder files out of the project directory: an entry name such as
+    "../images/x" is sanitized by extract() and would otherwise leave a file
+    behind after post-extraction cleanup, and a symlink entry whose sanitized
+    name collides with a regular entry could clobber it or be mistaken for it.
 
     :param zip_file: ZipFile instance
     :param path: project location
     """
 
-    path_root = os.path.realpath(path) + os.sep
-    removed = 0
+    skipped = 0
     for zip_info in zip_file.infolist():
-        if not stat.S_ISLNK(zip_info.external_attr >> 16):
+        if stat.S_ISLNK(zip_info.external_attr >> 16):
+            skipped += 1
             continue
-        member_path = os.path.join(path, zip_info.filename)
-        # The entry name comes from the archive: only delete the extracted
-        # placeholder if it really landed inside the project directory
-        # (extractall sanitizes dangerous names, so it may not have).
-        member_real = os.path.realpath(member_path)
-        if os.path.exists(member_path) and (member_real + os.sep).startswith(path_root):
-            try:
-                os.remove(member_path)
-                removed += 1
-            except OSError as e:
-                log.warning("Cannot remove symlink entry %r: %s", zip_info.filename, e)
-        else:
-            log.warning("Symlink entry %r was not restored", zip_info.filename)
-    if removed:
+        zip_file.extract(zip_info, path)
+    if skipped:
         log.warning(
-            "Symbolic links are no longer restored when importing a project: %d placeholder(s) removed", removed
+            "Symbolic links are no longer restored when importing a project: %d entr%s skipped",
+            skipped,
+            "y" if skipped == 1 else "ies",
         )
 
 
@@ -427,8 +422,7 @@ async def update_snapshots(snapshots_dir, project_path, project_name, project_id
             try:
                 with open(snapshot_path, "rb") as f:
                     with zipfile_zstd.ZipFile(f) as zip_file:
-                        await wait_run_in_executor(zip_file.extractall, tmpdir)
-                        _remove_symlink_entries(zip_file, tmpdir)
+                        await wait_run_in_executor(_extract_members, zip_file, tmpdir)
             except OSError as e:
                 raise ControllerError(f"Cannot open snapshot '{os.path.basename(snapshot)}': {e}")
             except zipfile_zstd.BadZipFile:

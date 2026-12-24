@@ -582,3 +582,41 @@ async def test_import_project_name_and_location(projects_dir, controller):
     with open(zip_path, "rb") as f:
         project = await import_project(controller, str(uuid.uuid4()), f, name="hello", location=str(tmpdir / "test"))
     assert project.name == "hello-1"
+
+
+@pytest.mark.asyncio
+async def test_import_project_sanitized_symlink_entries(tmpdir, controller):
+    """
+    Symlink entries are filtered before extraction: an entry name sanitized by
+    extract() ("../images/x" lands at "images/x") must not leave its placeholder
+    behind, and a symlink entry whose sanitized name collides with a regular
+    entry ("./project.gns3") must not clobber or delete the real member.
+    """
+
+    project_id = str(uuid.uuid4())
+    topology = {
+        "project_id": str(uuid.uuid4()),
+        "name": "test",
+        "auto_open": True,
+        "auto_start": True,
+        "topology": {},
+        "version": "2.0.0",
+    }
+    zip_path = str(tmpdir / "sanitized.zip")
+    with zipfile.ZipFile(zip_path, "w") as z:
+        zip_info = zipfile.ZipInfo("../images/IOS/junk.image")
+        zip_info.create_system = 3
+        zip_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        z.writestr(zip_info, "../../etc/junk-target")
+        zip_info = zipfile.ZipInfo("./project.gns3")
+        zip_info.create_system = 3
+        zip_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        z.writestr(zip_info, "clobber-target")
+        z.writestr("project.gns3", json.dumps(topology))
+
+    with open(zip_path, "rb") as f:
+        project = await import_project(controller, project_id, f)
+
+    assert project.name == "test"
+    assert not os.path.lexists(os.path.join(project.path, "images", "IOS", "junk.image"))
+    assert not os.path.lexists(os.path.join(project.path, "images"))
