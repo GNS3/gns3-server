@@ -456,12 +456,14 @@ musl requirement exists for); replacing it with a musl build is the fix.
 ### Privileged mode
 
 Containers run privileged only when it is still needed. The `privileged`
-template setting is a tri-state: `true` forces privileged mode, `false`
-forces a strict NET_ADMIN-only container with the default seccomp/AppArmor
-profiles, and unset (the default) resolves automatically — privileged only
-for containers that skip init.sh (systemd-based NOS images), otherwise
-NET_ADMIN + SYS_ADMIN. init.sh no longer mounts anything in-container, so
-ordinary images no longer need privileged mode, which closes the
+template setting is a tri-state resolved solely from the explicit field:
+`true` grants all capabilities (host-root equivalent), `false` forces a
+strict NET_ADMIN-only container with the default seccomp/AppArmor profiles,
+and unset (the default) runs on the auto tier: NET_ADMIN + SYS_ADMIN.
+`GNS3_SKIP_INIT` no longer implies privileged — vendor NOS templates must
+declare `privileged: true` explicitly; a SKIP_INIT container whose template
+does not declare the field logs a warning and runs on the auto tier, where
+a NOS needing host-root capabilities fails to boot. This closes the
 container→host filesystem access of GNS3 issue #1944 for the default case.
 
 The auto tier keeps SYS_ADMIN because some daemons raise it at startup (FRR
@@ -491,6 +493,23 @@ authorized keys) is an escalation path no denylist can close. Optionally,
 (semicolon-separated in the configuration file; empty means any host path).
 Sources are compared after symlink resolution, by path components, so a
 symlink under an allowed root cannot escape it.
+
+The auxiliary console (`aux_type` `telnet`/`ssh`) is gated on privileged
+containers the same way. A privileged container is host-root equivalent and
+the aux shell is a `docker exec` from outside that bypasses the image's own
+authentication — no vendor login involved — so an aux console there would
+be a credential-free path to host-root equivalent access. WebSocket access
+to it (`aux/ws`) requires the same `Node.Console` privilege as the main
+console, so enabling the setting instantly turns every existing console
+grant on such a node into host-root equivalent access — no new
+authorization is involved. The node therefore refuses to start unless the
+`[Docker] allow_aux_console_on_privileged_containers` server setting is
+enabled (default off) — the gate is evaluated at node start, before the
+container is started, so a denial leaves nothing running behind the failed
+start. It covers the raw TCP port and the WebSocket entry (`aux/ws`) alike;
+ordinary containers are not affected. Changing the setting takes effect at
+the next node start: it does not stop an auxiliary console that is already
+running.
 
 ### Runtime ownership safety
 
@@ -668,6 +687,7 @@ ordering requirement left to verify when adopting a new NOS image.
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.10 | 2026-12-25 | Privileged mode resolves solely from the explicit `privileged` template field: `GNS3_SKIP_INIT` no longer implies privileged — a SKIP_INIT container without the field runs on the auto tier (NET_ADMIN + SYS_ADMIN, mount(2) seccomp-blocked) and logs a warning pointing at the missing template entry, so vendor NOS templates must declare `privileged: true`. The auxiliary console is denied on privileged containers by default behind the `[Docker] allow_aux_console_on_privileged_containers` server setting — a privileged container is host-root equivalent and the aux shell (a `docker exec` from outside) bypasses the image's own authentication; the gate sits on the aux server itself, covering the raw TCP port and the `aux/ws` WebSocket entry alike. The auxiliary console is also reachable over WebSocket: `GET /v3/projects/{project_id}/nodes/{node_id}/aux/ws` (controller, reusing `Node.Console`) forwarded to `aux/ws` on the Dynamips, QEMU and Docker compute routers — same wire protocol as the main console WebSocket. |
 | 1.9 | 2026-12-21 | Host path binds require an explicit mount mode: `host:container:rw` or `host:container:ro` (both paths absolute). A bare `host:container` pair — previously an implicit read-write bind — is refused, a docker-style option suffix other than `:rw`/`:ro` (`host:container:z`) is refused instead of being silently parsed as a container path, and a plain container path containing a colon (`/data:ro` — previously persisted as a volume literally named `/data:ro`) is refused regardless of the `allow_host_binds` gate. Bind-shaped entries keep the plain "host binds are disabled" refusal when the gate is off. |
 | 1.8 | 2026-12-07 | De-privileging: persistent volumes are bound directly at their real in-container paths and seeded host-side at create time for every Docker node (the `_prepare_volumes` hook moved from the vendor subclass into the base class; `/etc/network` is generated server-side and never seeded). init.sh lost its volume mount loop — nothing in the container calls `mount(2)` anymore — and now only applies each volume's recorded native ownership (`.gns3_perms`, fed via `GNS3_VOLUMES`) before the image entrypoint; images that skip init.sh get the same restore from a one-shot helper container. The `privileged` template setting is a tri-state (true / false / unset = auto): unset runs privileged only for containers that skip init.sh (systemd NOS); plain images run with NET_ADMIN + SYS_ADMIN and the default seccomp/AppArmor profiles (SYS_ADMIN kept for images whose daemons raise it at startup, e.g. FRR zebra; mount(2) stays seccomp-blocked; umount(2) of the container's own mounts stays possible and is accepted — set `privileged=false` for the strict NET_ADMIN-only tier) — closing the container-to-host filesystem access of issue #1944 for the default case. Host path binds (`extra_volumes` entries `host:container[:ro]`) added behind the `[Docker] allow_host_binds` server setting (default off), optionally restricted to the directories listed in `[Docker] host_bind_roots`. Volumes whose in-image path is a symlink (XRd's `/xr-storage/config` → `/xr-storage-shadow/config`) are seeded through the link target, so the bound directory carries the image's content instead of a dangling link crashing `makedirs` at create. |
 | 1.7 | 2026-08-22 | SKIP_INIT volume persistence rebuilt: host-side seeding at create time (`docker create` + `docker cp -a`, marker-gated so saved config is never overwritten) and direct bind mounts at the real in-container paths replace the post-start `docker exec` bridge. Root cause: the exec bridge raced the NOS reading its startup config — SR Linux read `config.json` at ~2–4 s and booted factory whenever concurrent node starts (server restart + project reload) delayed the exec past that point, while single-node stop/start and XRd (systemd touches `/xr-storage` tens of seconds in) never lost the race. New `_prepare_volumes` hook on `DockerVM`; `_fix_permissions` now targets the volume paths directly. |

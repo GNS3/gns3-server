@@ -1560,15 +1560,16 @@ def test_host_bind_roots_config_validation():
 
 
 @pytest.mark.asyncio
-async def test_privileged_unset_means_auto(compute_project, manager):
+async def test_privileged_resolves_solely_from_explicit_field(compute_project, manager):
 
-    # unset privileged resolves automatically: plain init.sh containers run
-    # unprivileged, containers that skip init.sh (systemd NOS) stay privileged
+    # privileged is judged solely from the explicit field: unset means the
+    # auto tier (unprivileged) even for containers that skip init.sh —
+    # GNS3_SKIP_INIT no longer implies privileged
     vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=None)
     assert vm.privileged is None
     assert vm.effective_privileged is False
     vm._gns3_init = False
-    assert vm.effective_privileged is True
+    assert vm.effective_privileged is False
     vm.privileged = True
     assert vm.effective_privileged is True
     vm.privileged = False

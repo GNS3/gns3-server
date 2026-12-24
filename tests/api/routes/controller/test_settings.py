@@ -24,11 +24,25 @@ from fastapi import FastAPI, status
 from httpx import AsyncClient
 
 from gns3server.config import Config
-from gns3server.schemas.controller.settings import SECRET_MASK
+from gns3server.schemas.config import ServerConfig
+from gns3server.schemas.controller.settings import (
+    SECRET_MASK,
+    ControllerSettingsUpdate,
+    DockerSettingsUpdate,
+    DynamipsSettingsUpdate,
+    IOUSettingsUpdate,
+    LDAPSettingsUpdate,
+    QemuSettingsUpdate,
+    ServerSettingsUpdate,
+    SettingsUpdate,
+    VPCSSettingsUpdate,
+    WebWiresharkSettingsUpdate,
+)
 from gns3server.services import auth_service, ldap_service
 from gns3server.services.authentication import DEFAULT_JWT_SECRET_KEY
 
-pytestmark = pytest.mark.asyncio
+# no module-level pytestmark: this file also holds one sync (schema parity)
+# test, so the asyncio mark is scoped to the route test class below
 
 
 @pytest.fixture
@@ -45,7 +59,55 @@ def stable_jwt_secret(config):
     return path
 
 
+# Configuration fields deliberately absent from the PUT /v3/settings update
+# whitelist:
+# - Controller.jwt_secret_key: managed via the secrets directory, the API must
+#   neither expose it nor write it (see the settings schemas module docstring)
+SETTINGS_UPDATE_EXCLUDED_FIELDS = {
+    "Controller": {"jwt_secret_key"},
+}
+
+
+def test_settings_update_models_cover_all_config_fields():
+    """
+    PUT /v3/settings validates each section against a hand-maintained
+    "*SettingsUpdate" whitelist (extra="forbid"), while GET reuses the
+    configuration schema directly. A field added to the configuration schema
+    but forgotten in the update model silently becomes unsettable through
+    the API: visible in GET, rejected by PUT.
+
+    Unannotated like tests/controller/test_update_schemas.py: pydantic
+    model_fields introspection is not mypy-clean on class objects.
+    """
+
+    update_sections = {
+        "Server": ServerSettingsUpdate,
+        "Controller": ControllerSettingsUpdate,
+        "LDAP": LDAPSettingsUpdate,
+        "VPCS": VPCSSettingsUpdate,
+        "Dynamips": DynamipsSettingsUpdate,
+        "IOU": IOUSettingsUpdate,
+        "Qemu": QemuSettingsUpdate,
+        "Docker": DockerSettingsUpdate,
+        "WebWireshark": WebWiresharkSettingsUpdate,
+    }
+    # a section added to the configuration must be writable through the API too
+    assert set(update_sections) == set(SettingsUpdate.model_fields) == set(ServerConfig.model_fields)
+
+    for section, update_model in update_sections.items():
+        expected = set(
+            ServerConfig.model_fields[section].annotation.model_fields
+        ) - SETTINGS_UPDATE_EXCLUDED_FIELDS.get(section, set())
+        assert set(update_model.model_fields) == expected, (
+            f"{section} section: the PUT /v3/settings whitelist diverged from the configuration "
+            f"schema (missing: {sorted(expected - set(update_model.model_fields))}, "
+            f"stale: {sorted(set(update_model.model_fields) - expected)})"
+        )
+
+
 class TestSettingsRoutes:
+    pytestmark = pytest.mark.asyncio
+
     async def test_get_settings(self, app: FastAPI, client: AsyncClient) -> None:
 
         response = await client.get(app.url_path_for("get_server_settings"))
@@ -253,6 +315,34 @@ class TestSettingsRoutes:
 
         # unknown Docker options are rejected at request validation
         response = await client.put(app.url_path_for("update_server_settings"), json={"Docker": {"frobnicate": True}})
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    async def test_put_settings_server_kernel_datapath(
+        self, app: FastAPI, client: AsyncClient, config: Config, stable_jwt_secret: str
+    ) -> None:
+
+        # the kernel datapath settings are read per-link at wiring time
+        # (udp_link): they hot-apply, no restart is required
+        response = await client.put(
+            app.url_path_for("update_server_settings"),
+            json={"Server": {"enable_kernel_datapath": False, "vxlan_dstport": 4790}},
+        )
+        assert response.status_code == status.HTTP_200_OK
+        body = response.json()
+        assert body["Server"]["enable_kernel_datapath"] is False
+        assert body["Server"]["vxlan_dstport"] == 4790
+        assert "Server.enable_kernel_datapath" not in body["restart_required"]
+        assert "Server.vxlan_dstport" not in body["restart_required"]
+
+        parsed = configparser.ConfigParser()
+        parsed.read(config._main_config_file)
+        assert parsed["Server"]["enable_kernel_datapath"] == "False"
+        assert parsed["Server"]["vxlan_dstport"] == "4790"
+
+        # out-of-range port rejected at request validation
+        response = await client.put(
+            app.url_path_for("update_server_settings"), json={"Server": {"vxlan_dstport": 70000}}
+        )
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     async def test_put_settings_jwt_secret_key_rejected(

@@ -218,9 +218,13 @@ class DockerSettings(BaseModel):
     )
     allow_aux_console_on_privileged_containers: bool = Field(
         False,
-        description="Allow the auxiliary console on privileged containers (explicitly configured, or "
-        "auto-resolved for containers that skip GNS3 init.sh). A privileged container is host-root "
-        "equivalent and the aux shell bypasses the image's own authentication, so this is denied by default",
+        description="Allow the auxiliary console on privileged containers. A privileged container is "
+        "host-root equivalent and the aux shell bypasses the image's own authentication: any user with "
+        "the Node.Console privilege on that node reaches the compute host with root-equivalent "
+        "permissions without authenticating to the image. Intended for single-administrator "
+        "installations only; on shared servers this is a cross-user privilege escalation path. "
+        "Denied by default; changing it takes effect at the next node start, an already-running "
+        "auxiliary console is not stopped",
     )
 
     @field_validator("host_bind_roots", mode="before")

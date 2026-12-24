@@ -69,7 +69,15 @@ async def manager(port_manager):
     return m
 
 
-def _make_vm(compute_project, manager, environment=None, console_type="docker_exec", extra_volumes=None, adapters=4):
+def _make_vm(
+    compute_project,
+    manager,
+    environment=None,
+    console_type="docker_exec",
+    extra_volumes=None,
+    adapters=4,
+    privileged=None,
+):
     """Build a VendorDockerVM with a fake cid (no create() called)."""
     vm = VendorDockerVM(
         "srlinux-1",
@@ -81,6 +89,7 @@ def _make_vm(compute_project, manager, environment=None, console_type="docker_ex
         environment=environment,
         extra_volumes=extra_volumes or [],
         adapters=adapters,
+        privileged=privileged,
     )
     vm._cid = "e90e34656842"
     # Interface monitoring belongs to DockerVM and is covered by its focused
@@ -1162,8 +1171,29 @@ async def test_unix_socket_nio_rejects_kernel_datapath_link(compute_project, man
 
 @pytest.mark.asyncio
 async def test_aux_console_denied_on_skip_init_container(compute_project, manager):
-    """GNS3_SKIP_INIT=1 containers auto-resolve to privileged: the aux gate must fire."""
-    vm = _make_vm(compute_project, manager, environment="GNS3_SKIP_INIT=1")
+    """A SKIP_INIT container with explicit privileged=true hits the aux gate."""
+    vm = _make_vm(compute_project, manager, environment="GNS3_SKIP_INIT=1", privileged=True)
     assert vm.effective_privileged is True
-    with pytest.raises(DockerError, match="privileged containers"):
-        await vm._start_aux()
+    vm.aux_type = "telnet"
+    vm.manager.install_resources = AsyncioMagicMock()
+    vm._get_container_state = AsyncioMagicMock(return_value="stopped")
+    vm._start_ubridge = AsyncioMagicMock()
+    vm._add_ubridge_connection = AsyncioMagicMock()
+    vm._start_console = AsyncioMagicMock()
+    with asyncio_patch("gns3server.compute.docker.Docker.query"):
+        with pytest.raises(DockerError, match="privileged containers"):
+            await vm.start()
+
+
+def test_skip_init_without_privileged_runs_unprivileged_and_warns(compute_project, manager, caplog):
+    """GNS3_SKIP_INIT no longer implies privileged: the container runs on the
+    auto tier and a warning points at the missing template field."""
+    vm = _make_vm(compute_project, manager, environment="GNS3_SKIP_INIT=1")
+    assert vm.effective_privileged is False
+    assert any("does not declare privileged=true" in record.message for record in caplog.records)
+
+
+def test_skip_init_with_privileged_no_warning(compute_project, manager, caplog):
+    """An explicitly privileged SKIP_INIT container must not trigger the warning."""
+    _make_vm(compute_project, manager, environment="GNS3_SKIP_INIT=1", privileged=True)
+    assert not [r for r in caplog.records if "does not declare privileged=true" in r.message]
