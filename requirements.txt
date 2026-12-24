@@ -29,7 +29,7 @@ prompt-toolkit>=3.0.52,<4
 asyncssh>=2.24.2,<3
 typing-extensions>=4.16.0
 requests>=2.34.2
-urllib3>=2.8.0
+urllib3>=2.8.1
 
 # ==============================================================================
 # File type detection
