@@ -1847,6 +1847,23 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             await self._start_interface_monitor()
             return
         else:
+            if (
+                self.aux_type != "none"
+                and self.effective_privileged
+                and not Config.instance().settings.Docker.allow_aux_console_on_privileged_containers
+            ):
+                # A privileged container is host-root equivalent and the aux shell bypasses the
+                # image's own authentication (it is a docker exec from outside, gated by no vendor
+                # login), so the aux server must not start without an explicit operator opt-in.
+                # Checked before the container is started: a denial must not leave a running
+                # container behind the failed start, and enabling the setting afterwards makes
+                # the next start a full one (the running-state fast path never starts aux).
+                raise DockerError(
+                    "Auxiliary console is not allowed on privileged containers: set "
+                    "allow_aux_console_on_privileged_containers = true in the [Docker] section of "
+                    "gns3_server.conf to enable it"
+                )
+
             if self._console_type == "vnc" and not self._vnc_process:
                 # restart the vnc process in case it had previously crashed, on
                 # the display the container was created with; the socket left by

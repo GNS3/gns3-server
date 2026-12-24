@@ -1158,3 +1158,12 @@ async def test_unix_socket_nio_rejects_kernel_datapath_link(compute_project, man
     nio = manager.create_nio({"type": "nio_bridge", "bridge": "gns3a1b2c3d4e5f"})
     with pytest.raises(DockerError, match="kernel-datapath"):
         await vm._add_ubridge_connection(nio, 0)
+
+
+@pytest.mark.asyncio
+async def test_aux_console_denied_on_skip_init_container(compute_project, manager):
+    """GNS3_SKIP_INIT=1 containers auto-resolve to privileged: the aux gate must fire."""
+    vm = _make_vm(compute_project, manager, environment="GNS3_SKIP_INIT=1")
+    assert vm.effective_privileged is True
+    with pytest.raises(DockerError, match="privileged containers"):
+        await vm._start_aux()

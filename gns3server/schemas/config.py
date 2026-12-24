@@ -216,6 +216,12 @@ class DockerSettings(BaseModel):
         description="When allow_host_binds is enabled, restrict host bind sources to these directories "
         "(empty means any host path may be bound); semicolon-separated in the configuration file",
     )
+    allow_aux_console_on_privileged_containers: bool = Field(
+        False,
+        description="Allow the auxiliary console on privileged containers (explicitly configured, or "
+        "auto-resolved for containers that skip GNS3 init.sh). A privileged container is host-root "
+        "equivalent and the aux shell bypasses the image's own authentication, so this is denied by default",
+    )
 
     @field_validator("host_bind_roots", mode="before")
     @classmethod
