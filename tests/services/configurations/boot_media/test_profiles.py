@@ -55,6 +55,7 @@ def test_registry_lists_the_supported_profiles():
         "cisco-nxosv9k",
         "cisco-viptela",
         "juniper-vsrx",
+        "mikrotik-chr",
         "paloalto-panos",
     }
     assert all(profile.id == key for key, profile in PROFILES.items())
@@ -69,6 +70,7 @@ def test_registry_lists_the_supported_profiles():
         "cisco-nxosv9k": "cisco_nxos",
         "cisco-viptela": "cisco_viptela",
         "juniper-vsrx": "juniper_junos",
+        "mikrotik-chr": "mikrotik_chr",
         "paloalto-panos": "paloalto_panos",
     }
     assert all(
@@ -124,6 +126,15 @@ def test_ios_xe_profiles_store_the_text_unchanged_as_iosxe_config(profile_id, te
     assert profile.volume_label == "GNS3_BOOT"
     assert profile.media == "cdrom"
     assert profile.device_types == ("cisco_ios",)
+
+
+def test_mikrotik_chr_starts_a_full_export_without_the_factory_dhcp_client():
+    profile = get_profile("mikrotik-chr")
+    export = "# 2026-12-23 21:52:22 by RouterOS 7.24.6\r\n/ip dhcp-client add interface=ether1 name=client1\r\n"
+    assert profile.files(export, CONTEXT) == {
+        "autorun.scr": b"/ip dhcp-client remove [find]\n" + export.replace("\r\n", "\n").encode()
+    }
+    assert profile.files("/system identity set name=R1", CONTEXT) == {"autorun.scr": b"/system identity set name=R1\n"}
 
 
 def test_asav_stores_the_text_unchanged_as_day0_config_and_boots_an_erased_disk():

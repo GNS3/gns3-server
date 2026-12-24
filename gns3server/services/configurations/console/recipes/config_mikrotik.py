@@ -1,4 +1,4 @@
-"""Console recipe for MikroTik RouterOS."""
+"""Console recipe for MikroTik CHR."""
 
 import re
 

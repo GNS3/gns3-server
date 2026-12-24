@@ -193,7 +193,7 @@ STARTUP_PREPARE_ERRORS = {
     "boot_media_build_failed": "The startup boot media could not be built.",
     "boot_media_too_large": "The startup configuration is too large for the startup boot media.",
     "configuration_factory_reset_failed": "The node's disk could not be returned to its factory state for the startup boot media.",
-    "configuration_topology_unsupported": "This node cannot be prepared for its startup boot media: ASAv needs KVM, at least 2048 MB RAM and a virtio disk; vEOS needs one linked-clone disk holding its flash.",
+    "configuration_topology_unsupported": "This node cannot be prepared for its startup boot media: ASAv needs KVM, at least 2048 MB RAM and a virtio disk; vEOS needs one linked-clone disk holding its flash; MikroTik CHR needs one linked-clone disk that never booted.",
     "configuration_media_slot_unavailable": "Free a compatible QEMU drive slot before using startup boot media.",
 }
 

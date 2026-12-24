@@ -14,6 +14,7 @@ from . import (
     cisco_nxosv9k,
     cisco_viptela,
     juniper_vsrx,
+    mikrotik_chr,
     paloalto_panos,
 )
 
@@ -30,6 +31,7 @@ PROFILES: dict[str, BootMediaProfile] = {
         cisco_nxosv9k.PROFILE,
         cisco_viptela.PROFILE,
         juniper_vsrx.PROFILE,
+        mikrotik_chr.PROFILE,
         paloalto_panos.PROFILE,
     )
 }

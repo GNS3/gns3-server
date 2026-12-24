@@ -1,6 +1,6 @@
 """Boot media profiles that change the node's own disk before it boots (``prepare_disk``).
 
-vEOS writes the startup configuration into the flash filesystem; ASAv erases the saved startup through a
+vEOS and MikroTik CHR write the startup configuration into the filesystem of the disk; ASAv erases the saved startup through a
 temporary guest. Profiles that only produce media files are covered by ``test_profiles.py``.
 """
 
@@ -18,6 +18,7 @@ from gns3server.services.configurations.boot_media import disk_editor
 from gns3server.services.configurations.boot_media.media_profile import MediaContext
 from gns3server.services.configurations.boot_media.profiles import arista_veos as veos
 from gns3server.services.configurations.boot_media.profiles import cisco_asav as asav
+from gns3server.services.configurations.boot_media.profiles import mikrotik_chr as chr_profile
 from gns3server.services.configurations.shared.errors import ConfigurationError
 
 # ----------------------------------------------------------------------------
@@ -282,6 +283,52 @@ async def test_a_working_directory_with_a_question_mark_is_refused_not_misread_b
 
 def test_every_tool_runs_with_the_time_limit_of_the_hook_not_the_media_build_default():
     assert 60 < disk_editor.TOOL_SECONDS < veos.PROFILE.stage_seconds
+
+
+# ----------------------------------------------------------------------------
+# MikroTik CHR: the first-boot script of a small synthetic image (two ext4 partitions)
+# ----------------------------------------------------------------------------
+
+
+def make_chr(tmp_path, suffix, used=False):
+    """A CHR disk as MikroTik ships it (raw), or converted to qcow2; ``used``: it booted, so its script is gone."""
+    base, offsets = make_base(tmp_path, [0x83, 0x83])
+    raw = tmp_path / "flash.raw"
+    debugfs(raw, offsets[1], "mkdir /rw", write=True)
+    if not used:
+        (tmp_path / "stock").write_bytes(b"\n")
+        debugfs(raw, offsets[1], f"write {tmp_path / 'stock'} /rw/autorun.scr", write=True)
+    if suffix == "img":
+        return raw.rename(tmp_path / "chr.img"), offsets
+    run("qemu-img", "convert", "-f", "raw", "-O", "qcow2", str(raw), str(base))
+    return base, offsets
+
+
+async def prepare_chr(tmp_path, base):
+    files = chr_profile.PROFILE.files("/system identity set name=R1", MediaContext(node_id="n"))
+    return await chr_profile.script_disk(veos_node(base), files, Path(tempfile.mkdtemp(dir=tmp_path)))
+
+
+@needs_tools
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["img", "qcow2"])
+async def test_the_chr_script_is_written_into_the_routeros_partition(tmp_path, suffix):
+    base, offsets = make_chr(tmp_path, suffix)
+    before = base.read_bytes()
+    chr_profile.PROFILE.check_disk(veos_node(base))
+    overlay = await prepare_chr(tmp_path, base)
+    assert base.read_bytes() == before
+    raw = edited_flash(tmp_path, overlay)
+    assert debugfs(raw, offsets[1], "cat /rw/autorun.scr") == b"/system identity set name=R1\n"
+    assert "rw" not in listing(raw, offsets[0])
+
+
+@needs_tools
+@pytest.mark.asyncio
+async def test_a_chr_image_that_already_booted_is_refused(tmp_path):
+    base, _ = make_chr(tmp_path, "img", used=True)
+    with pytest.raises(ConfigurationError, match="configuration_topology_unsupported"):
+        await prepare_chr(tmp_path, base)
 
 
 # ----------------------------------------------------------------------------

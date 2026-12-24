@@ -138,7 +138,7 @@ def merge_partition(original, partition, offset):
                 position += len(block)
 
 
-async def write_overlay(qemu_img, base, original, partition, offset, destination, workdir):
+async def write_overlay(qemu_img, base, original, partition, offset, destination, workdir, base_format="qcow2"):
     """A qcow2 overlay of the base image that holds the edited partition, writing only the blocks that changed."""
     ranges = await run_file_io(changed_ranges, original, partition, offset)
     # From here ``original`` is the edited disk: the whole-disk conversion and the final comparison need it.
@@ -155,13 +155,15 @@ async def write_overlay(qemu_img, base, original, partition, offset, destination
             "-B",
             str(base),
             "-F",
-            "qcow2",
+            base_format,
             str(original),
             str(destination),
         ]
         await tool([qemu_img, *arguments], workdir)
     else:
-        await tool([qemu_img, "create", "-q", "-f", "qcow2", "-b", str(base), "-F", "qcow2", str(destination)], workdir)
+        await tool(
+            [qemu_img, "create", "-q", "-f", "qcow2", "-b", str(base), "-F", base_format, str(destination)], workdir
+        )
         commands = []
         with partition.open("rb") as stream:
             for index, (position, length) in enumerate(ranges):
