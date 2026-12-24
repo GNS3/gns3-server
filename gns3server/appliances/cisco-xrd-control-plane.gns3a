@@ -17,6 +17,7 @@
     "default_username": "admin",
     "default_password": "cisco",
     "netmiko_device_type": "cisco_xr_telnet",
+    "config_platform": "cisco_xr",
     "settings": [
         {
             "name": "Default template settings",

@@ -10,6 +10,7 @@
     "product_url": "https://developer.cisco.com/modeling-labs/",
     "registry_version": 4,
     "netmiko_device_type": "cisco_ios_telnet",
+    "config_platform": "cisco_ios",
     "status": "stable",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",

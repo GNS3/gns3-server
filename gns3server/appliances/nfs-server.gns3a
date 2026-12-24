@@ -1,0 +1,32 @@
+{
+    "appliance_id": "0b54b6c6-94e8-4856-a4db-2366d1929ec2",
+    "name": "NFS Server",
+    "category": "guest",
+    "description": "Kernel-based NFSv3/NFSv4 server used in GNS3 development and testing, mainly as the GNS3 images service. It shares its NFS_EXPORT_PATH directory read-write by default and is fully configured through NFS_* environment variables. To serve host directories such as the GNS3 images directory, bind a host directory at a free container path and point NFS_EXPORT_PATH at it (requires allow_host_binds on the server). Requires a privileged container and the nfsd kernel module on the host.",
+    "vendor_name": "GNS3 Team",
+    "vendor_url": "https://gns3.com",
+    "vendor_logo_url": "https://raw.githubusercontent.com/GNS3/gns3-registry/master/vendor-logos/GNS3.png",
+    "documentation_url": "https://github.com/GNS3/gns3-registry/tree/master/docker/nfs-server",
+    "product_name": "NFS Server",
+    "registry_version": 9,
+    "status": "experimental",
+    "availability": "free",
+    "maintainer": "GNS3 Team",
+    "maintainer_email": "developers@gns3.net",
+    "symbol": ":/symbols/server.svg",
+    "usage": "A kernel-based NFSv3/NFSv4 server, used in GNS3 development and testing mainly as the GNS3 images service. The default export (the `NFS_EXPORT_PATH` directory, `/export` by default) is an empty scratch share on a GNS3-persisted volume.\n\n**Serving host files**: bind a host directory at a free container path and point `NFS_EXPORT_PATH` at it (requires host binds to be enabled on the GNS3 server, `allow_host_binds` in the `[Docker]` section of its config). Read-only example:\n\n    /home/user/data:/nfs:ro     (Additional volumes)\n    NFS_EXPORT_PATH=/nfs        (environment)\n    NFS_EXPORT_FLAGS=ro,sync,no_subtree_check\n\nFor a read-write share, write the volume entry without a suffix (`/home/user/data:/nfs`) on current GNS3 releases; servers that require an explicit mount mode accept `/home/user/data:/nfs:rw`.\n\nDo NOT bind onto `/export` itself or any path under it: the image declares it as a volume, GNS3 mounts it persistently, and the server refuses a second mount at the same target. The same applies to `/gns3`, `/gns3volumes`, `/etc/network` and paths covered by plain extra_volumes entries. Keep `NFS_EXPORT_FLAGS` consistent with the bind mode (a read-only bind cannot back a read-write export).\n\n**Several host directories**: bind each host directory at its own free container path and export those paths - the main one via `NFS_EXPORT_PATH`, the rest verbatim via `NFS_EXTRA_EXPORTS` (newline-separated):\n\n    /host/a:/nfs/a:ro            (Additional volumes)\n    /host/b:/nfs/b:rw\n    NFS_EXPORT_PATH=/nfs/a       (environment)\n    NFS_EXTRA_EXPORTS=/nfs/b *(rw)\n\nAn export path must itself be a bind target or sit under one: a mere parent of the binds (e.g. `/nfs` here) lies on the container overlayfs and is not exportable. Every bind target sits on a real filesystem and is exportable, as are subdirectories of a bind. NFS exports directories, not files: include loose files by binding the directory that contains them.\n\n**Mounting from a client**\n\n```bash\n# NFSv3\nmount -t nfs -o vers=3 <container-ip>:/nfs /mnt\n# NFSv4 - the main export is the v4 root\nmount -t nfs4 <container-ip>:/ /mnt\n```\n\nThe container console prints the same instructions, the exports list and the NFSv3 port numbers.\n\n**Settings (environment variables)**\n\n- `NFS_EXPORT_PATH` - directory to export (default `/export`)\n- `NFS_EXPORT_CLIENTS` - client pattern allowed to mount the export (default `*`, any client)\n- `NFS_EXPORT_FLAGS` - export options (default `rw,sync,no_subtree_check,no_root_squash`, `fsid=0` is added for NFSv4 unless you set your own)\n- `NFS_VERSIONS` - NFS versions to serve, comma separated (default `3,4`; versions not supported by the host kernel are skipped automatically, e.g. NFSv2 on recent kernels)\n- `NFS_THREADS` - number of kernel nfsd threads (default `8`)\n- `NFS_MOUNTD_PORT` - fixed mountd port for NFSv3 (default `20048`)\n- `NFS_STATD_PORT` - fixed statd port for NFSv3 (default `662`)\n- `NFS_EXTRA_EXPORTS` - extra verbatim `/etc/exports` lines, e.g. `/nfs/pub 10.0.0.0/8(ro)`; the directories must exist and sit on an exportable filesystem (subdirectories of a bind do). Over NFSv4 they inherit the root export flags; enforce per-client flags over NFSv3\n\n**Requirements**: the node runs privileged (already set in the template) and the host kernel must provide the `nfsd` module. The container root filesystem is overlayfs, which the kernel nfsd cannot export: without a host bind the appliance serves the empty scratch share, and the console reports a clear error if the export path is not exportable.\n\nThe variables are named `NFS_*` on purpose: entries with the `GNS3_` prefix are consumed by the GNS3 server itself and never reach the container.",
+    "settings": [
+        {
+            "name": "Default template settings",
+            "default": true,
+            "template_type": "docker",
+            "template_properties": {
+                "adapters": 1,
+                "image": "gns3/nfs-server:latest",
+                "console_type": "telnet",
+                "environment": "TERM=xterm\nNFS_VERSIONS=3,4\nNFS_EXPORT_PATH=/export\nNFS_EXPORT_CLIENTS=*\nNFS_EXPORT_FLAGS=rw,sync,no_subtree_check,no_root_squash",
+                "privileged": true
+            }
+        }
+    ]
+}
