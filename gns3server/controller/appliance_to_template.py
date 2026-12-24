@@ -18,6 +18,7 @@
 
 import logging
 
+from gns3server.schemas.configurations import config_platform_error, normalize_device_type
 from gns3server.utils.template_device_types import unsupported_template_device_type_error
 
 from .controller_error import ControllerError
@@ -137,7 +138,19 @@ class ApplianceToTemplate:
             new_template["template_type"] = "docker"
             self._add_docker_config(new_template, appliance_config)
 
+        self._add_config_platform(new_template, appliance_config)
         return new_template
+
+    @staticmethod
+    def _add_config_platform(new_template, appliance_config):
+        """Keep the configuration platform; like the device type, a bad one never fails an installation."""
+
+        platform = normalize_device_type(appliance_config.get("config_platform"))
+        error = config_platform_error(new_template.get("template_type"), platform)
+        if error:
+            log.warning("Ignoring appliance '%s' configuration platform: %s", appliance_config.get("name"), error)
+        elif platform:
+            new_template["config_platform"] = platform
 
     def _add_qemu_config(self, new_config, appliance_config, version):
 
@@ -239,6 +252,7 @@ class ApplianceToTemplate:
 
         if appliance_config.get("netmiko_device_type"):
             new_template["netmiko_device_type"] = appliance_config["netmiko_device_type"]
+        self._add_config_platform(new_template, appliance_config)
 
         appliance_metadata = self._build_appliance_metadata(appliance_config, version)
         if appliance_metadata:

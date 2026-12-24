@@ -58,7 +58,7 @@ def patches(monkeypatch, captures):
     """Serve the replay and the read-back from one console entry point."""
     replays = []
 
-    async def console(node, credentials, *, device_type="cisco_ios_telnet", deadline=25, backup=False, **rest):
+    async def console(node, credentials, *, device_type="cisco_ios", deadline=25, backup=False, **rest):
         if rest.get("content") is not None:
             replays.append({"content": rest["content"], "wait_ready": rest.get("wait_ready")})
             return b"applied\n"
@@ -128,7 +128,7 @@ async def test_platforms_without_a_comparable_capture_are_not_verified(monkeypat
     replays = patches(monkeypatch, [])
     uploaded = "# 2026-11-16 by RouterOS 6.46.5\n/system identity set name=r1\n/ip dns set servers=1.1.1.1\n"
     await ConfigurationService(node, Engine.qemu).apply(
-        ApplyOptions(device_type="mikrotik_routeros", content=uploaded, wait_ready=True)
+        ApplyOptions(device_type="mikrotik_chr", content=uploaded, wait_ready=True)
     )
     assert len(replays) == 1
 

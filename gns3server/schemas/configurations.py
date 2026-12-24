@@ -3,18 +3,18 @@
 import base64
 import binascii
 from enum import StrEnum
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 ConsoleDeviceType = Literal[
-    "cisco_ios_telnet",
+    "cisco_ios",
     "cisco_nxos",
     "cisco_asa",
     "cisco_xr",
     "cisco_viptela",
-    "mikrotik_routeros",
+    "mikrotik_chr",
     "paloalto_panos",
     "arista_eos",
     "juniper_junos",
@@ -30,17 +30,19 @@ def normalize_device_type(value):
     #
     # ASAv and Catalyst 8000v/CSR run the ASA and IOS-XE CLIs. Netmiko names
     # them cisco_asa(_ssh) and cisco_xe(_ssh/_telnet), so they reuse those
-    # existing recipes instead of needing recipes of their own.
+    # existing recipes instead of needing recipes of their own. cisco_ios_telnet and
+    # mikrotik_routeros are also the names 3.1.0a8 saved in projects and archives.
     aliases = {
-        "cisco_ios": "cisco_ios_telnet",
-        "cisco_xe": "cisco_ios_telnet",
-        "cisco_xe_ssh": "cisco_ios_telnet",
-        "cisco_xe_telnet": "cisco_ios_telnet",
+        "cisco_ios_telnet": "cisco_ios",
+        "cisco_xe": "cisco_ios",
+        "cisco_xe_ssh": "cisco_ios",
+        "cisco_xe_telnet": "cisco_ios",
         "cisco_nxos_telnet": "cisco_nxos",
         "cisco_asa_telnet": "cisco_asa",
         "cisco_asa_ssh": "cisco_asa",
         "cisco_xr_telnet": "cisco_xr",
-        "mikrotik_routeros_telnet": "mikrotik_routeros",
+        "mikrotik_routeros": "mikrotik_chr",
+        "mikrotik_routeros_telnet": "mikrotik_chr",
         "cisco_viptela_telnet": "cisco_viptela",
         "paloalto_panos_telnet": "paloalto_panos",
         "arista_eos_telnet": "arista_eos",
@@ -58,15 +60,48 @@ def compatible_device_type(node_type, device_type):
     if node_type == "vpcs":
         return device_type == "vpcs"
     if node_type in ("dynamips", "iou"):
-        return device_type == "cisco_ios_telnet"
+        return device_type == "cisco_ios"
     if node_type == "qemu":
         return device_type in CONSOLE_DEVICE_TYPES
     return node_type == "docker" and (device_type in CONSOLE_DEVICE_TYPES or device_type in DOCKER_FILE_DEVICE_TYPES)
 
 
-def docker_network_file(netmiko_device_type):
-    """True when a plain Docker node's startup is its ``/etc/network/interfaces`` (no console recipe declared)."""
-    return normalize_device_type(netmiko_device_type) in (None, "", "linux", "linux_telnet")
+# The ``config_platform`` of a template or node: what configuration management treats it as. Empty means automatic
+# for Docker (FRR by image, the network file otherwise) and none for QEMU; the other engines need no value.
+ConfigPlatform = Annotated[
+    ConsoleDeviceType | Literal["linux_interfaces", "frr"], BeforeValidator(normalize_device_type)
+]
+
+CONFIG_PLATFORMS = {
+    "qemu": CONSOLE_DEVICE_TYPES,
+    "docker": CONSOLE_DEVICE_TYPES | set(DOCKER_FILE_DEVICE_TYPES),
+}
+
+
+class NodeConfiguration(BaseModel):
+    """How configuration management handles a node, resolved from its type, platform, image and boot media profile."""
+
+    platform: str | None = Field(description="Platform of the node, null when it has none")
+    delivery: Literal["native", "media", "console"] = Field(
+        description="How a startup configuration reaches the node: a file, boot media or its console"
+    )
+
+
+def config_platform_error(node_type, platform):
+    """Why a node or template of this type cannot have this configuration platform, '' when it can."""
+    if not platform or platform in CONFIG_PLATFORMS.get(node_type, ()):
+        return ""
+    return f"Configuration platform '{platform}' cannot be used on a {node_type} node"
+
+
+def convert_netmiko_device_type(node_type, device_type):
+    """The ``config_platform`` of data saved before that field existed; None when the value has no equivalent.
+
+    Used once per template, node or appliance. Configuration management itself never reads the Netmiko device type.
+    """
+    legacy = {"gns3_frr_telnet": "frr", "linux": "linux_interfaces", "linux_telnet": "linux_interfaces"}
+    platform = legacy.get(device_type) or normalize_device_type(device_type)
+    return platform if platform in CONFIG_PLATFORMS.get(node_type, ()) else None
 
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -338,7 +373,7 @@ class ArchiveNode(ContractModel):
     node_id: UUID
     node_name: str = Field(default="", max_length=128)
     node_type: str = Field(default="", max_length=40)
-    device_type: str = Field(min_length=1, max_length=64)
+    device_type: Annotated[str, BeforeValidator(normalize_device_type)] = Field(min_length=1, max_length=64)
     enabled: bool = Field(default=False, strict=True)
     # An empty entry is a legal set member: it keeps membership metadata
     # without transferring content.

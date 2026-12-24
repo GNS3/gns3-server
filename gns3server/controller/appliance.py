@@ -18,6 +18,8 @@
 import copy
 import logging
 
+from gns3server.schemas.configurations import convert_netmiko_device_type
+
 log = logging.getLogger(__name__)
 
 
@@ -89,6 +91,18 @@ class Appliance:
             return "docker"
         else:
             return "qemu"
+
+    def convert_device_type(self):
+        """
+        Set the configuration platform of an appliance file written before that field existed, from the
+        Netmiko device type (or its older tag). Call it once the appliance data has been validated.
+        """
+
+        if "config_platform" in self._data:
+            return
+        tags = [tag for tag in self._data.get("tags") or [] if tag.startswith("device_type:")]
+        declared = self._data.get("netmiko_device_type") or (tags[0].split(":", 1)[1].strip() if tags else None)
+        self._data["config_platform"] = convert_netmiko_device_type(self.type, declared)
 
     def asdict(self):
         """

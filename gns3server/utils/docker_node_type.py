@@ -13,6 +13,18 @@ def docker_node_kind(console_type, environment):
     return "standard"
 
 
+def skips_init(console_type, environment):
+    """A vendor container that runs without GNS3's ``init.sh``, which is what applies the Linux network file."""
+    if docker_node_kind(console_type, environment) != "vendor":
+        return False
+    values = [
+        line.split("=", 1)[1]
+        for line in map(lambda line: line.strip().rstrip(","), (environment or "").splitlines())
+        if line.startswith("GNS3_SKIP_INIT=")
+    ]
+    return bool(values) and values[-1].strip().lower() in ("1", "true", "yes")
+
+
 # The saved routing configuration of an FRRouting container, in its persisted ``/etc/frr`` volume, and the file
 # a startup configuration is staged in until init.sh installs it (after the volume was seeded from the image).
 FRR_VOLUME = "/etc/frr"

@@ -177,9 +177,9 @@ PUBLIC_ERRORS = JOB_FAILURES | CONTROLLER_ERRORS | WIPE_ERRORS | ARCHIVE_ERRORS 
 
 # User-facing explanations for startup configuration preparation failures.
 STARTUP_PREPARE_ERRORS = {
-    "device_type_required": "Choose the node's Netmiko device type in its settings before using a saved startup configuration.",
-    "device_type_unsupported": "The node's Netmiko device type has no console recipe, so its startup configuration cannot be applied.",
-    "configuration_profile_mismatch": "The node's Netmiko device type does not match the device type of its saved startup configuration.",
+    "device_type_required": "Choose the node's configuration platform in its settings before using a saved startup configuration.",
+    "device_type_unsupported": "The node's configuration platform has no console recipe, so its startup configuration cannot be applied.",
+    "configuration_profile_mismatch": "The node's configuration platform does not match the device type of its saved startup configuration.",
     "configuration_restore_console_required": "Startup configuration is applied through the node's console. Set its console type to Telnet or SSH.",
     "configuration_apply_unsupported": "This device's startup configuration cannot be applied through the console. Select a startup boot media profile for the node, or disable its startup entry.",
     "configuration_frr_volume_required": "This FRR container does not keep /etc/frr. Add /etc/frr to the node's additional persistent directories.",

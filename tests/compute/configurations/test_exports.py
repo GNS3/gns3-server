@@ -259,7 +259,7 @@ async def test_qemu_requires_device_type_and_never_exports_config_disk(tmp_path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("driver", ["cisco_ios_telnet", "cisco_nxos", "cisco_asa", "cisco_xr"])
+@pytest.mark.parametrize("driver", ["cisco_ios", "cisco_nxos", "cisco_asa", "cisco_xr"])
 async def test_qemu_export_uses_shared_console_reader(tmp_path, monkeypatch, driver):
     node = export_node(tmp_path, status="started")
     reader = AsyncMock(return_value=b"version 15.9\nhostname live\nend\n")
@@ -273,7 +273,7 @@ async def test_qemu_export_uses_shared_console_reader(tmp_path, monkeypatch, dri
 
 
 def test_export_options_canonicalize_a_console_driver_alias():
-    assert ExportOptions(device_type="cisco_ios").device_type == "cisco_ios_telnet"
+    assert ExportOptions(device_type="cisco_ios").device_type == "cisco_ios"
 
 
 @pytest.mark.parametrize("driver", ["linux", "cisco_ios;reload", "", {"command": "reload"}])

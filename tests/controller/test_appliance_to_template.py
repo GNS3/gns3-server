@@ -132,6 +132,12 @@ def test_unsupported_netmiko_device_type_dropped():
     template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
     assert not template.get("netmiko_device_type")
 
+    # A platform the automation tools have no driver for still reaches configuration management.
+    appliance = dict(VYOS_V8, netmiko_device_type="cisco_asa", config_platform="cisco_asa")
+    template = ApplianceToTemplate().new_template(appliance, VYOS_V8["versions"][1], "local")
+    assert not template.get("netmiko_device_type")
+    assert template["config_platform"] == "cisco_asa"
+
 
 def test_v8_netmiko_device_type_validates():
     model = ApplianceModel.model_validate(dict(VYOS_V8, netmiko_device_type="vyos_ssh"))

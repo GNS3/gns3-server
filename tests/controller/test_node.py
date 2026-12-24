@@ -255,6 +255,7 @@ def test_json(node, compute):
         "custom_adapters": [],
         "console_auto_start": False,
         "netmiko_device_type": None,
+        "config_platform": None,
         "default_username": None,
         "default_password": None,
         "ports": [
@@ -269,6 +270,7 @@ def test_json(node, compute):
         ],
         "missing_image": False,
         "missing_images": [],
+        "configuration": {"platform": "vpcs", "delivery": "native"},
     }
 
     assert node.asdict(topology_dump=True) == {
@@ -297,6 +299,7 @@ def test_json(node, compute):
         "tags": [],
         "console_auto_start": False,
         "netmiko_device_type": None,
+        "config_platform": None,
         "default_username": None,
         "default_password": None,
     }
@@ -1061,7 +1064,7 @@ async def test_resume_does_not_reapply_startup_configuration(node, compute):
     "code, message",
     [
         ("invalid_startup_configurations", "Cannot prepare startup configuration"),
-        ("device_type_required", "Choose the node's Netmiko device type"),
+        ("device_type_required", "Choose the node's configuration platform"),
         ("device_type_unsupported", "has no console recipe"),
         ("configuration_profile_mismatch", "does not match"),
         ("configuration_restore_console_required", "Telnet or SSH"),
@@ -1522,22 +1525,22 @@ async def test_port_link_survives_port_rebuild(node):
 
 
 @pytest.mark.parametrize(
-    ("netmiko", "profile", "fits"),
+    ("platform", "profile", "fits"),
     [
-        ("cisco_xe", "cisco-c8000v-autonomous", True),
+        ("cisco_ios", "cisco-c8000v-autonomous", True),
         ("cisco_ios", "cisco-c8000v-controller", True),
         ("cisco_viptela", "cisco-viptela", True),
         (None, "cisco-viptela", True),
-        ("cisco_xe", "cisco-viptela", False),
+        ("cisco_ios", "cisco-viptela", False),
         ("cisco_viptela", "cisco-c8000v-autonomous", False),
     ],
 )
 @pytest.mark.asyncio
-async def test_update_refuses_a_startup_media_profile_of_another_appliance(project, compute, netmiko, profile, fits):
+async def test_update_refuses_a_startup_media_profile_of_another_appliance(project, compute, platform, profile, fits):
     from gns3server.controller.controller_error import ControllerBadRequestError
 
     qemu_node = Node(project, compute, "q", node_id=str(uuid.uuid4()), node_type="qemu", properties={})
-    qemu_node.netmiko_device_type = netmiko
+    qemu_node.config_platform = platform
     compute.put = AsyncioMagicMock(return_value=MagicMock(json={}))
     update = qemu_node.update(properties={"startup_media_profile": profile})
     if fits:
@@ -1549,7 +1552,7 @@ async def test_update_refuses_a_startup_media_profile_of_another_appliance(proje
 
 
 @pytest.mark.asyncio
-async def test_update_refuses_a_device_type_that_does_not_fit_the_saved_profile(project, compute):
+async def test_update_refuses_a_platform_that_does_not_fit_the_saved_profile(project, compute):
     from gns3server.controller.controller_error import ControllerBadRequestError
 
     qemu_node = Node(
@@ -1561,7 +1564,7 @@ async def test_update_refuses_a_device_type_that_does_not_fit_the_saved_profile(
         properties={"startup_media_profile": "cisco-viptela"},
     )
     with pytest.raises(ControllerBadRequestError, match="does not fit"):
-        await qemu_node.update(netmiko_device_type="cisco_xe")
+        await qemu_node.update(config_platform="cisco_ios")
 
 
 async def _held_lease(node):

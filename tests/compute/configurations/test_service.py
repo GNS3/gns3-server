@@ -278,7 +278,7 @@ async def test_a_startup_replay_does_not_wait_for_a_live_apply_slot(monkeypatch)
     monkeypatch.setattr(module, "run_console_session", session)
     node = SimpleNamespace(status="started", id="n")
     options = SimpleNamespace(
-        wait_ready=True, running=False, credentials=None, device_type="cisco_ios_telnet", content="hostname a\n"
+        wait_ready=True, running=False, credentials=None, device_type="cisco_ios", content="hostname a\n"
     )
     slots = loop_limit("apply")
     for _ in range(4):
@@ -349,15 +349,15 @@ def node_files(node):
         ("vpcs", Engine.vpcs, "vpcs"),
         ("linux", Engine.docker, "linux_interfaces"),
         ("frr", Engine.docker, "frr"),
-        ("dynamips", Engine.dynamips, "cisco_ios_telnet"),
-        ("iou", Engine.iou, "cisco_ios_telnet"),
-        ("iol", Engine.docker, "cisco_ios_telnet"),
+        ("dynamips", Engine.dynamips, "cisco_ios"),
+        ("iou", Engine.iou, "cisco_ios"),
+        ("iol", Engine.docker, "cisco_ios"),
     ],
 )
 async def test_a_failed_preparation_is_taken_back_at_once(
     isolated_compute_project, tmp_path, monkeypatch, kind, engine, device_type, failing
 ):
-    if failing == "journal" and device_type != "cisco_ios_telnet":
+    if failing == "journal" and device_type != "cisco_ios":
         pytest.skip("only native engines move their journal during a preparation")
     node = preparable_node(kind, tmp_path, isolated_compute_project)
     mark_wiped(node)
@@ -458,7 +458,7 @@ async def test_a_dynamips_settings_update_keeps_the_pending_preparation(tmp_path
     )
     mark_wiped(node)
     service = ConfigurationService(node, Engine.dynamips)
-    await service.apply(ApplyOptions(device_type="cisco_ios_telnet", content="hostname Prepared\n"))
+    await service.apply(ApplyOptions(device_type="cisco_ios", content="hostname Prepared\n"))
     await service.import_native({"ram": 256, "name": "R1"})
     await service.withdraw()
     assert not saved.exists()

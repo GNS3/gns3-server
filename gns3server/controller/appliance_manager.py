@@ -476,6 +476,7 @@ class ApplianceManager:
                                     f"Validating appliance '{appliance.id}' with registry version {appliance.registry_version}"
                                 )
                                 ApplianceModel.model_validate(json_data)
+                                appliance.convert_device_type()
                                 self._appliances[appliance.id] = appliance
                             if not appliance.symbol or appliance.symbol.startswith(":/symbols/"):
                                 # use a default symbol if the appliance has none set already

@@ -76,7 +76,7 @@ async def test_missing_enable_secret_leaves_console_available_at_authentication_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("driver", sorted(CONSOLE_DEVICE_TYPES - {"mikrotik_routeros"}))
+@pytest.mark.parametrize("driver", sorted(CONSOLE_DEVICE_TYPES - {"mikrotik_chr"}))
 async def test_missing_login_password_after_username_leaves_manual_login_available(appliance, driver):
     node, transcript = appliance
     transcript.login = True
@@ -330,7 +330,7 @@ def test_chr_factory_login_exports_without_setting_a_password(scripted_session, 
             "[admin@CHR] >",
             "/export terse\n" + content + "[admin@CHR] >",
         ],
-        driver="mikrotik_routeros",
+        driver="mikrotik_chr",
         fragmented=fragmented,
     )
     session.payload["username"] = "admin"

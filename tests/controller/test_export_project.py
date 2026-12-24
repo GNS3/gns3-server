@@ -546,7 +546,7 @@ async def _seed_startup_project(project, controller):
     node = await project.add_node(compute, "Router", str(uuid4()), node_type="iou", properties={})
     assignments = SelectionStore(project)
     store = StartupStore(project)
-    save_startup(store, node.id, "cisco_ios_telnet", "hostname SavedRouter\r\n")
+    save_startup(store, node.id, "cisco_ios", "hostname SavedRouter\r\n")
     assignments.assign(node.id, Selection(kind="set", set_id=store.read().selected), 0)
     write_json(assignments.root / "managed" / f"{node.id}.json", {"managed": True})
     journal = Path(project.path) / "project-files" / "iou" / node.id / ".startup-runtime.json"
@@ -601,7 +601,7 @@ async def test_actual_snapshot_restore_restores_assignment_and_runtime_without_s
     assignments.assign(node.id, Selection(kind="none"), 1)
     write_json(journal, {"version": 1, "generation": 9, "state": "clean"})
     store = StartupStore(project)
-    save_startup(store, node.id, "cisco_ios_telnet", "hostname Changed\n", enabled=False)
+    save_startup(store, node.id, "cisco_ios", "hostname Changed\n", enabled=False)
     controller._notification = MagicMock()
     restored = await snapshot.restore()
     assert restored.id == project.id and list(restored.nodes) == [node.id]

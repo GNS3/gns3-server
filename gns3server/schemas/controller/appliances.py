@@ -737,6 +737,9 @@ class ApplianceV1_6(BaseModel):
     netmiko_device_type: Optional[str] = Field(
         None, title="Device type for Netmiko-based automation tools", pattern=r"^[a-z0-9_]+$|^$"
     )
+    config_platform: Optional[str] = Field(
+        None, title="Platform used for startup configurations and configuration export"
+    )
     first_port_name: Optional[str] = Field(None, title="Optional name of the first networking port example: eth0")
     port_name_format: Optional[str] = Field(None, title="Optional formating of the networking port example: eth{0}")
     port_segment_size: Optional[int] = Field(
@@ -794,6 +797,9 @@ class ApplianceV8(BaseModel):
     symbol: Optional[str] = Field(None, title="An optional symbol for the appliance")
     netmiko_device_type: Optional[str] = Field(
         None, title="Device type for Netmiko-based automation tools", pattern=r"^[a-z0-9_]+$|^$"
+    )
+    config_platform: Optional[str] = Field(
+        None, title="Platform used for startup configurations and configuration export"
     )
     tags: Optional[List[str]] = Field(None, title="User-defined metadata tags for the appliance")
     settings: List[TemplateSetting] = Field(..., title="Settings for running the appliance")
