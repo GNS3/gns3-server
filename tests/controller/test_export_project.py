@@ -17,8 +17,8 @@
 
 
 import json
+import logging
 import os
-import stat
 import tempfile
 import zipfile
 from pathlib import Path
@@ -30,7 +30,7 @@ import pytest
 import pytest_asyncio
 
 from gns3server.controller.controller_error import ControllerError
-from gns3server.controller.export_project import _is_exportable, export_project
+from gns3server.controller.export_project import _export_local_image, _is_exportable, export_project
 from gns3server.controller.import_project import import_project
 from gns3server.controller.project import Project
 from gns3server.schemas.configurations import Selection
@@ -170,9 +170,7 @@ async def test_export(tmpdir, project):
         assert "vm-1/dynamips/test_log.txt" not in myzip.namelist()
         assert "images/IOS/test.image" not in myzip.namelist()
 
-        assert "vm-1/dynamips/symlink" in myzip.namelist()
-        zip_info = myzip.getinfo("vm-1/dynamips/symlink")
-        assert stat.S_ISLNK(zip_info.external_attr >> 16)
+        assert "vm-1/dynamips/symlink" not in myzip.namelist()
 
         with myzip.open("project.gns3") as myfile:
             topo = json.loads(myfile.read().decode())["topology"]
@@ -608,3 +606,28 @@ async def test_actual_snapshot_restore_restores_assignment_and_runtime_without_s
     _assert_startup_project_saved(restored, node.id)
     compute = controller._computes["local"]
     assert all(not call.args[0].endswith("/start") for call in compute.post.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_export_local_symlink_image_is_not_exported(tmpdir, caplog):
+    """
+    A symlinked image in the images directory is not exported: the archive would
+    carry only the target path, never the content.
+    """
+
+    os.makedirs(str(tmpdir / "IOS"))
+    with open(str(tmpdir / "IOS" / "real.image"), "w+") as f:
+        f.write("AAA")
+    os.symlink(str(tmpdir / "IOS" / "real.image"), str(tmpdir / "IOS" / "linked.image"))
+
+    z = aiozipstream.ZipFile()
+    with patch("gns3server.compute.Dynamips.get_images_directory", return_value=str(tmpdir / "IOS")):
+        with caplog.at_level(logging.WARNING):
+            _export_local_image("linked.image", z, image_type="dynamips")
+            _export_local_image("real.image", z, image_type="dynamips")
+        await write_file(str(tmpdir / "zipfile.zip"), z)
+
+    with zipfile.ZipFile(str(tmpdir / "zipfile.zip")) as myzip:
+        assert "images/IOS/linked.image" not in myzip.namelist()
+        assert "images/IOS/real.image" in myzip.namelist()
+    assert "is a symbolic link and is not exported" in caplog.text
