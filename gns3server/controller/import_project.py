@@ -291,7 +291,9 @@ def _remove_symlink_entries(zip_file, path):
         else:
             log.warning("Symlink entry %r was not restored", zip_info.filename)
     if removed:
-        log.warning("Symbolic links are no longer restored when importing a project: %d placeholder(s) removed", removed)
+        log.warning(
+            "Symbolic links are no longer restored when importing a project: %d placeholder(s) removed", removed
+        )
 
 
 def regenerate_topology_ids(topology, new_project_path, reset_mac_addresses=False):
