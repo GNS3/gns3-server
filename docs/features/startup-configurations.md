@@ -131,11 +131,11 @@ these routes returns 404.
 ## Native boot media
 
 Some appliances read their configuration from a CD-ROM on their first boot. IOSv
-and IOSvL2 read a small FAT disk, and vEOS reads the prepared flash partition of its
-own disk. A QEMU node or template with `startup_media_profile` set uses the
+and IOSvL2 read a small FAT disk, and vEOS and MikroTik CHR read the prepared partition of
+their own disk. A QEMU node or template with `startup_media_profile` set uses the
 profile's delivery method. QEMU nodes without a profile use console restore for
 supported entries. The saved entry's `device_type` matches the profile
-(`cisco_ios` for the C8000v and IOSv, `cisco_viptela` for Viptela, `paloalto_panos` for PAN-OS, `arista_eos` for vEOS, `juniper_junos` for vSRX NG, `cisco_asa` for ASAv, `cisco_nxos` for Nexus 9000v, `cisco_xr` for IOS XRv 9000), so console
+(`cisco_ios` for the C8000v and IOSv, `cisco_viptela` for Viptela, `paloalto_panos` for PAN-OS, `arista_eos` for vEOS, `juniper_junos` for vSRX NG, `mikrotik_chr` for MikroTik CHR, `cisco_asa` for ASAv, `cisco_nxos` for Nexus 9000v, `cisco_xr` for IOS XRv 9000), so console
 capture/export keeps working; its content is the text the profile turns into media.
 
 ### How it works
@@ -183,6 +183,7 @@ need them for export and live apply.
 | Profile id | Entry device type | Media | Verified on |
 | --- | --- | --- | --- |
 | `juniper-vsrx` | `juniper_junos` | `juniper.conf` (the entry text, unchanged), label `CONFIG` | vSRX 3.0 23.2R1.13: hostname and the rest of the captured configuration committed at the first boot; also a minimal text without `root-authentication` |
+| `mikrotik-chr` | `mikrotik_chr` | `autorun.scr` (the entry text, LF line endings) written into the RouterOS partition of the node's own disk; no media is attached | CHR 7.24.6 (raw image) and 7.25.1 (qcow2): a backup export delivered back after a Wipe gave an identical export |
 | `arista-veos` | `arista_eos` | `startup-config` (the entry text, LF line endings) written into the flash partition of the node's own disk; no media is attached | vEOS-lab 4.37.0F (stock, single disk): hostname, user and interface description applied at the first boot with ZeroTouch off; the file is on the flash, so the node's own `write memory` saves persist |
 | `cisco-asav` | `cisco_asa` | `day0-config` (the entry text; see the enable password below), label `cidata` | Not verified on a real ASAv image; the previous implementation of the same approach worked |
 | `cisco-cat9kv` | `cisco_ios` | `iosxe_config.txt` (the entry text, unchanged), label `GNS3_BOOT` | Catalyst 9000v 17.12: startup config restored at the first boot after a Wipe (confirmed on a GNS3 node); the first boot is slow |
@@ -724,10 +725,28 @@ images print the loader's `GNS3: startup configuration applied.` about 15 s afte
 before `System Ready` plus about one minute. A controller image that was initialized once
 logs `LOAD_DAY0_CONFIG=false` and ignores the media until `request platform software sdwan config reset`.
 
-### MikroTik (CHR)
+### MikroTik CHR
 
-A Mikrotik node uses the configuration platform `mikrotik_chr` and the console path: the saved text is replayed
-through the serial console (Telnet or SSH) after a wipe, as for the other console platforms. There is no boot media.
+A MikroTik CHR node uses the configuration platform `mikrotik_chr`. With the `mikrotik-chr` profile the saved text is
+written into the node's disk before its first boot. Without a profile it is replayed through the serial console
+(Telnet or SSH) after a wipe, as for the other console platforms.
+
+With the profile:
+
+- **Delivery**: the text becomes `/rw/autorun.scr`, which RouterOS runs once at its first boot, some seconds after the
+  login prompt appears. MikroTik does not document this file.
+- **Password**: `/user set admin password=""` is placed first, so RouterOS does not ask for a new password at every login.
+  The text can still set its own.
+- **Full export**: `/ip dhcp-client remove [find]` comes next, because the export adds the factory DHCP client again.
+  A short hand-written text merges into the factory configuration.
+- **Errors**: the script stops at the first error and the rest of the text is not applied; a syntax error applies
+  nothing. `/log print` on the router names the line. GNS3 only reports `media_delivered`.
+- **Secrets**: RouterOS keeps the script as its custom default configuration, which router administrators can read.
+- **Image**: one linked-clone disk, raw (as MikroTik ships it) or qcow2, that never booted. A used image is refused with
+  `configuration_topology_unsupported`; remove the profile to use console replay. The arm64 image is refused too. The host
+  needs the same tools as for vEOS.
+
+The console recipe, used for export, live apply and nodes without the profile:
 
 - **Login**: `admin` with an empty password is accepted. The recipe skips the licence question and the optional
   password-change screen without changing the account, and widens the terminal (the `+ct511w4098h` login suffix)
