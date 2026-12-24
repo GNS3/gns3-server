@@ -12,6 +12,7 @@ on:
 
 jobs:
   build:
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'web-ui-bundle') && !contains(github.event.pull_request.labels.*.name, 'appliance-bundle') }}
 
     runs-on: ubuntu-latest
 
