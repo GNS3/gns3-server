@@ -435,6 +435,18 @@ class Project:
 
         return files
 
+    @staticmethod
+    def _symlink_file_type(path):
+        """
+        Describe a symlink like file(1) does, without following it: python-magic's
+        from_file() opens the path, which would follow the link.
+        """
+
+        try:
+            return f"symbolic link to '{os.readlink(path)}'"
+        except OSError:
+            return "symbolic link"
+
     async def list_node_files(self, node_path: str, subpath: str = "", recursive: bool = False):
         """
         List files in a specific node directory with detailed metadata.
@@ -482,9 +494,14 @@ class Project:
         for entry in scandir_iter:
             name = entry.name
             rel_path = name if not subpath else os.path.join(subpath, name)
+            # Never follow symbolic links: their target may resolve outside the
+            # node directory (a link planted inside a container persistent
+            # volume). Report links as links, without the target's metadata.
+            is_symlink = entry.is_symlink()
+            follow = not is_symlink
             try:
-                stat_info = await wait_run_in_executor(lambda e=entry: e.stat())
-                is_dir = await wait_run_in_executor(lambda e=entry: e.is_dir())
+                stat_info = await wait_run_in_executor(lambda e=entry, f=follow: e.stat(follow_symlinks=f))
+                is_dir = await wait_run_in_executor(lambda e=entry, f=follow: e.is_dir(follow_symlinks=f))
                 if is_dir:
                     created_at: str | None = None
                     modified_at: str | None = None
@@ -500,16 +517,20 @@ class Project:
                             "created_at": created_at,
                             "modified_at": modified_at,
                             "file_type": "directory",
+                            "is_symlink": False,
                         }
                     )
                 else:
                     if name.endswith(".ghost"):
                         continue
-                    try:
-                        file_type = await wait_run_in_executor(lambda e=entry: magic.from_file(e.path, mime=False))
-                    except Exception as e:
-                        log.warning(f"Error getting file type for '{rel_path}': {e}")
-                        file_type = ""
+                    if is_symlink:
+                        file_type = self._symlink_file_type(entry.path)
+                    else:
+                        try:
+                            file_type = await wait_run_in_executor(lambda e=entry: magic.from_file(e.path, mime=False))
+                        except Exception as e:
+                            log.warning(f"Error getting file type for '{rel_path}': {e}")
+                            file_type = ""
                     try:
                         created_at = datetime.datetime.fromtimestamp(stat_info.st_ctime).isoformat()
                         modified_at = datetime.datetime.fromtimestamp(stat_info.st_mtime).isoformat()
@@ -522,6 +543,7 @@ class Project:
                             "created_at": created_at,
                             "modified_at": modified_at,
                             "file_type": file_type,
+                            "is_symlink": is_symlink,
                         }
                     )
             except OSError:
@@ -553,6 +575,7 @@ class Project:
                             "created_at": created_at,
                             "modified_at": modified_at,
                             "file_type": "directory",
+                            "is_symlink": False,
                         }
                     )
                 except OSError:
@@ -563,13 +586,20 @@ class Project:
                     continue
                 file_path = os.path.join(dirpath, filename)
                 rel_path = os.path.relpath(file_path, base_path)
+                is_symlink = os.path.islink(file_path)
+                follow = not is_symlink
                 try:
-                    stat_info = await wait_run_in_executor(os.stat, file_path)
-                    try:
-                        file_type = await wait_run_in_executor(lambda fp=file_path: magic.from_file(fp, mime=False))
-                    except Exception as e:
-                        log.warning(f"Error getting file type for '{rel_path}': {e}")
-                        file_type = ""
+                    stat_info = await wait_run_in_executor(
+                        lambda fp=file_path, f=follow: os.stat(fp, follow_symlinks=f)
+                    )
+                    if is_symlink:
+                        file_type = self._symlink_file_type(file_path)
+                    else:
+                        try:
+                            file_type = await wait_run_in_executor(lambda fp=file_path: magic.from_file(fp, mime=False))
+                        except Exception as e:
+                            log.warning(f"Error getting file type for '{rel_path}': {e}")
+                            file_type = ""
                     try:
                         created_at = datetime.datetime.fromtimestamp(stat_info.st_ctime).isoformat()
                         modified_at = datetime.datetime.fromtimestamp(stat_info.st_mtime).isoformat()
@@ -583,6 +613,7 @@ class Project:
                             "created_at": created_at,
                             "modified_at": modified_at,
                             "file_type": file_type,
+                            "is_symlink": is_symlink,
                         }
                     )
                 except OSError as e:

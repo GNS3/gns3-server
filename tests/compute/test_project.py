@@ -236,5 +236,12 @@ async def test_list_node_files_does_not_follow_symlinks(tmpdir):
         await p.list_node_files("project-files/docker/node-1", subpath="data/home")
     assert exc_info.value.status_code == 403
 
+    with open(os.path.join(node_dir, "data", "regular.txt"), "w+") as f:
+        f.write("DATA")
+
     entries = await p.list_node_files("project-files/docker/node-1", subpath="data")
-    assert [entry["path"] for entry in entries] == ["data/home"]
+    by_path = {entry["path"]: entry for entry in entries}
+    assert by_path["data/home"]["file_type"] == f"symbolic link to '{outside_dir}'"
+    assert by_path["data/home"]["is_symlink"] is True
+    assert by_path["data/regular.txt"]["is_symlink"] is False
+    assert by_path["data/regular.txt"]["size"] == 4
