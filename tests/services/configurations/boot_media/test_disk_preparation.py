@@ -254,6 +254,21 @@ async def test_an_overlay_write_that_silently_failed_is_caught_by_the_final_comp
         await prepare(tmp_path, veos_node(base))
 
 
+def test_the_copies_keep_every_block_of_a_disk_with_small_holes(tmp_path):
+    blocks = [b"" if index % 3 == 1 else bytes([index % 250 + 1]) * 4096 for index in range(200)]
+    disk, copy, merged = tmp_path / "disk.raw", tmp_path / "copy.raw", tmp_path / "merged.raw"
+    with disk.open("wb") as stream:
+        for index, block in enumerate(blocks):
+            stream.seek(index * 4096)
+            stream.write(block)
+    size = disk.stat().st_size
+    veos.sparse_copy(disk, copy, 0, size)
+    assert copy.read_bytes() == disk.read_bytes()
+    merged.write_bytes(bytes(size))
+    veos.merge_flash(merged, disk, 0)
+    assert merged.read_bytes() == disk.read_bytes()
+
+
 @needs_tools
 @pytest.mark.asyncio
 async def test_a_working_directory_with_a_question_mark_is_refused_not_misread_by_debugfs(tmp_path):
