@@ -735,7 +735,9 @@ With the profile:
 
 - **Delivery**: the text becomes `/rw/autorun.scr`, which RouterOS runs once at its first boot, some seconds after the
   login prompt appears. MikroTik does not document this file.
-- **Full export**: `/ip dhcp-client remove [find]` is placed first, because the export adds the factory DHCP client again.
+- **Password**: `/user set admin password=""` is placed first, so RouterOS does not ask for a new password at every login.
+  The text can still set its own.
+- **Full export**: `/ip dhcp-client remove [find]` comes next, because the export adds the factory DHCP client again.
   A short hand-written text merges into the factory configuration.
 - **Errors**: the script stops at the first error and the rest of the text is not applied; a syntax error applies
   nothing. `/log print` on the router names the line. GNS3 only reports `media_delivered`.

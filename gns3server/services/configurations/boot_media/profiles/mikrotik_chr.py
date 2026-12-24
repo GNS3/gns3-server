@@ -23,6 +23,8 @@ def render(content, context):
     if EXPORT_HEADER.match(text):
         # An export repeats the factory DHCP client, and the first error stops the script.
         text = "/ip dhcp-client remove [find]\n" + text
+    # Setting the empty factory password again stops RouterOS from asking for a new one at every login.
+    text = '/user set admin password=""\n' + text
     return {SCRIPT: (text if text.endswith("\n") else text + "\n").encode("utf-8")}
 
 

@@ -319,7 +319,7 @@ async def test_the_chr_script_is_written_into_the_routeros_partition(tmp_path, s
     overlay = await prepare_chr(tmp_path, base)
     assert base.read_bytes() == before
     raw = edited_flash(tmp_path, overlay)
-    assert debugfs(raw, offsets[1], "cat /rw/autorun.scr") == b"/system identity set name=R1\n"
+    assert debugfs(raw, offsets[1], "cat /rw/autorun.scr").endswith(b"/system identity set name=R1\n")
     assert "rw" not in listing(raw, offsets[0])
 
 
