@@ -7,4 +7,4 @@ pytest-random-order==1.2.0  # opt-in: --random-order --random-order-bucket=globa
 pytest-cov==7.1.0
 ruff==0.17.6
 mypy==2.5.0
-rust-just==1.59.0  # provides the `just` command runner, see justfile
+rust-just==1.60.0  # provides the `just` command runner, see justfile
