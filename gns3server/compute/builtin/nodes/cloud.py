@@ -201,6 +201,33 @@ class Cloud(BaseNode):
 
         self._remote_console_http_path = remote_console_http_path
 
+    def _console_target_host(self) -> str:
+        """
+        The remote console host configured on this cloud.
+        """
+
+        return self._remote_console_host
+
+    def _console_target_port(self) -> int | None:
+        """
+        The remote console port configured on this cloud.
+        """
+
+        return self._remote_console_port
+
+    def _console_target_kind(self) -> str | None:
+        """
+        Only telnet and vnc consoles can be proxied by the server: ssh would need
+        credentials that do not exist for a remote device, spice is not supported
+        client-side, and http/https consoles are opened by the clients directly
+        (the remote console HTTP path is appended to the remote console address).
+        Any other kind maps to None so the base "not supported" gates reject it.
+        """
+
+        if self._remote_console_type in ("telnet", "vnc"):
+            return self._remote_console_type
+        return None
+
     @staticmethod
     def _normalize_ports_mapping(ports):
         # API responses include bridge=None; legacy projects omit it.

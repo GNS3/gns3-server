@@ -14,11 +14,19 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import asyncio
+import json
+import struct
+from unittest.mock import AsyncMock, patch
+
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI, status
 from httpx import AsyncClient
+from httpx_ws import aconnect_ws
+from httpx_ws.transport import ASGIWebSocketTransport
 
+from gns3server.api.routes.compute import cloud_nodes
 from gns3server.compute.builtin import Builtin
 from gns3server.compute.project import Project
 from tests.utils import asyncio_patch
@@ -246,3 +254,129 @@ class TestCloudNodesRoutes:
             )
         assert response.status_code == 422
         start.assert_not_called()
+
+    async def test_console_ws_routes_registered(self) -> None:
+        # WebSocket routes live on ws_router, mounted without the include-level
+        # compute authentication (see cloud_nodes.ws_router)
+        paths = {getattr(route, "path", "") for route in cloud_nodes.ws_router.routes}
+        assert any(path.endswith("/console/ws") for path in paths)
+        assert any(path.endswith("/console/vnc") for path in paths)
+
+    async def test_console_ws_rejects_invalid_credentials(
+        self, app: FastAPI, compute_client: AsyncClient, vm: dict
+    ) -> None:
+        # regression test: the console handler must not run after compute WebSocket
+        # authentication failed (it used to crash with "AttributeError: 'NoneType'
+        # object has no attribute 'client'", see issue #3076)
+        ws_path = f"/v3/compute/projects/{vm['project_id']}/cloud/nodes/{vm['node_id']}/console/ws"
+
+        with patch(
+            "gns3server.compute.builtin.nodes.cloud.Cloud.start_websocket_console", new_callable=AsyncMock
+        ) as mock:
+            async with AsyncClient(base_url="http://test-api", transport=ASGIWebSocketTransport(app=app)) as ws_client:
+                async with aconnect_ws(ws_path, ws_client, auth=("wrong_user", "wrong_password")) as ws:
+                    json_error = await ws.receive_json()
+                    assert json_error["event"]["message"] == (
+                        "Could not authenticate while connecting to compute WebSocket: Could not validate credentials"
+                    )
+            assert not mock.called
+
+    async def test_vnc_console_ws_rejects_invalid_credentials(
+        self, app: FastAPI, compute_client: AsyncClient, vm: dict
+    ) -> None:
+
+        ws_path = f"/v3/compute/projects/{vm['project_id']}/cloud/nodes/{vm['node_id']}/console/vnc"
+
+        with patch(
+            "gns3server.compute.builtin.nodes.cloud.Cloud.start_vnc_websocket_console", new_callable=AsyncMock
+        ) as mock:
+            async with AsyncClient(base_url="http://test-api", transport=ASGIWebSocketTransport(app=app)) as ws_client:
+                async with aconnect_ws(ws_path, ws_client, auth=("wrong_user", "wrong_password")) as ws:
+                    json_error = await ws.receive_json()
+                    assert json_error["event"]["message"] == (
+                        "Could not authenticate while connecting to compute WebSocket: Could not validate credentials"
+                    )
+            assert not mock.called
+
+    async def test_console_ws_proxies_to_remote_console(
+        self, app: FastAPI, compute_client: AsyncClient, vm: dict
+    ) -> None:
+        # the cloud console WebSocket must proxy to the user-configured remote
+        # console host:port and forward terminal resizes as telnet NAWS
+        # subnegotiations (issue #3281)
+        received = bytearray()
+        resize_received = bytearray()
+
+        async def handle_client(reader, writer):
+            while True:
+                data = await reader.read(1024)
+                if not data:
+                    break
+                if data.startswith(b"\xff\xfb\x1f"):
+                    resize_received.extend(data)
+                else:
+                    writer.write(b"echo:" + data)
+                    await writer.drain()
+
+        server = await asyncio.start_server(handle_client, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            response = await compute_client.put(
+                app.url_path_for("compute:update_cloud", project_id=vm["project_id"], node_id=vm["node_id"]),
+                json={"remote_console_type": "telnet", "remote_console_host": "127.0.0.1", "remote_console_port": port},
+            )
+            assert response.status_code == status.HTTP_200_OK
+
+            ws_path = f"/v3/compute/projects/{vm['project_id']}/cloud/nodes/{vm['node_id']}/console/ws"
+            async with AsyncClient(base_url="http://test-api", transport=ASGIWebSocketTransport(app=app)) as ws_client:
+                async with aconnect_ws(ws_path, ws_client, auth=("gns3", "")) as ws:
+                    await ws.send_text("show version")
+                    data = await asyncio.wait_for(ws.receive_bytes(), timeout=5)
+                    assert data == b"echo:show version"
+
+                    await ws.send_bytes(json.dumps({"cols": 120, "rows": 40}).encode())
+                    for _ in range(50):
+                        if resize_received:
+                            break
+                        await asyncio.sleep(0.05)
+                    assert resize_received.startswith(b"\xff\xfb\x1f\xff\xfa\x1f")  # IAC WILL NAWS + SB NAWS
+                    assert struct.pack("!HH", 120, 40) in resize_received
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    async def test_vnc_console_ws_proxies_to_remote_vnc(
+        self, app: FastAPI, compute_client: AsyncClient, vm: dict
+    ) -> None:
+        # the cloud VNC WebSocket must proxy to the user-configured remote VNC
+        # host:port (issue #3281)
+        received = bytearray()
+
+        async def handle_client(reader, writer):
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    break
+                received.extend(data)
+                writer.write(data)
+                await writer.drain()
+
+        server = await asyncio.start_server(handle_client, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            response = await compute_client.put(
+                app.url_path_for("compute:update_cloud", project_id=vm["project_id"], node_id=vm["node_id"]),
+                json={"remote_console_type": "vnc", "remote_console_host": "127.0.0.1", "remote_console_port": port},
+            )
+            assert response.status_code == status.HTTP_200_OK
+
+            ws_path = f"/v3/compute/projects/{vm['project_id']}/cloud/nodes/{vm['node_id']}/console/vnc"
+            async with AsyncClient(base_url="http://test-api", transport=ASGIWebSocketTransport(app=app)) as ws_client:
+                async with aconnect_ws(ws_path, ws_client, auth=("gns3", "")) as ws:
+                    await ws.send_bytes(b"\x00RFB probe")
+                    data = await asyncio.wait_for(ws.receive_bytes(), timeout=5)
+                    assert data == b"\x00RFB probe"
+                    assert bytes(received) == b"\x00RFB probe"
+        finally:
+            server.close()
+            await server.wait_closed()

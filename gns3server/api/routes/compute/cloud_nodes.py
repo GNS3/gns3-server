@@ -22,7 +22,7 @@ import os
 from typing import Any, Union
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, WebSocket, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
@@ -30,11 +30,18 @@ from gns3server import schemas
 from gns3server.compute.builtin import Builtin
 from gns3server.compute.builtin.nodes.cloud import Cloud
 
+from .dependencies.authentication import ws_compute_authentication
+
 responses: dict[int | str, dict[str, Any]] = {
     404: {"model": schemas.ErrorMessage, "description": "Could not find project or cloud node"}
 }
 
 router = APIRouter(responses=responses)
+
+# WebSocket routes live on their own router: this module's HTTP routes rely on the
+# include-level compute authentication, which would reject WebSocket upgrades with
+# an HTTP denial response instead of the in-band WebSocket error (see ethernet_switch).
+ws_router = APIRouter(responses=responses)
 
 
 def dep_node(project_id: UUID, node_id: UUID) -> Cloud:
@@ -137,6 +144,32 @@ async def suspend_cloud(node: Cloud = Depends(dep_node)) -> None:
     raise HTTPException(
         status_code=status.HTTP_405_METHOD_NOT_ALLOWED, detail="Suspend is not supported for cloud nodes"
     )
+
+
+@ws_router.websocket("/{node_id}/console/ws")
+async def console_ws(
+    websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: Cloud = Depends(dep_node)
+) -> None:
+    """
+    Console WebSocket.
+    Proxies to the remote console configured on the cloud node (telnet only).
+    """
+
+    if websocket:
+        await node.start_websocket_console(websocket)
+
+
+@ws_router.websocket("/{node_id}/console/vnc")
+async def vnc_console_ws(
+    websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: Cloud = Depends(dep_node)
+) -> None:
+    """
+    VNC Console WebSocket.
+    Proxies to the remote VNC server configured on the cloud node.
+    """
+
+    if websocket:
+        await node.start_vnc_websocket_console(websocket)
 
 
 @router.post(

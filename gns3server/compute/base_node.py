@@ -572,6 +572,32 @@ class BaseNode:
 
         return self.status == "started"
 
+    def _console_target_host(self) -> str:
+        """
+        Host to connect to when streaming a console (nodes may override it).
+
+        The default is the console host of the compute, where node console
+        processes listen. For example, the Cloud node overrides this to connect
+        to a user-configured remote console host instead.
+        """
+
+        return self._manager.port_manager.console_host
+
+    def _console_target_port(self) -> int | None:
+        """
+        Port to connect to when streaming a console (nodes may override it).
+        """
+
+        return self.console
+
+    def _console_target_kind(self) -> str | None:
+        """
+        The console kind allowed by the WebSocket console gates (nodes may
+        override it, returning None to reject all kinds).
+        """
+
+        return self._console_type
+
     async def start_websocket_console(self, websocket, aux: bool = False):
         """
         Connect to console using Websocket.
@@ -580,8 +606,8 @@ class BaseNode:
         :param aux: connect to the auxiliary console instead of the main console
         """
 
-        console_type = self._aux_type if aux else self._console_type
-        console_port = self.aux if aux else self.console
+        console_type = self._aux_type if aux else self._console_target_kind()
+        console_port = self.aux if aux else self._console_target_port()
         console_kind = "auxiliary console" if aux else "console"
 
         log.info(
@@ -623,16 +649,24 @@ class BaseNode:
                 with contextlib.suppress(ConnectionError, OSError):
                     await telnet_writer.wait_closed()
 
+        console_host = self._manager.port_manager.console_host if aux else self._console_target_host()
+        if not console_host:
+            # An empty host would resolve to the compute's own loopback (getaddrinfo
+            # semantics): refuse it with an explicit message instead of dialing it.
+            await websocket.close(code=1000)
+            log.warning(f"Cannot open {console_kind} WebSocket: node {self.name} has no console host configured")
+            return
+
         try:
-            host = self._manager.port_manager.console_host
             if console_type == "ssh":
                 # For SSH consoles (wrapped or not), connect to the external SSH port via an
                 # SSH client. The AsyncioSSHServer on that port handles multi-client broadcasting
                 # to/from the node's process streams. Connecting directly to _internal_console_port
                 # would conflict with the exclusive connection already held by the SSH proxy.
                 port = console_port
+                assert port is not None  # a node with an ssh console always has a port allocated
                 ssh_connection = await asyncssh.connect(
-                    host,
+                    console_host,
                     port=port,
                     username="gns3",
                     known_hosts=None,
@@ -643,9 +677,9 @@ class BaseNode:
                 telnet_writer = ssh_process.stdin
             else:
                 port = console_port
-                (telnet_reader, telnet_writer) = await asyncio.open_connection(host, port)
+                (telnet_reader, telnet_writer) = await asyncio.open_connection(console_host, port)
 
-            log.info(f"Connected to local console stream {host}:{port} (console type={console_type})")
+            log.info(f"Connected to console stream {console_host}:{port} (console type={console_type})")
         except (ConnectionError, OSError, asyncssh.Error) as e:
             await websocket.close(code=1000)
             log.warning(f"Cannot connect to node {self.name} console server: {e}")
@@ -784,17 +818,27 @@ class BaseNode:
             await websocket.close(code=1000)
             log.warning(f"Cannot open VNC WebSocket: node {self.name} is not started")
             return
-        if self._console_type != "vnc":
+        if self._console_target_kind() != "vnc":
             await websocket.close(code=1000)
-            log.warning(f"Cannot open VNC WebSocket: node {self.name} console type '{self._console_type}' is not vnc")
+            log.warning(
+                f"Cannot open VNC WebSocket: node {self.name} console type '{self._console_target_kind()}' is not vnc"
+            )
+            return
+
+        vnc_host = self._console_target_host()
+        if not vnc_host:
+            # An empty host would resolve to the compute's own loopback (getaddrinfo
+            # semantics): refuse it with an explicit message instead of dialing it.
+            await websocket.close(code=1000)
+            log.warning(f"Cannot open VNC WebSocket: node {self.name} has no VNC console host configured")
             return
 
         try:
             vnc_reader, vnc_writer = await asyncio.open_connection(
-                self._manager.port_manager.console_host,
-                self.console,  # VNC port
+                vnc_host,
+                self._console_target_port(),  # VNC port
             )
-            log.info(f"Connected to VNC server {self._manager.port_manager.console_host}:{self.console}")
+            log.info(f"Connected to VNC server {vnc_host}:{self._console_target_port()}")
         except ConnectionError as e:
             await websocket.close(code=1000)
             log.warning(f"Cannot connect to node {self.name} VNC server: {e}")

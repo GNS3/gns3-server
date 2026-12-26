@@ -761,3 +761,75 @@ async def test_delete_directory_failure_raises(node, monkeypatch):
     with pytest.raises(ComputeError):
         await node.delete()
     assert os.path.exists(working_dir)
+
+
+@pytest.mark.asyncio
+async def test_console_target_accessors_default_to_the_console_stream(compute_project, manager):
+    # the default accessors must keep every existing node type on the compute
+    # console stream: the extraction is a no-op for them
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    assert node._console_target_host() == manager.port_manager.console_host
+    assert node._console_target_port() == node.console
+    assert node._console_target_kind() == "telnet"
+
+
+@pytest.mark.asyncio
+async def test_console_websocket_connects_to_console_target(compute_project, manager, port_manager, monkeypatch):
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    node.status = "started"
+
+    connected = {}
+    telnet_reader = MagicMock()
+    telnet_reader.at_eof.return_value = True
+    telnet_writer = MagicMock()
+    telnet_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(host, port, *args, **kwargs):
+        connected["host"] = host
+        connected["port"] = port
+        return telnet_reader, telnet_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    await node.start_websocket_console(_GoneConsoleWebsocket())
+
+    assert connected["host"] == port_manager.console_host
+    assert connected["port"] == node.console
+
+
+@pytest.mark.asyncio
+async def test_console_websocket_closes_when_console_host_is_empty(compute_project, manager, monkeypatch):
+    # an empty console host must close the WebSocket with an explicit message:
+    # getaddrinfo("") would resolve to the compute's own loopback and silently
+    # dial it (e.g. a Cloud node with a remote console type but no host set)
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    node.status = "started"
+    monkeypatch.setattr(node, "_console_target_host", lambda: "")
+    open_connection = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+    await node.start_websocket_console(websocket)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_connection.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_vnc_websocket_closes_when_console_host_is_empty(compute_project, manager, monkeypatch):
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "vnc"
+    node.status = "started"
+    monkeypatch.setattr(node, "_console_target_host", lambda: "")
+    open_connection = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+    await node.start_vnc_websocket_console(websocket)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_connection.assert_not_called()
