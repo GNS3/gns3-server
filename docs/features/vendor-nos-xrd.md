@@ -25,7 +25,10 @@ wrapper chain (`/gns3/init.sh → su → run-cmd.sh → /usr/sbin/init`) crashes
 XRd's glibc loader with `Fatal glibc error: dl-call-libc-early-init.c:37
 (sym != NULL)` (SIGABRT loop). With `GNS3_SKIP_INIT=1` the container runs
 its native entrypoint directly and boots cleanly — same arrangement as
-SR Linux.
+SR Linux. The template must also declare `privileged: true`: privilege is
+resolved solely from that explicit field, and a SKIP_INIT container without
+it runs on the middle capability tier where mount(2) is seccomp-blocked —
+too little for systemd to boot.
 
 ## Architecture
 
@@ -99,6 +102,7 @@ Note: "journal corrupted" messages with varying machine-IDs come from the
 | Field | Value |
 |-------|-------|
 | `image` | official `ios-xr/xrd-control-plane:<ver>` — no wrapper image needed |
+| `privileged` | `true` — systemd needs mount(2), seccomp-blocked below the privileged tier |
 | `console_type` | `docker_exec` |
 | `extra_volumes` | `["/xr-storage", "/xr-storage-shadow"]` |
 | `extra_configs` | `{target: /firstboot.cfg, content: <XR CLI first-boot config>}` |
@@ -179,7 +183,8 @@ sequenceDiagram
 
 | Symptom | Cause / fix |
 |---|---|
-| Node exits 139, `Fatal glibc error ... sym != NULL` in logs | init.sh wrapper path — set `GNS3_SKIP_INIT=1` **and** `console_type: docker_exec` (the flag is only honoured on the vendor class) |
+| Node exits 139, `Fatal glibc error ... sym != NULL` in logs | init.sh wrapper path — set `GNS3_SKIP_INIT=1` **and** `console_type: docker_exec` (the flag is only honoured on the vendor class), plus `privileged: true` on the template |
+| SKIP_INIT node fails to boot with mount-related errors, server log warns the template does not declare `privileged` | privilege rides solely on the explicit `privileged: true` template field — add it (systemd cannot boot on the middle capability tier, mount(2) is seccomp-blocked) |
 | `XR_FIRST_BOOT_CONFIG ... File not found` | env path and `extra_configs` target disagree (e.g. `/firstboot.cfg` vs `/first_boot.cfg`), or entry missing |
 | Console stuck at `Username:` with no credentials | image has no default user; provide a first-boot config creating one, then **recreate** the node (first-boot only runs on empty config storage) |
 | `Invalid interface entries ... XR_MGMT_INTERFACES` | use `xr_name=Mg0/RP0/CPU0/0` |
@@ -218,6 +223,7 @@ sequenceDiagram
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.8 | 2026-12-25 | Privilege is resolved solely from the explicit `privileged` template field — `GNS3_SKIP_INIT` no longer implies it. The XRd recipe therefore requires `privileged: true`: without it the container lands on the middle capability tier (mount(2) seccomp-blocked) and systemd cannot boot. The auxiliary console is denied on privileged containers unless the `[Docker] allow_aux_console_on_privileged_containers` server setting is enabled. |
 | 1.7 | 2026-12-13 | Generic env knob `GNS3_SYSCTLS` (comma/semicolon `key=value` list) applied as native `HostConfig.Sysctls` at create time: namespaced sysctls (FRR's `net.ipv4.ip_forward`) are set host-side when the netns is created, so routing works where the container cannot write `/proc/sys` — without the privileged flag, on every capability tier. |
 | 1.6 | 2026-08-21 | SKIP_INIT volume persistence rebuilt: host-side seeding at create time (`docker create` + `docker cp`) and direct bind mounts at the real in-container paths replace the post-start `docker exec` bridge, which raced the NOS reading its startup config (visible on SR Linux: factory boot after a server restart + project reload; XRd was immune only because systemd touches `/xr-storage` tens of seconds in). No behaviour change for XRd beyond the race removal. |
 | 1.5 | 2026-08-20 | Appliance env gains `GNS3_CONSOLE_RESIZE=0`: client-driven console resizes are ignored so the shared exec PTY stays at the tall no-paging geometry for concurrent netmiko/copilot sessions (browsers included). |

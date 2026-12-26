@@ -165,6 +165,17 @@ class VendorDockerVM(DockerVM):
                     except ValueError:
                         pass
 
+        if not self._gns3_init and self.privileged is None:
+            # Privileges resolve solely from the explicit privileged field:
+            # a SKIP_INIT container whose template does not declare
+            # privileged=true runs unprivileged and a NOS needing
+            # host-root capabilities will fail to boot. Point at the fix.
+            log.warning(
+                f"{self.manager.module_name}: '{self.name}' [{self._image}]: GNS3_SKIP_INIT is set but the "
+                "template does not declare privileged=true: the container will run unprivileged (NET_ADMIN "
+                '+ SYS_ADMIN, mount(2) blocked). Add "privileged": true to the template if the NOS needs it'
+            )
+
     @lifecycle_action
     async def create(self):
         # The environment may have changed since __init__ (PUT on the node) —

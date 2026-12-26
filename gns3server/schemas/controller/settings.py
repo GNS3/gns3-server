@@ -128,6 +128,10 @@ class ServerSettingsUpdate(BaseModel):
     resources_path: Optional[str] = None
     default_symbol_theme: Optional[BuiltinSymbolTheme] = None
     allow_raw_images: Optional[bool] = None
+    # read per-link at wiring time (udp_link): hot-apply, no restart required
+    enable_kernel_datapath: Optional[bool] = None
+    enable_vxlan_cross_compute: Optional[bool] = None
+    vxlan_dstport: Optional[int] = Field(None, ge=1, le=65535)
     auto_discover_images: Optional[bool] = None
     image_sync_interval: Optional[int] = Field(None, ge=10)
     report_errors: Optional[bool] = None
@@ -215,6 +219,7 @@ class DockerSettingsUpdate(BaseModel):
 
     allow_host_binds: Optional[bool] = None
     host_bind_roots: Optional[List[str]] = None
+    allow_aux_console_on_privileged_containers: Optional[bool] = None
 
     @field_validator("host_bind_roots", mode="before")
     @classmethod

@@ -80,7 +80,7 @@ class NodeConcurrency(APIRoute):
             node_id = request.path_params.get("node_id")
             project_id = request.path_params.get("project_id")
 
-            if node_id and "pcap" not in request.url.path and not request.url.path.endswith("console/ws"):
+            if node_id and "pcap" not in request.url.path and not request.url.path.endswith(("console/ws", "aux/ws")):
                 lock_key = f"{project_id}:{node_id}"
                 node_locks.setdefault(lock_key, {"lock": asyncio.Lock(), "concurrency": 0})
                 node_locks[lock_key]["concurrency"] += 1
@@ -823,20 +823,14 @@ async def delete_node_file(file_path: str, node: Node = Depends(dep_node)) -> No
     await node.compute.http_query("DELETE", f"/projects/{node.project.id}/files{path}", timeout=None)
 
 
-@router.websocket("/{node_id}/console/ws")
-async def ws_console(
-    websocket: WebSocket,
-    current_user: schemas.User = Depends(has_privilege_on_websocket("Node.Console")),
-    node: Node = Depends(dep_node),
-) -> None:
+async def _forward_node_console_websocket(websocket: WebSocket, node: Node, compute_path: str) -> None:
     """
-    WebSocket console.
+    Forward a node console WebSocket (main or auxiliary) to the compute.
 
-    Required privilege: Node.Console
+    :param websocket: FastAPI WebSocket object
+    :param node: Node instance
+    :param compute_path: compute WebSocket path ("console/ws" or "aux/ws")
     """
-
-    if current_user is None:
-        return
 
     compute = node.compute
     client = f"{websocket.client.host}:{websocket.client.port}" if websocket.client else "unknown"
@@ -853,7 +847,7 @@ async def ws_console(
 
     ws_console_compute_url = (
         f"{websocket.url.scheme}://{compute_host}:{compute.port}/v3/compute/projects/"
-        f"{node.project.id}/{node.node_type}/nodes/{node.id}/console/ws"
+        f"{node.project.id}/{node.node_type}/nodes/{node.id}/{compute_path}"
     )
 
     async def ws_receive(ws_console_compute):
@@ -921,6 +915,47 @@ async def ws_console(
                 await websocket.close()
     except aiohttp.ClientError as e:
         log.error(f"Client error received when forwarding to compute console WebSocket: {e}")
+        # the compute WebSocket was never established (e.g. a node type whose
+        # compute has no aux/ws route): close the client side cleanly instead
+        # of leaving it dangling until the transport dies
+        with contextlib.suppress(WebSocketDisconnect):
+            await websocket.close()
+
+
+@router.websocket("/{node_id}/console/ws")
+async def ws_console(
+    websocket: WebSocket,
+    current_user: schemas.User = Depends(has_privilege_on_websocket("Node.Console")),
+    node: Node = Depends(dep_node),
+) -> None:
+    """
+    WebSocket console.
+
+    Required privilege: Node.Console
+    """
+
+    if current_user is None:
+        return
+
+    await _forward_node_console_websocket(websocket, node, "console/ws")
+
+
+@router.websocket("/{node_id}/aux/ws")
+async def ws_aux_console(
+    websocket: WebSocket,
+    current_user: schemas.User = Depends(has_privilege_on_websocket("Node.Console")),
+    node: Node = Depends(dep_node),
+) -> None:
+    """
+    WebSocket auxiliary console.
+
+    Required privilege: Node.Console
+    """
+
+    if current_user is None:
+        return
+
+    await _forward_node_console_websocket(websocket, node, "aux/ws")
 
 
 @router.websocket("/{node_id}/console/vnc")

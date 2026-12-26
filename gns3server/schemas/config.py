@@ -216,6 +216,16 @@ class DockerSettings(BaseModel):
         description="When allow_host_binds is enabled, restrict host bind sources to these directories "
         "(empty means any host path may be bound); semicolon-separated in the configuration file",
     )
+    allow_aux_console_on_privileged_containers: bool = Field(
+        False,
+        description="Allow the auxiliary console on privileged containers. A privileged container is "
+        "host-root equivalent and the aux shell bypasses the image's own authentication: any user with "
+        "the Node.Console privilege on that node reaches the compute host with root-equivalent "
+        "permissions without authenticating to the image. Intended for single-administrator "
+        "installations only; on shared servers this is a cross-user privilege escalation path. "
+        "Denied by default; changing it takes effect at the next node start, an already-running "
+        "auxiliary console is not stopped",
+    )
 
     @field_validator("host_bind_roots", mode="before")
     @classmethod

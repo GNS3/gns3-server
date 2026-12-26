@@ -31,7 +31,7 @@ from httpx_ws import aconnect_ws
 from httpx_ws.transport import ASGIWebSocketAsyncNetworkStream, ASGIWebSocketTransport
 from pydantic import SecretStr
 
-from gns3server.api.routes.controller.nodes import vnc_console, ws_console
+from gns3server.api.routes.controller.nodes import vnc_console, ws_aux_console, ws_console
 from gns3server.config import Config
 from gns3server.controller.compute import Compute
 from gns3server.controller.controller_error import ComputeError, ControllerError
@@ -948,6 +948,7 @@ class FakeClientWebSocket:
         self.url = SimpleNamespace(scheme="http")
         self.client = SimpleNamespace(host="127.0.0.1", port=5000)
         self.sent: List[tuple] = []
+        self.closed: Optional[int] = None
         self._fail_after = fail_after
 
     async def receive(self) -> dict:
@@ -964,8 +965,8 @@ class FakeClientWebSocket:
 
     async def close(self, code: int = 1000, reason: Optional[str] = None) -> None:
 
-        # notification that the console session ended; nothing to record
-        pass
+        # notification that the console session ended; record the close code
+        self.closed = code
 
     async def send_text(self, data: str) -> None:
 
@@ -1074,6 +1075,42 @@ class TestNodeConsoleWebSocketRoutes:
 
         assert websocket.sent == []
         assert compute_ws.closed
+
+    async def test_aux_console_forwards_to_compute_aux_ws(self, compute_credentials, node: Node, monkeypatch) -> None:
+        # the auxiliary console WebSocket must forward to the compute aux/ws path,
+        # with the same bidirectional relay as the main console
+        captured = {}
+        self._capturing_ws_connect(
+            monkeypatch,
+            [aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, "aux output", None)],
+            captured,
+        )
+        websocket = FakeClientWebSocket()
+
+        await ws_aux_console(websocket, current_user=MagicMock(), node=node)
+
+        assert websocket.sent == [("text", "aux output")]
+        assert captured["url"].endswith(f"/vpcs/nodes/{node.id}/aux/ws")
+        assert not captured["url"].endswith("console/ws")
+
+    async def test_aux_console_closes_client_websocket_on_compute_error(self, node: Node, monkeypatch) -> None:
+        # a compute handshake failure (e.g. a node type whose compute has no
+        # aux/ws route) must close the client WebSocket cleanly instead of
+        # leaving it dangling until the transport dies; shared by console/ws
+        # and aux/ws through the forwarding helper
+        def failing_ws_connect(url, **kwargs):
+            raise aiohttp.ClientError("handshake failed")
+
+        monkeypatch.setattr(
+            HTTPClient,
+            "get_client",
+            classmethod(lambda cls: SimpleNamespace(ws_connect=failing_ws_connect)),
+        )
+        websocket = FakeClientWebSocket()
+
+        await ws_aux_console(websocket, current_user=MagicMock(), node=node)
+
+        assert websocket.closed == 1000
 
     @staticmethod
     def _capturing_ws_connect(monkeypatch, messages: List[aiohttp.WSMessage], captured: dict) -> None:
@@ -1346,3 +1383,33 @@ class TestConsoleWebSocketRoutes:
         assert any(
             "has disconnected from controller VNC console WebSocket" in record.getMessage() for record in caplog.records
         )
+
+    async def test_aux_console_ws_forwards_data(
+        self, app: FastAPI, client: AsyncClient, project: Project, compute: Compute, node: Node
+    ) -> None:
+        """
+        The auxiliary console WebSocket endpoint forwards compute output to
+        the client, like the main console endpoint. The client -> compute
+        direction is shared with the main console forwarding helper and is
+        covered by test_console_ws_client_disconnect.
+        """
+
+        fake_ws = _FakeComputeWebSocket(
+            messages=[
+                aiohttp.WSMessage(aiohttp.WSMsgType.BINARY, b"aux output", ""),
+                aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, "aux line", ""),
+            ]
+        )
+        with self._patches(fake_ws):
+            async with AsyncClient(base_url="http://test-api", transport=ASGIWebSocketTransport(app=app)) as ws_client:
+                async with aconnect_ws(
+                    app.url_path_for("ws_aux_console", project_id=project.id, node_id=node.id),
+                    ws_client,
+                    params={"token": self._admin_token()},
+                ) as ws:
+                    assert await ws.receive_bytes() == b"aux output"
+                    assert await ws.receive_text() == "aux line"
+                    with pytest.raises(HttpxWebSocketDisconnect):
+                        await ws.receive_bytes()
+
+        assert fake_ws.closed

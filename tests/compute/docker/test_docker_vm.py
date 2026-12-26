@@ -1560,15 +1560,16 @@ def test_host_bind_roots_config_validation():
 
 
 @pytest.mark.asyncio
-async def test_privileged_unset_means_auto(compute_project, manager):
+async def test_privileged_resolves_solely_from_explicit_field(compute_project, manager):
 
-    # unset privileged resolves automatically: plain init.sh containers run
-    # unprivileged, containers that skip init.sh (systemd NOS) stay privileged
+    # privileged is judged solely from the explicit field: unset means the
+    # auto tier (unprivileged) even for containers that skip init.sh —
+    # GNS3_SKIP_INIT no longer implies privileged
     vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=None)
     assert vm.privileged is None
     assert vm.effective_privileged is False
     vm._gns3_init = False
-    assert vm.effective_privileged is True
+    assert vm.effective_privileged is False
     vm.privileged = True
     assert vm.effective_privileged is True
     vm.privileged = False
@@ -3664,3 +3665,69 @@ async def test_create_warns_when_extra_config_under_volume(compute_project, mana
                 await vm.create()
 
     assert any("shadowed by persisted volume" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_aux_console_denied_on_privileged_container(vm):
+    # a privileged container is host-root equivalent and the aux shell bypasses
+    # the image's own authentication: denied unless the operator opts in
+    vm.privileged = True
+    vm.aux_type = "telnet"
+    vm.manager.install_resources = AsyncioMagicMock()
+    vm._get_container_state = AsyncioMagicMock(return_value="stopped")
+    vm._start_ubridge = AsyncioMagicMock()
+    vm._add_ubridge_connection = AsyncioMagicMock()
+    vm._start_console = AsyncioMagicMock()
+
+    with asyncio_patch("gns3server.compute.docker.Docker.query") as mock_query:
+        with pytest.raises(DockerError, match="privileged containers"):
+            await vm.start()
+
+    # denied before the container is started: nothing is left running behind
+    # the failed start, and enabling the setting afterwards makes the next
+    # start a full one (the running-state fast path never starts aux)
+    mock_query.assert_not_called()
+    assert vm.status != "started"
+
+
+@pytest.mark.asyncio
+async def test_aux_console_allowed_on_privileged_container_when_config_enabled(vm, manager, free_console_port):
+    vm.privileged = True
+    vm.aux_type = "telnet"
+    vm.adapters = 1
+    Config.instance().settings.Docker.allow_aux_console_on_privileged_containers = True
+    vm._start_aux = AsyncioMagicMock()
+    vm.manager.install_resources = AsyncioMagicMock()
+    vm._get_container_state = AsyncioMagicMock(return_value="stopped")
+    vm._start_ubridge = AsyncioMagicMock()
+    vm._get_namespace = AsyncioMagicMock(return_value=42)
+    vm._add_ubridge_connection = AsyncioMagicMock()
+    vm._start_console = AsyncioMagicMock()
+
+    nio = manager.create_nio(
+        {"type": "nio_udp", "lport": free_console_port, "rport": free_console_port, "rhost": "127.0.0.1"}
+    )
+    await vm.adapter_add_nio_binding(0, nio)
+
+    with patch("gns3server.compute.docker.Docker.install_busybox"):
+        with asyncio_patch("gns3server.compute.docker.Docker.query"):
+            await vm.start()
+
+    assert vm._start_aux.called
+    assert vm.status == "started"
+
+
+@pytest.mark.asyncio
+async def test_aux_console_allowed_on_regular_container(vm):
+    # ordinary images run on the auto tier (mount(2) blocked by seccomp): not
+    # host-root equivalent, no gate
+    assert vm.effective_privileged is False
+    vm.aux_type = "telnet"
+    process = MagicMock()
+    with (
+        patch("asyncio.subprocess.create_subprocess_exec", new=AsyncMock(return_value=process)),
+        patch("gns3server.compute.docker.docker_vm.AsyncioTelnetServer") as telnet_server_cls,
+    ):
+        telnet_server_cls.return_value.start = AsyncMock(return_value=MagicMock())
+        await vm._start_aux()
+    telnet_server_cls.return_value.start.assert_awaited_once()

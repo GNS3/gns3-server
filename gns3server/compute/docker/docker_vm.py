@@ -241,9 +241,10 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
         self._extra_configs = extra_configs or []
         self._memory = memory
         self._cpus = cpus
-        # whether this container runs /gns3/init.sh (vendors that skip it
-        # reset this in _parse_vendor_environment): drives the auto
-        # privileged resolution (see effective_privileged)
+        # whether this container runs /gns3/init.sh (vendor classes reset
+        # this in _parse_vendor_environment): drives volume seeding and the
+        # vendor post-start permission pass — NOT privileges, which resolve
+        # solely from the explicit privileged field (see effective_privileged)
         self._gns3_init = True
         self.privileged = privileged
         self._permissions_fixed = True
@@ -481,16 +482,16 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
     @property
     def effective_privileged(self):
         """
-        The privileged mode the container actually runs with. Unset (None)
-        means auto: only containers that skip GNS3 init.sh (systemd-based
-        NOS images) need privileged mode — init.sh no longer mounts
-        anything in-container, so ordinary images run with NET_ADMIN and
-        the default security profiles.
+        The privileged mode the container actually runs with, resolved solely
+        from the explicit ``privileged`` field: True grants all capabilities
+        (host-root equivalent), False runs with NET_ADMIN only, and unset
+        (None) runs on the auto tier (NET_ADMIN + SYS_ADMIN; the default
+        seccomp profile keeps mount(2) blocked). GNS3_SKIP_INIT no longer
+        implies privileged: images that need host-root equivalent capabilities
+        must declare ``privileged: true`` in the template.
         """
 
-        if self._privileged is not None:
-            return self._privileged
-        return not self._gns3_init
+        return bool(self._privileged)
 
     @staticmethod
     def _parse_host_bind(entry):
@@ -1494,15 +1495,16 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                # Three capability tiers (see effective_privileged):
+                # Three capability tiers (see effective_privileged), resolved
+                # solely from the explicit privileged field:
                 # - privileged=true: all capabilities;
-                # - unset (auto): NET_ADMIN + SYS_ADMIN. SYS_ADMIN is kept for
-                #   images whose daemons raise it at startup (FRR zebra's
-                #   privs_init). The default seccomp profile keeps mount(2)
-                #   blocked, so the container-to-host filesystem access of
-                #   #1944 stays closed; umount(2) of the container's own
-                #   mounts stays possible (self-inflicted config loss only,
-                #   the host is untouched);
+                # - unset (auto tier): NET_ADMIN + SYS_ADMIN. SYS_ADMIN is
+                #   kept for images whose daemons raise it at startup (FRR
+                #   zebra's privs_init). The default seccomp profile keeps
+                #   mount(2) blocked, so the container-to-host filesystem
+                #   access of #1944 stays closed; umount(2) of the
+                #   container's own mounts stays possible (self-inflicted
+                #   config loss only, the host is untouched);
                 # - privileged=false: strict NET_ADMIN -- no SYS_ADMIN, so
                 #   umount(2) is refused too (images needing SYS_ADMIN to
                 #   boot, like FRR, cannot run on this tier).
@@ -1847,6 +1849,23 @@ class DockerVM(DockerKernelDatapathMixin, BaseNode):
             await self._start_interface_monitor()
             return
         else:
+            if (
+                self.aux_type != "none"
+                and self.effective_privileged
+                and not Config.instance().settings.Docker.allow_aux_console_on_privileged_containers
+            ):
+                # A privileged container is host-root equivalent and the aux shell bypasses the
+                # image's own authentication (it is a docker exec from outside, gated by no vendor
+                # login), so the aux server must not start without an explicit operator opt-in.
+                # Checked before the container is started: a denial must not leave a running
+                # container behind the failed start, and enabling the setting afterwards makes
+                # the next start a full one (the running-state fast path never starts aux).
+                raise DockerError(
+                    "Auxiliary console is not allowed on privileged containers: set "
+                    "allow_aux_console_on_privileged_containers = true in the [Docker] section of "
+                    "gns3_server.conf to enable it"
+                )
+
             if self._console_type == "vnc" and not self._vnc_process:
                 # restart the vnc process in case it had previously crashed, on
                 # the display the container was created with; the socket left by
