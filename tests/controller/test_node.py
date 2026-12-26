@@ -249,6 +249,36 @@ async def test_create_base_script(node, config, compute, tmpdir):
     compute.post.assert_called_with("/projects/{}/vpcs/nodes".format(node.project.id), data=data, timeout=1200)
 
 
+@pytest.mark.parametrize("base_script_file", ["../outside.txt", "outside_abs"])
+async def test_create_base_script_outside_configs_path(node, config, compute, tmpdir, base_script_file):
+
+    configs_dir = tmpdir / "configs"
+    configs_dir.mkdir()
+    config.set_section_config("Server", {"configs_path": str(configs_dir)})
+    outside = tmpdir / "outside.txt"
+    with open(str(outside), "w+") as f:
+        f.write("secret")
+    if base_script_file == "outside_abs":
+        base_script_file = str(outside)
+
+    node._properties = {"base_script_file": base_script_file}
+    node._console = 2048
+
+    response = MagicMock()
+    response.json = {"console": 2048}
+    compute.post = AsyncioMagicMock(return_value=response)
+
+    assert await node.create() is True
+    data = {
+        "console": 2048,
+        "console_type": "vnc",
+        "node_id": node.id,
+        "name": "demo"
+    }
+
+    compute.post.assert_called_with("/projects/{}/vpcs/nodes".format(node.project.id), data=data, timeout=1200)
+
+
 def test_symbol(node, symbols_dir):
     """
     Change symbol should change the node size

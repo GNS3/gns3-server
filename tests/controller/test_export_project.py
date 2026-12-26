@@ -21,7 +21,6 @@ import json
 import pytest
 import aiohttp
 import zipfile
-import stat
 
 from pathlib import Path
 from unittest.mock import patch
@@ -135,9 +134,7 @@ async def test_export(tmpdir, project):
         assert 'vm-1/dynamips/test_log.txt' not in myzip.namelist()
         assert 'images/IOS/test.image' not in myzip.namelist()
 
-        assert 'vm-1/dynamips/symlink' in myzip.namelist()
-        zip_info = myzip.getinfo('vm-1/dynamips/symlink')
-        assert stat.S_ISLNK(zip_info.external_attr >> 16)
+        assert 'vm-1/dynamips/symlink' not in myzip.namelist()
 
         with myzip.open("project.gns3") as myfile:
             topo = json.loads(myfile.read().decode())["topology"]
@@ -328,6 +325,47 @@ async def test_export_with_images(tmpdir, project):
 
     with zipfile.ZipFile(str(tmpdir / 'zipfile.zip')) as myzip:
         myzip.getinfo("images/IOS/test.image")
+
+
+async def test_export_images_outside_images_directory(tmpdir, project):
+    """
+    An image path that points outside the image directories is not exported
+    """
+    from gns3server.compute.qemu import Qemu
+
+    images_dir = tmpdir / "QEMU"
+    os.makedirs(str(images_dir))
+    with open(str(images_dir / "linux.qcow2"), "w+") as f:
+        f.write("IMAGE")
+    with open(str(tmpdir / "secret.txt"), "w+") as f:
+        f.write("SECRET")
+
+    topology = {
+        "topology": {
+            "nodes": [
+                {
+                    "properties": {
+                        "hda_disk_image": str(images_dir / "linux.qcow2"),
+                        "cdrom_image": str(tmpdir / "secret.txt"),
+                        "hdb_disk_image": "../secret.txt",
+                    },
+                    "node_type": "qemu",
+                }
+            ]
+        }
+    }
+    with open(os.path.join(project.path, "test.gns3"), "w+") as f:
+        json.dump(topology, f)
+
+    with aiozipstream.ZipFile() as z:
+        with patch.object(Qemu, "get_images_directory", return_value=str(images_dir)):
+            await export_project(z, project, str(tmpdir), include_images=True)
+            await write_file(str(tmpdir / "zipfile.zip"), z)
+
+    with zipfile.ZipFile(str(tmpdir / "zipfile.zip")) as myzip:
+        assert myzip.read("images/QEMU/linux.qcow2") == b"IMAGE"
+        assert not [n for n in myzip.namelist() if n.startswith("images/") and n != "images/QEMU/linux.qcow2"]
+        assert b"SECRET" not in b"".join(myzip.read(n) for n in myzip.namelist())
 
 
 async def test_export_keep_compute_ids(tmpdir, project):

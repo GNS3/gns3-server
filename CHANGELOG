@@ -1,5 +1,12 @@
 # Change Log
 
+## 2.2.64 26/12/2026
+
+* fix(controller): prevent exporting and importing symbolic links (#3379)
+* fix(export): simplify allowed directories construction for image exports
+* fix: project export with include_images copies a host file named in a node property ending in "image" into the archive
+* fix: path traversal in node property `base_script_file` lets an API client read files of the GNS3 server host
+
 ## 2.2.63 06/12/2026
 
 * revert: allow support for Python 3.9 (#3263)
