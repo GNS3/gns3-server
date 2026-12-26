@@ -83,20 +83,23 @@ async def export_project(
             )
 
     # Export the local files
+    symlink_count = 0
     for root, dirs, files in os.walk(project._path, topdown=True, followlinks=False):
         try:
             files = [f for f in files if _is_exportable(os.path.join(root, f), include_snapshots)]
             for file in files:
                 path = os.path.join(root, file)
-                if not os.path.islink(path):
-                    try:
-                        # check if we can export the file
-                        open(path).close()
-                    except OSError as e:
-                        msg = "Could not export file {}: {}".format(path, e)
-                        log.warning(msg)
-                        project.emit_notification("log.warning", {"message": msg})
-                        continue
+                if os.path.islink(path):
+                    symlink_count += 1
+                    continue
+                try:
+                    # check if we can export the file
+                    open(path).close()
+                except OSError as e:
+                    msg = "Could not export file {}: {}".format(path, e)
+                    log.warning(msg)
+                    project.emit_notification("log.warning", {"message": msg})
+                    continue
                 # ignore the .gns3 file
                 if file.endswith(".gns3"):
                     continue
@@ -105,6 +108,9 @@ async def export_project(
             # save empty directories
             for directory in dirs:
                 path = os.path.join(root, directory)
+                if os.path.islink(path):
+                    symlink_count += 1
+                    continue
                 if path == temporary_dir:
                     continue
                 if include_snapshots is False and path.endswith("snapshots"):
@@ -114,6 +120,14 @@ async def export_project(
         except FileNotFoundError as e:
             log.warning("Cannot export local file: {}".format(e))
             continue
+    if symlink_count:
+        msg = (
+            "{} symbolic link(s) in the project directory were not exported: "
+            "links are no longer included in project archives. "
+            "Copy the target file into the project if you need it."
+        ).format(symlink_count)
+        log.warning(msg)
+        project.emit_notification("log.warning", {"message": msg})
 
     # Export files from remote computes
     for compute in project.computes:
@@ -305,6 +319,10 @@ def _export_local_image(image, zstream):
         allowed_directories = [images_directory, *images_directories(module._NODE_TYPE)]
         if not any(is_safe_path(path, d) for d in allowed_directories):
             log.warning("Image '{}' is not in an image directory and is not exported".format(image))
+            continue
+
+        if os.path.islink(path):
+            log.warning("Image '{}' is a symbolic link and is not exported".format(image))
             continue
 
         if os.path.exists(path):
