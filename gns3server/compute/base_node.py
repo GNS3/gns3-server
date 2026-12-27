@@ -783,17 +783,31 @@ class BaseNode:
                     f" console WebSocket while node output was being forwarded"
                 )
 
+        async def notify_console_lost(exc: BaseException) -> None:
+            # The console stream died while the client was still connected (e.g.
+            # the remote device reset the connection): tell the terminal, the
+            # same way a native telnet client prints "Connection closed by
+            # foreign host" instead of silently closing the window.
+            detail = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+            with contextlib.suppress(Exception):
+                # best effort: the client may already be gone
+                await websocket.send_bytes(
+                    f"\r\n[Console connection to {console_host}:{port} lost: {detail}]\r\n".encode()
+                )
+                await websocket.close(code=1000)
+
         # keep forwarding websocket data in both direction
         aws = [asyncio.create_task(ws_forward(telnet_writer)), asyncio.create_task(telnet_forward(telnet_reader))]
 
         try:
             done, _ = await asyncio.wait(aws, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
-                if not task.cancelled() and task.exception():
+                exc = task.exception()
+                if not task.cancelled() and exc is not None:
                     log.warning(
-                        f"Exception while forwarding WebSocket data to "
-                        f"{self._console_type.upper()} server: {task.exception()!r}"
+                        f"Exception while forwarding WebSocket data to {self._console_type.upper()} server: {exc!r}"
                     )
+                    await notify_console_lost(exc)
         finally:
             for task in aws:
                 if not task.done():
@@ -875,14 +889,27 @@ class BaseNode:
                 )
             except Exception as e:
                 log.warning(f"Exception while forwarding VNC data to WebSocket: {e!r}")
+                await notify_console_lost(e)
+
+        async def notify_console_lost(exc: BaseException) -> None:
+            # See the console equivalent: tell the client the VNC stream died
+            # instead of leaving it with a silent close.
+            detail = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+            with contextlib.suppress(Exception):
+                await websocket.send_bytes(
+                    f"\r\n[Console connection to {vnc_host}:{self._console_target_port()} lost: {detail}]\r\n".encode()
+                )
+                await websocket.close(code=1000)
 
         # Keep forwarding WebSocket data in both directions
         aws = [asyncio.create_task(ws_forward(vnc_writer)), asyncio.create_task(vnc_forward(vnc_reader))]
 
         done, pending = await asyncio.wait(aws, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
-            if task.exception():
-                log.warning(f"Exception while forwarding WebSocket data to VNC server: {task.exception()!r}")
+            exc = task.exception()
+            if not task.cancelled() and exc is not None:
+                log.warning(f"Exception while forwarding WebSocket data to VNC server: {exc!r}")
+                await notify_console_lost(exc)
         for task in pending:
             task.cancel()
 
