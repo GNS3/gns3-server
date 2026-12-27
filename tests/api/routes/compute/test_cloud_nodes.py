@@ -304,19 +304,25 @@ class TestCloudNodesRoutes:
         # the cloud console WebSocket must proxy to the user-configured remote
         # console host:port and forward terminal resizes as telnet NAWS
         # subnegotiations (issue #3281)
-        received = bytearray()
         resize_received = bytearray()
 
         async def handle_client(reader, writer):
-            while True:
-                data = await reader.read(1024)
-                if not data:
-                    break
-                if data.startswith(b"\xff\xfb\x1f"):
-                    resize_received.extend(data)
-                else:
-                    writer.write(b"echo:" + data)
-                    await writer.drain()
+            try:
+                while True:
+                    data = await reader.read(1024)
+                    if not data:
+                        break
+                    if data.startswith(b"\xff\xfb\x1f"):
+                        resize_received.extend(data)
+                    else:
+                        writer.write(b"echo:" + data)
+                        await writer.drain()
+            finally:
+                # The compute side half-closes (FIN) and asyncio keeps this
+                # server-side transport open (eof_received returns True on a
+                # plain socket), so the connection is never detached and
+                # Server.wait_closed() hangs on Python 3.12: close our side.
+                writer.close()
 
         server = await asyncio.start_server(handle_client, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
@@ -353,13 +359,18 @@ class TestCloudNodesRoutes:
         received = bytearray()
 
         async def handle_client(reader, writer):
-            while True:
-                data = await reader.read(65536)
-                if not data:
-                    break
-                received.extend(data)
-                writer.write(data)
-                await writer.drain()
+            try:
+                while True:
+                    data = await reader.read(65536)
+                    if not data:
+                        break
+                    received.extend(data)
+                    writer.write(data)
+                    await writer.drain()
+            finally:
+                # See the telnet test: without closing our side the server-side
+                # transport stays half-open and wait_closed() hangs on 3.12.
+                writer.close()
 
         server = await asyncio.start_server(handle_client, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
