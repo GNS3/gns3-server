@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gns3-server"
 description = "GNS3 server (controller and compute) for GNS3 network simulator"
+license = "GPL-3.0-or-later"
 license-files = ["LICENSE", "THIRD-PARTY-LICENSES.md"]
 authors = [
   { name = "Jeremy Grossmann", email = "developers@gns3.com" }
