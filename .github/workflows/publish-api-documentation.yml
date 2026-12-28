@@ -2,6 +2,12 @@ name: publish-api-documentation
 
 on:
   workflow_dispatch:
+    inputs:
+      source_branch:
+        description: "3.x branch to publish API documentation from"
+        required: true
+        default: "3.1"
+        type: string
   push:
     tags:
       - v3.*
@@ -19,11 +25,27 @@ jobs:
     - uses: actions/setup-python@v6
       with:
         python-version: 3.12
-    - name: Merge changes from 3.1 branch
+    - name: Merge changes from release branch
+      env:
+        SOURCE_BRANCH_INPUT: ${{ inputs.source_branch }}
       run: |
         git config user.name github-actions
         git config user.email github-actions@github.com
-        git merge origin/3.1 -X theirs
+        if [[ "$GITHUB_REF" == refs/tags/v3.* ]]; then
+          if [[ "$GITHUB_REF_NAME" =~ ^v(3\.[0-9]+)(\.|$) ]]; then
+            source_branch="${BASH_REMATCH[1]}"
+          else
+            echo "Cannot determine source branch from tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+        else
+          source_branch="$SOURCE_BRANCH_INPUT"
+        fi
+        if [[ ! "$source_branch" =~ ^3\.[0-9]+$ ]]; then
+          echo "Invalid source branch: $source_branch (expected 3.x)" >&2
+          exit 1
+        fi
+        git merge "origin/$source_branch" -X theirs
     - name: Install GNS3 server and dependencies
       run: |
         python -m pip install --upgrade pip
