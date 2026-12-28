@@ -551,6 +551,30 @@ class _GoneConsoleWebsocket:
         raise WebSocketDisconnect(code=1006)
 
 
+class _RecordingConsoleWebsocket:
+    """
+    Stand-in for the compute-side WebSocket that stays connected and records
+    what the console pump sends to the peer.
+    """
+
+    def __init__(self):
+        self.client = SimpleNamespace(host="127.0.0.1", port=5000)
+        self.sent = []
+        self.closed = None
+
+    async def receive(self):
+        # the client never sends anything and never leaves: the pump task
+        # stays pending until the teardown cancels it
+        await asyncio.sleep(3600)
+        return {"type": "websocket.disconnect"}
+
+    async def send_bytes(self, data):
+        self.sent.append(data)
+
+    async def close(self, code=1000):
+        self.closed = code
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [ConnectionError, asyncio.CancelledError])
 async def test_console_websocket_releases_ssh_connection_when_terminal_setup_fails(node, monkeypatch, failure):
@@ -761,3 +785,132 @@ async def test_delete_directory_failure_raises(node, monkeypatch):
     with pytest.raises(ComputeError):
         await node.delete()
     assert os.path.exists(working_dir)
+
+
+@pytest.mark.asyncio
+async def test_console_target_accessors_default_to_the_console_stream(compute_project, manager):
+    # the default accessors must keep every existing node type on the compute
+    # console stream: the extraction is a no-op for them
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    assert node._console_target_host() == manager.port_manager.console_host
+    assert node._console_target_port() == node.console
+    assert node._console_target_kind() == "telnet"
+
+
+@pytest.mark.asyncio
+async def test_console_websocket_connects_to_console_target(compute_project, manager, port_manager, monkeypatch):
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    node.status = "started"
+
+    connected = {}
+    telnet_reader = MagicMock()
+    telnet_reader.at_eof.return_value = True
+    telnet_writer = MagicMock()
+    telnet_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(host, port, *args, **kwargs):
+        connected["host"] = host
+        connected["port"] = port
+        return telnet_reader, telnet_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    await node.start_websocket_console(_GoneConsoleWebsocket())
+
+    assert connected["host"] == port_manager.console_host
+    assert connected["port"] == node.console
+
+
+@pytest.mark.asyncio
+async def test_console_websocket_closes_when_console_host_is_empty(compute_project, manager, monkeypatch):
+    # an empty console host must close the WebSocket with an explicit message:
+    # getaddrinfo("") would resolve to the compute's own loopback and silently
+    # dial it (e.g. a Cloud node with a remote console type but no host set)
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    node.status = "started"
+    monkeypatch.setattr(node, "_console_target_host", lambda: "")
+    open_connection = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+    await node.start_websocket_console(websocket)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_connection.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_vnc_websocket_closes_when_console_host_is_empty(compute_project, manager, monkeypatch):
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "vnc"
+    node.status = "started"
+    monkeypatch.setattr(node, "_console_target_host", lambda: "")
+    open_connection = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+    await node.start_vnc_websocket_console(websocket)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_connection.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_console_websocket_notifies_when_console_stream_resets(compute_project, manager, monkeypatch):
+    # when the console stream dies while the client is still connected (e.g. the
+    # remote device behind a cloud node resets the connection), the terminal must
+    # be told instead of getting a silent close (issue #3281 smoke testing)
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    node.status = "started"
+
+    telnet_reader = MagicMock()
+    telnet_reader.at_eof.return_value = False
+    telnet_reader.read = AsyncioMagicMock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
+    telnet_writer = MagicMock()
+    telnet_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(*args, **kwargs):
+        return telnet_reader, telnet_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+
+    websocket = _RecordingConsoleWebsocket()
+    await node.start_websocket_console(websocket)
+
+    notification = b"".join(websocket.sent)
+    assert manager.port_manager.console_host.encode() in notification
+    assert str(node.console).encode() in notification
+    assert b"Connection reset by peer" in notification
+    assert websocket.closed == 1000
+
+
+@pytest.mark.asyncio
+async def test_vnc_console_websocket_notifies_when_vnc_server_resets(compute_project, manager, monkeypatch):
+    # same notification for the VNC pump: the read-side failure is swallowed by
+    # the pump's own exception handler, so it must notify there too
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "vnc"
+    node.status = "started"
+
+    vnc_reader = MagicMock()
+    vnc_reader.at_eof.return_value = False
+    vnc_reader.read = AsyncioMagicMock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
+    vnc_writer = MagicMock()
+    vnc_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(*args, **kwargs):
+        return vnc_reader, vnc_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+
+    websocket = _RecordingConsoleWebsocket()
+    await node.start_vnc_websocket_console(websocket)
+
+    notification = b"".join(websocket.sent)
+    assert b"Connection reset by peer" in notification
+    assert websocket.closed == 1000

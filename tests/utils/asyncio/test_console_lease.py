@@ -185,6 +185,12 @@ async def test_cancelled_browser_bridge_releases_console_for_export(console_type
         name="ASAv",
         _console_type=console_type,
         console=port,
+        # start_websocket_console resolves the connection target through the
+        # console target accessors: the stub must expose them (a plain
+        # attribute is not enough, they are methods on BaseNode)
+        _console_target_host=lambda: "127.0.0.1",
+        _console_target_port=lambda: port,
+        _console_target_kind=lambda: console_type,
         _manager=SimpleNamespace(port_manager=SimpleNamespace(console_host="127.0.0.1")),
     )
     receiving, stopped = asyncio.Event(), asyncio.Event()

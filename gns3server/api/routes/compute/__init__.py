@@ -176,6 +176,15 @@ compute_api.include_router(
     tags=["Cloud nodes"],
 )
 
+# WebSocket routes are mounted without the include-level compute authentication:
+# it authenticates HTTP requests and would deny WebSocket upgrades with an HTTP
+# response instead of the in-band WebSocket error (see ethernet_switch_nodes.ws_router).
+compute_api.include_router(
+    cloud_nodes.ws_router,
+    prefix="/projects/{project_id}/cloud/nodes",
+    tags=["Cloud nodes"],
+)
+
 compute_api.include_router(docker_nodes.router, prefix="/projects/{project_id}/docker/nodes", tags=["Docker nodes"])
 
 compute_api.include_router(
