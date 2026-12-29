@@ -11,6 +11,7 @@ folded into one user message instead of replaying the raw thread messages.
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from gns3server.agent.gns3_copilot.agent import title_generator as mod
@@ -22,17 +23,18 @@ class _FakeTitleModel:
     def __init__(self, calls: list[tuple[list[BaseMessage], Any]]) -> None:
         self._calls = calls
 
-    def invoke(self, messages: list[BaseMessage], config: Any = None) -> SimpleNamespace:
+    async def ainvoke(self, messages: list[BaseMessage], config: Any = None) -> SimpleNamespace:
         self._calls.append((messages, config))
         return SimpleNamespace(text="QinQ Topology Overview")
 
 
-def test_title_request_ends_with_user_message(monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_title_request_ends_with_user_message(monkeypatch) -> None:
     calls: list = []
     monkeypatch.setattr(mod, "get_prompt", lambda name: "Generate a concise title.")
     monkeypatch.setattr(mod, "create_title_model", lambda llm_config: _FakeTitleModel(calls))
 
-    title = mod.generate_conversation_title(
+    title = await mod.generate_conversation_title(
         [
             HumanMessage(content="hello"),
             AIMessage(content=[{"text": "Hi there, how can I help?", "type": "text", "index": 0}]),
@@ -54,15 +56,16 @@ def test_title_request_ends_with_user_message(monkeypatch) -> None:
     assert config is None
 
 
-def test_model_failure_falls_back_to_the_first_user_message(monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_model_failure_falls_back_to_the_first_user_message(monkeypatch) -> None:
     class _Broken:
-        def invoke(self, messages, config=None):
+        async def ainvoke(self, messages, config=None):
             raise RuntimeError("provider down")
 
     monkeypatch.setattr(mod, "get_prompt", lambda name: "Generate a concise title.")
     monkeypatch.setattr(mod, "create_title_model", lambda llm_config: _Broken())
 
-    title = mod.generate_conversation_title(
+    title = await mod.generate_conversation_title(
         [HumanMessage(content="block the pppoe session on R1 please"), AIMessage(content="Done.")],
         {"provider": "deepseek"},
     )
@@ -70,14 +73,16 @@ def test_model_failure_falls_back_to_the_first_user_message(monkeypatch) -> None
     assert title.startswith("block the pppoe session")
 
 
-def test_empty_messages_use_the_untitled_fallback(monkeypatch) -> None:
-    assert mod.generate_conversation_title([], {"provider": "openai"}) == mod.UNTITLED_SESSION_FALLBACK
+@pytest.mark.asyncio
+async def test_empty_messages_use_the_untitled_fallback(monkeypatch) -> None:
+    assert await mod.generate_conversation_title([], {"provider": "openai"}) == mod.UNTITLED_SESSION_FALLBACK
 
 
-def test_missing_prompt_falls_back(monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_missing_prompt_falls_back(monkeypatch) -> None:
     monkeypatch.setattr(mod, "get_prompt", lambda name: "")
 
-    title = mod.generate_conversation_title(
+    title = await mod.generate_conversation_title(
         [HumanMessage(content="configure ospf area 0"), AIMessage(content="Done.")],
         {"provider": "openai"},
     )
@@ -85,15 +90,16 @@ def test_missing_prompt_falls_back(monkeypatch) -> None:
     assert title.startswith("configure ospf area 0")
 
 
-def test_long_titles_are_truncated_and_sanitized(monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_long_titles_are_truncated_and_sanitized(monkeypatch) -> None:
     class _Long:
-        def invoke(self, messages, config=None):
+        async def ainvoke(self, messages, config=None):
             return SimpleNamespace(text="A" * 60 + "\nwith a newline")
 
     monkeypatch.setattr(mod, "get_prompt", lambda name: "Generate a concise title.")
     monkeypatch.setattr(mod, "create_title_model", lambda llm_config: _Long())
 
-    title = mod.generate_conversation_title(
+    title = await mod.generate_conversation_title(
         [HumanMessage(content="hello"), AIMessage(content="hi")],
         {"provider": "openai"},
     )

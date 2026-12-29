@@ -493,7 +493,7 @@ class AgentService:
                     final_state = await graph.aget_state(config)
                     messages = final_state.values.get("messages", []) if final_state else []
                     if messages:
-                        generated_title = generate_conversation_title(messages, llm_config or {})
+                        generated_title = await generate_conversation_title(messages, llm_config or {})
                         if generated_title and generated_title != current_session.title:
                             await repo.update_session(thread_id=session_id, title=generated_title)
                             log.info(

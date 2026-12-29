@@ -50,7 +50,7 @@ UNTITLED_SESSION_FALLBACK = "Untitled Session"
 TITLE_MAX_LENGTH = 40
 
 
-def generate_conversation_title(messages: list[BaseMessage], llm_config: dict) -> str:
+async def generate_conversation_title(messages: list[BaseMessage], llm_config: dict) -> str:
     """Generate a conversation title from the final turn's transcript.
 
     Args:
@@ -82,7 +82,7 @@ def generate_conversation_title(messages: list[BaseMessage], llm_config: dict) -
     # Call the title generation model (create fresh instance for each call)
     try:
         title_model = create_title_model(llm_config=llm_config)
-        response = title_model.invoke(title_prompt_messages)
+        response = await title_model.ainvoke(title_prompt_messages)
         raw_content = response.text
 
         new_title = raw_content.strip()
