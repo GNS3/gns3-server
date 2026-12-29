@@ -135,7 +135,7 @@ except ImportError:
     pass
 
 from .compute.atm_switch_nodes import ATMSwitch, ATMSwitchCreate, ATMSwitchUpdate
-from .compute.cloud_nodes import Cloud, CloudCreate, CloudUpdate
+from .compute.cloud_nodes import Cloud, CloudCreate, CloudUpdate, HostInterface
 from .compute.docker_nodes import Docker, DockerCreate, DockerUpdate
 from .compute.dynamips_nodes import Dynamips, DynamipsCreate, DynamipsUpdate
 from .compute.ethernet_hub_nodes import EthernetHub, EthernetHubCreate, EthernetHubUpdate
@@ -309,6 +309,7 @@ __all__ = [
     "FrameRelaySwitchUpdate",
     "GroupMCPTools",
     "GroupMCPToolsUpdate",
+    "HostInterface",
     "IOUCreate",
     "IOULicense",
     "IOUStart",

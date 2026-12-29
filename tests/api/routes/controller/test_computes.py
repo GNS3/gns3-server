@@ -215,6 +215,23 @@ class TestComputeFeatures:
                 },
             ]
 
+    async def test_compute_list_network_interfaces(self, app: FastAPI, client: AsyncClient) -> None:
+
+        params = {"protocol": "http", "host": "localhost", "port": 4242, "user": "julien", "password": "secure"}
+
+        response = await client.post(app.url_path_for("create_compute"), json=params)
+        compute_id = response.json()["compute_id"]
+
+        interfaces = [
+            {"name": "eth0", "type": "ethernet", "special": False},
+            {"name": "tap0", "type": "tap", "special": False},
+        ]
+        with asyncio_patch("gns3server.controller.compute.Compute.forward", return_value=interfaces) as mock:
+            response = await client.get(f"/v3/computes/{compute_id}/network/interfaces")
+            assert response.status_code == status.HTTP_200_OK
+            mock.assert_called_with("GET", "network", "interfaces")
+            assert [(i["name"], i["type"]) for i in response.json()] == [("eth0", "ethernet"), ("tap0", "tap")]
+
     async def test_compute_list_docker_images_reports_template_usage(self, app: FastAPI, client: AsyncClient) -> None:
         """
         The docker image list reports how many Docker templates reference
