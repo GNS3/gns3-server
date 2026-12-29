@@ -5,7 +5,6 @@ import RFB from './novnc/core/rfb.js';
 
   // Parse URL parameters
   const params = new URLSearchParams(window.location.search);
-  const wsUrl = params.get('ws_url');
   const nodeName = params.get('node_name') || 'VNC';
   const autoconnect = params.get('autoconnect') !== '0';
 
@@ -22,6 +21,9 @@ import RFB from './novnc/core/rfb.js';
   const clipboardModal = document.getElementById('clipboard-modal');
   const modalOverlay = document.getElementById('modal-overlay');
   const clipboardText = document.getElementById('clipboard-text');
+  const passwordModal = document.getElementById('password-modal');
+  const passwordOverlay = document.getElementById('password-overlay');
+  const passwordInput = document.getElementById('vnc-password');
 
   // State
   let rfb = null;
@@ -29,6 +31,7 @@ import RFB from './novnc/core/rfb.js';
   let scale = 1.0;
   let isConnected = false;
   let toolbarVisible = false;
+  let passwordSubmitCallback = null;
   let mediaRecorder = null;
   let recordedChunks = [];
   let isRecording = false;
@@ -107,12 +110,98 @@ import RFB from './novnc/core/rfb.js';
     }
   }
 
-  // Validate required parameters
-  if (!wsUrl) {
+  // ===== VNC Password Dialog =====
+
+  // Open the in-page password dialog (the native prompt() is blocked in some
+  // iframe contexts and does not match the rest of the page)
+  function openPasswordDialog(onSubmit) {
+    passwordSubmitCallback = onSubmit;
+    // Suspend the connection timeout while waiting for the user's input
+    clearTimeout(connectionTimeout);
+    updateStatus('Waiting for VNC password...');
+    passwordOverlay.style.display = 'block';
+    passwordModal.style.display = 'block';
+    passwordInput.value = '';
+    passwordInput.focus();
+  }
+
+  function closePasswordDialog() {
+    passwordSubmitCallback = null;
+    passwordOverlay.style.display = 'none';
+    passwordModal.style.display = 'none';
+    if (rfb) {
+      rfb.focus();
+    }
+  }
+
+  function handlePasswordCancelled() {
+    closePasswordDialog();
     showError(
-      'Missing Parameter',
-      'WebSocket URL (ws_url) is required. Please close this window and try opening the console again.'
+      'Authentication Required',
+      'This VNC server requires a password. Please close this window and try again with the correct credentials.'
     );
+    rfb.disconnect();
+  }
+
+  function submitPassword() {
+    const onSubmit = passwordSubmitCallback;
+    const password = passwordInput.value;
+
+    if (!onSubmit) {
+      closePasswordDialog();
+      return;
+    }
+    if (!password) {
+      // An empty password cannot succeed: treat it as a cancel
+      handlePasswordCancelled();
+      return;
+    }
+
+    closePasswordDialog();
+    log('Sending VNC credentials');
+    onSubmit(password);
+    // The timeout was suspended while the dialog was open: re-arm it so a
+    // stalling server still surfaces as a timeout instead of hanging forever
+    armConnectionTimeout();
+  }
+
+  // Abort the connection with a clear message when the VNC handshake stalls
+  function armConnectionTimeout() {
+    clearTimeout(connectionTimeout);
+    connectionTimeout = setTimeout(() => {
+      if (rfb && rfb._rfb_connection_state !== 'connected') {
+        showError(
+          'Connection Timeout',
+          'Could not connect to the VNC server. Please verify:\n\n' +
+            '• The node is started\n' +
+            '• The console type is set to VNC\n' +
+            '• Your network connection is stable\n' +
+            '• No firewall is blocking the connection'
+        );
+        if (rfb) {
+          rfb.disconnect();
+        }
+      }
+    }, 15000); // 15 second timeout
+  }
+
+  // Build the WebSocket URL from the controller record saved by the web UI, so the
+  // token stays out of the page URL. The host must come from that record too: taking
+  // it from the page URL would let a crafted link send the token to another server.
+  function getWsUrl() {
+    const controller = JSON.parse(localStorage.getItem(`controller-${params.get('controller_id')}`));
+    if (!controller?.authToken) {
+      showError('Session Expired', 'Please log in to the controller again, then reload this page.');
+      return null;
+    }
+    const protocol = controller.protocol === 'https:' ? 'wss' : 'ws';
+    const projectId = encodeURIComponent(params.get('project_id'));
+    const nodeId = encodeURIComponent(params.get('node_id'));
+    return `${protocol}://${controller.host}:${controller.port}/v3/projects/${projectId}/nodes/${nodeId}/console/vnc?token=${controller.authToken}`;
+  }
+
+  const wsUrl = getWsUrl();
+  if (!wsUrl) {
     return;
   }
 
@@ -183,20 +272,25 @@ import RFB from './novnc/core/rfb.js';
     });
 
     // Event: Credentials required
-    rfbInstance.addEventListener('credentialsrequired', () => {
+    rfbInstance.addEventListener('credentialsrequired', (e) => {
       log('VNC server requires authentication');
-      const password = prompt('Enter VNC password:');
 
-      if (password) {
-        log('Sending VNC credentials');
-        rfbInstance.sendCredentials({ password: password });
-      } else {
+      // Only password-only authentication (VNC Auth / Tight subtypes) is
+      // collectable here; servers demanding username/target credentials
+      // (e.g. RSA-AES) cannot be completed from this page
+      const types = (e.detail && e.detail.types) || ['password'];
+      if (types.some((type) => type !== 'password')) {
         showError(
-          'Authentication Required',
-          'This VNC server requires a password. Please close this window and try again with the correct credentials.'
+          'Unsupported Authentication',
+          'This VNC server requires username-based authentication, which the web VNC console does not support. Use the native console handler for this node instead.'
         );
         rfbInstance.disconnect();
+        return;
       }
+
+      openPasswordDialog((password) => {
+        rfbInstance.sendCredentials({ password: password });
+      });
     });
 
     // Event: Security failure
@@ -1312,6 +1406,12 @@ import RFB from './novnc/core/rfb.js';
         return;
       }
 
+      // The token may have been refreshed or cleared since the last connection
+      const wsUrl = getWsUrl();
+      if (!wsUrl) {
+        return;
+      }
+
       // If disconnected, we need to recreate the RFB object
       log('Reconnecting...');
 
@@ -1507,6 +1607,20 @@ import RFB from './novnc/core/rfb.js';
     document.getElementById('btn-clipboard-cancel').addEventListener('click', closeClipboard);
     modalOverlay.addEventListener('click', closeClipboard);
 
+    // VNC password dialog
+    document.getElementById('btn-password-submit').addEventListener('click', submitPassword);
+    document.getElementById('btn-password-cancel').addEventListener('click', handlePasswordCancelled);
+    passwordOverlay.addEventListener('click', handlePasswordCancelled);
+    passwordInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitPassword();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        handlePasswordCancelled();
+      }
+    });
+
     // Close dropdowns when clicking outside
     document.addEventListener('click', handleClickOutside);
 
@@ -1518,27 +1632,13 @@ import RFB from './novnc/core/rfb.js';
 
   // Connection timeout handler
   if (autoconnect) {
-    connectionTimeout = setTimeout(() => {
-      if (rfb && rfb._rfb_connection_state !== 'connected') {
-        showError(
-          'Connection Timeout',
-          'Could not connect to the VNC server. Please verify:\n\n' +
-            '• The node is started\n' +
-            '• The console type is set to VNC\n' +
-            '• Your network connection is stable\n' +
-            '• No firewall is blocking the connection'
-        );
-        if (rfb) {
-          rfb.disconnect();
-        }
-      }
-    }, 15000); // 15 second timeout
+    armConnectionTimeout();
   }
 
   // Initialize noVNC
   try {
     log('Initializing noVNC RFB connection...');
-    log(`WebSocket URL: ${wsUrl.replace(/ticket=[^&]+/, 'ticket=***')}`); // Hide token in logs
+    log(`WebSocket URL: ${wsUrl.replace(/token=[^&]+/, 'token=***')}`); // Hide token in logs
 
     // Create RFB instance
     rfb = new RFB(container, wsUrl, {
