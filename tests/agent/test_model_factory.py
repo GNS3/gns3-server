@@ -3,8 +3,9 @@ Tests for the model factory request controls.
 
 A silent provider connection used to wait for the OpenAI SDK default of
 600s before the SDK retried. The factory now sets a shorter timeout and
-a bounded retry count for the providers that accept them, keeps usage
-metadata in streaming mode, and never sends sampling parameters.
+a bounded retry count for the providers that accept them, gives title
+generation its own short budget, keeps usage metadata in streaming mode,
+and never sends sampling parameters.
 """
 
 from typing import Any
@@ -81,12 +82,32 @@ def test_google_genai_gets_timeout_but_not_stream_usage(captured: dict[str, Any]
     assert "stream_usage" not in captured
 
 
-def test_title_model_gets_the_same_controls(captured: dict[str, Any]) -> None:
+def test_title_model_gets_a_short_request_budget(captured: dict[str, Any]) -> None:
     model_factory.create_title_model(_config())
 
-    assert captured["timeout"] == model_factory.DEFAULT_REQUEST_TIMEOUT_S
-    assert captured["max_retries"] == model_factory.DEFAULT_MAX_RETRIES
+    assert captured["timeout"] == model_factory.TITLE_REQUEST_TIMEOUT_S
+    assert captured["max_retries"] == model_factory.TITLE_MAX_RETRIES
     assert captured["stream_usage"] is True
+
+
+def test_title_model_honors_a_stricter_configured_timeout(captured: dict[str, Any]) -> None:
+    model_factory.create_title_model(_config(request_timeout="10"))
+    assert captured["timeout"] == 10.0
+
+
+def test_title_model_ignores_a_looser_configured_timeout(captured: dict[str, Any]) -> None:
+    model_factory.create_title_model(_config(request_timeout="600"))
+    assert captured["timeout"] == model_factory.TITLE_REQUEST_TIMEOUT_S
+
+
+def test_title_model_providers_without_request_controls_get_none(captured: dict[str, Any]) -> None:
+    """Ollama rejects these kwargs at construction; the title budget must
+    not leak into providers that cannot accept it."""
+    model_factory.create_title_model(_config(provider="ollama", base_url="http://localhost:11434"))
+
+    assert "timeout" not in captured
+    assert "max_retries" not in captured
+    assert "stream_usage" not in captured
 
 
 def test_temperature_is_never_forwarded(captured: dict[str, Any]) -> None:
