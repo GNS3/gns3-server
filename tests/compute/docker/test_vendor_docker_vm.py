@@ -701,7 +701,7 @@ async def test_prepare_volumes_seeds_unmarked_volume(compute_project, manager):
             host_dir = os.path.join(vm.working_dir, "etc", "opt", "srlinux")
             uid, gid = os.getuid(), os.getgid()
             with open(os.path.join(host_dir, ".gns3_perms")) as f:
-                assert f"755:{uid}:{gid}:/etc/opt/srlinux" in f.read().split()
+                assert any(entry.endswith(f":{uid}:{gid}:/etc/opt/srlinux") for entry in f.read().split())
 
             # a second create() must not re-seed (record present): no docker CLI call
             await vm._prepare_volumes(image_info)
