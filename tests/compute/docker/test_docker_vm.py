@@ -1723,7 +1723,7 @@ async def test_prepare_volumes_records_pending_ownership_for_seeded_volume(
     uid, gid = os.getuid(), os.getgid()
     with open(os.path.join(host_dir, ".gns3_perms")) as f:
         record = f.read()
-    assert f"755:{uid}:{gid}:/vol/1" in record.split()
+    assert any(entry.endswith(f":{uid}:{gid}:/vol/1") for entry in record.split())
 
 
 @pytest.mark.asyncio

@@ -1,13 +1,13 @@
 # GNS3 Server Core Dependencies
-uvicorn==0.55.0
+uvicorn==0.58.0
 pydantic==2.14.4
-fastapi==0.165.2
+fastapi==0.170.1
 python-multipart==0.0.37
 websockets==17.4
 aiohttp>=3.14.5,<3.15
 aiofiles>=25.1.0,<26.0
 Jinja2>=3.1.6,<3.2
-sentry-sdk>=3.0.1,<4  # optional dependency
+sentry-sdk>=3.1.0,<4  # optional dependency
 psutil>=7.2.2
 distro>=1.9.0
 py-cpuinfo>=9.0.0,<10.0
@@ -26,7 +26,7 @@ truststore>=0.10.5
 # Shared dependencies (also used by AI Copilot)
 telnetlib3==5.0.3
 prompt-toolkit>=3.0.52,<4
-asyncssh>=2.24.2,<3
+asyncssh>=2.25.0,<3
 typing-extensions>=4.16.0
 requests>=2.34.2
 urllib3>=2.8.1

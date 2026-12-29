@@ -31,6 +31,7 @@ import pytest
 from gns3server.agent.mcp import mcp
 from gns3server.agent.mcp.tool_access import TOOL_SPECS, tool_visible
 from gns3server.api.routes.controller import router as controller_router
+from tests.api.routes.test_routes import _iter_routes
 
 PRIVILEGE_CHECKS = (
     "has_privilege.<locals>.get_user_and_check_privilege",
@@ -47,7 +48,7 @@ def _dependency_privileges(route) -> set[str]:
     if dependant is not None:
         deps += list(dependant.dependencies)
     for dep in deps:
-        fn = getattr(dep, "dependency", None)
+        fn = getattr(dep, "dependency", None) or getattr(dep, "call", None)
         if fn is not None and getattr(fn, "__qualname__", "") in PRIVILEGE_CHECKS:
             for cell in fn.__closure__ or []:
                 value = cell.cell_contents
@@ -61,23 +62,19 @@ def route_privileges() -> dict[tuple[str, str], set[str]]:
     """(method, path) -> required privileges, flattened from the controller router."""
 
     table: dict[tuple[str, str], set[str]] = {}
-    for included in controller_router.routes:
-        for candidate in included.effective_candidates():
-            original = candidate.original_route
-            path = candidate.path
-            if not path:
-                # websocket candidates carry no effective path: rebuild it
-                # from the include prefix and the sub-router route path
-                prefix = getattr(included.include_context, "prefix", "") or ""
-                path = prefix + getattr(original, "path", "")
-            if not path:
-                continue
-            methods = getattr(original, "methods", None) or {"WS"}
-            privs = _dependency_privileges(original)
-            for method in methods:
-                entry = table.setdefault((method, path), set())
-                entry |= privs
+    for path, route in _iter_routes(controller_router.routes):
+        path = path.rstrip("/") or "/"
+        methods = getattr(route, "methods", None) or {"WS"}
+        privs = _dependency_privileges(route)
+        for method in methods:
+            entry = table.setdefault((method, path), set())
+            entry |= privs
     return table
+
+
+def test_route_privileges_include_http_and_websocket_dependencies(route_privileges) -> None:
+    assert route_privileges[("GET", "/projects/{project_id}/nodes")] == {"Node.Audit"}
+    assert route_privileges[("WS", "/projects/{project_id}/nodes/{node_id}/console/ws")] == {"Node.Console"}
 
 
 # Every endpoint each tool calls. Kept in the test (not in the product
