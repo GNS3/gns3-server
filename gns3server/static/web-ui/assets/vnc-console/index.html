@@ -608,6 +608,89 @@
         background: rgba(255, 255, 255, 0.15);
       }
 
+      /* VNC Password Modal */
+      #password-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: rgba(0, 0, 0, 0.7);
+        z-index: 1003;
+        display: none;
+      }
+
+      #password-modal {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        background: #2a2a2a;
+        padding: 20px;
+        border-radius: 8px;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+        width: min(400px, calc(100vw - 32px));
+        max-height: calc(100dvh - 32px);
+        overflow: auto;
+        z-index: 1004;
+        display: none;
+      }
+
+      #password-modal h3 {
+        color: #fff;
+        margin-bottom: 8px;
+        font-size: 18px;
+      }
+
+      #password-modal p {
+        color: #aaa;
+        margin-bottom: 16px;
+        line-height: 1.5;
+        font-size: 13px;
+      }
+
+      #password-modal input {
+        width: 100%;
+        background: #1a1a1a;
+        color: #fff;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 4px;
+        padding: 12px;
+        font-size: 14px;
+        margin-bottom: 16px;
+        box-sizing: border-box;
+      }
+
+      #password-modal .button-group {
+        display: flex;
+        gap: 8px;
+        justify-content: flex-end;
+      }
+
+      #password-modal button {
+        background: #1976d2;
+        color: #fff;
+        border: none;
+        padding: 8px 16px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 500;
+        transition: background-color 0.2s;
+      }
+
+      #password-modal button:hover {
+        background: #1565c0;
+      }
+
+      #password-modal button.secondary {
+        background: rgba(255, 255, 255, 0.1);
+      }
+
+      #password-modal button.secondary:hover {
+        background: rgba(255, 255, 255, 0.15);
+      }
+
       /* Modal overlay */
       #modal-overlay {
         position: fixed;
@@ -790,6 +873,24 @@
       <div class="button-group">
         <button class="secondary" id="btn-clipboard-cancel">Cancel</button>
         <button id="btn-clipboard-send">Send to Remote</button>
+      </div>
+    </div>
+
+    <!-- VNC Password Modal -->
+    <div id="password-overlay"></div>
+    <div id="password-modal">
+      <h3>VNC Authentication</h3>
+      <p>This VNC server requires a password.</p>
+      <input
+        type="password"
+        id="vnc-password"
+        autocomplete="off"
+        placeholder="VNC password"
+        aria-label="VNC password"
+      />
+      <div class="button-group">
+        <button class="secondary" id="btn-password-cancel">Cancel</button>
+        <button id="btn-password-submit">Connect</button>
       </div>
     </div>
 
