@@ -5,6 +5,7 @@ This module provides functions to collect and aggregate statistics
 about Web Wireshark containers and sessions.
 """
 
+import asyncio
 import logging
 import subprocess
 from typing import Any, Dict, List, Optional
@@ -104,7 +105,11 @@ async def _get_container_resource_stats(container_id: str) -> Optional[Dict]:
         Dictionary with memory, cpu, and pids, or None if failed
     """
     try:
-        result = subprocess.run(
+        # Off the event loop: docker stats is an external subprocess that
+        # can take up to its full timeout, and this is awaited once per
+        # running container from the statistics endpoint.
+        result = await asyncio.to_thread(
+            subprocess.run,
             ["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}\t{{.CPUPerc}}\t{{.PIDs}}", container_id],
             capture_output=True,
             text=True,
