@@ -122,3 +122,4 @@ gh pr create \
     --title "$PR_TITLE" \
     --label "appliance-bundle" \
     --body-file "$PR_BODY"
+git switch "$BASE_BRANCH"

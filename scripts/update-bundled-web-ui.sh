@@ -173,7 +173,7 @@ then
 
   PR_BRANCH="feat/bundle-web-ui-${TAG//\//-}"
   PR_TITLE="feat(web-ui): bundle web-ui ${TAG}"
-  PR_BODY="Bundles web-ui ${TAG} from https://github.com/GNS3/gns3-web-ui/releases#release-${TAG}"
+  PR_BODY="Bundles web-ui \`${TAG}\`: https://github.com/GNS3/gns3-web-ui/releases#release-${TAG}"
 
   git switch -c "$PR_BRANCH"
   git commit --only -m "$PR_TITLE" -- gns3server/static/web-ui
@@ -185,4 +185,5 @@ then
     --title "$PR_TITLE" \
     --label "web-ui-bundle" \
     --body "$PR_BODY"
+  git switch "$BASE_BRANCH"
 fi
