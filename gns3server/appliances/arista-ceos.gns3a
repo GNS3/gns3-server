@@ -25,6 +25,7 @@
                 "memory": 2048,
                 "cpus": 1,
                 "image": "ceos:4.37.0F",
+                "privileged": true,
                 "console_type": "docker_exec",
                 "environment": "GNS3_SKIP_INIT=1\nGNS3_CONSOLE_CMD=Cli\nINTFTYPE=eth\nETBA=1\nSKIP_ZEROTOUCH_BARRIER_IN_SYSDBINIT=1\nCEOS=1\nEOS_PLATFORM=ceoslab",
                 "start_command": "/sbin/init systemd.setenv=INTFTYPE=eth systemd.setenv=ETBA=1 systemd.setenv=SKIP_ZEROTOUCH_BARRIER_IN_SYSDBINIT=1 systemd.setenv=CEOS=1 systemd.setenv=EOS_PLATFORM=ceoslab systemd.setenv=container=docker",

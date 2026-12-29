@@ -27,6 +27,7 @@
                 "memory": 8192,
                 "cpus": 4,
                 "image": "cjunosevolved:26.2R1.7-EVO",
+                "privileged": true,
                 "console_type": "docker_exec",
                 "environment": "GNS3_SKIP_INIT=1\nGNS3_RAISE_INTERFACES=1\nGNS3_INTERFACE_NAMES=mgmt0,eth4,eth5,eth6,eth7,eth8,eth9,eth10,eth11,eth12,eth13,eth14,eth15,eth16,eth17,eth18,eth19,eth20,eth21,eth22,eth23,eth24,eth25,eth26,eth27,eth28,eth29,eth30,eth31,eth32,eth33,eth34,eth35,eth36,eth37,eth38,eth39\nGNS3_CONSOLE_CMD=stty raw -echo; until nc 127.0.0.1 8601; do sleep 2; done\nGNS3_STOP_TIMEOUT=210\nCPTX_COSIM=BX\nCPTX_NUM_IF=36\nCPTX_EVOVM_EXT_INTF=mgmt0\nCLAB_LABEL_CLAB_NODE_KIND=gns3",
                 "extra_hosts": "localhost:127.0.0.1",
