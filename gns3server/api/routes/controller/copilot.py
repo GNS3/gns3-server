@@ -18,6 +18,7 @@
 API routes for GNS3 Copilot global operations (non-project).
 """
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -55,7 +56,10 @@ async def reload_skills(current_user: schemas.User = Depends(get_current_active_
             reload_skills_repository,
         )
 
-        result = reload_skills_repository()
+        # Off the event loop: the reload does a git fetch against the
+        # skills repository, which can hang for a long time on a slow
+        # remote.
+        result = await asyncio.to_thread(reload_skills_repository)
     except ImportError:
         return {"error": "AI Copilot is not available"}
 
