@@ -54,7 +54,7 @@ gns3server-web-wireshark-setup = "gns3server.agent.web_wireshark.setup_wireshark
 gns3server-uninstall-ai-features = "gns3server.utils.uninstall_ai_features:main"
 
 [tool.setuptools]
-packages = ["gns3server"]
+packages = ["gns3server", "gns3server.*"]
 
 
 [tool.pytest.ini_options]
