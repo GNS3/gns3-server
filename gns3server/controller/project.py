@@ -1053,7 +1053,7 @@ class Project:
             if not bpf:
                 log.warning("Dropping marker %s on link %s: missing bpf", name, link_data.get("link_id"))
                 continue
-            result = validate_bpf_syntax(bpf)
+            result = await asyncio.to_thread(validate_bpf_syntax, bpf)
             if not result.get("valid"):
                 log.warning(
                     "Dropping marker %s on link %s: invalid BPF (%s)",
@@ -1125,7 +1125,7 @@ class Project:
             if not bpf:
                 log.warning("Dropping marker %s on link %s: missing bpf", name, link_data.get("link_id"))
                 continue
-            result = validate_bpf_syntax(bpf)
+            result = await asyncio.to_thread(validate_bpf_syntax, bpf)
             if not result.get("valid"):
                 log.warning(
                     "Dropping marker %s on link %s: invalid BPF (%s)",
@@ -1477,7 +1477,7 @@ class Project:
         """
         return self._marker_definitions
 
-    def _validate_marker_definition_bpf(self, name, bpf):
+    async def _validate_marker_definition_bpf(self, name, bpf):
         """
         Validate a marker definition's BPF once, here, so the fan-out to every
         link (``_apply_def_to_all_links`` → ``inherit_marker`` → ``start_marker``)
@@ -1486,7 +1486,7 @@ class Project:
         ``tcpdump -d`` subprocess runs per link for the same expression. A
         private per-link marker still validates in ``start_marker``/``update_marker``.
         """
-        result = validate_bpf_syntax(bpf)
+        result = await asyncio.to_thread(validate_bpf_syntax, bpf)
         if not result.get("valid"):
             raise ControllerError(f"Marker definition '{name}': invalid BPF — {result.get('error', 'unknown error')}")
 
@@ -1523,7 +1523,7 @@ class Project:
         if name in self._marker_definitions:
             raise ControllerError(f"Marker definition '{name}' already exists in this project")
 
-        self._validate_marker_definition_bpf(name, bpf)
+        await self._validate_marker_definition_bpf(name, bpf)
         self._validate_marker_definition_direction(name, direction)
         self._marker_definitions[name] = {
             "bpf": bpf,
@@ -1551,7 +1551,7 @@ class Project:
 
         # Validate everything before changing anything: a rejected update must leave the definition as it was
         if bpf is not None:
-            self._validate_marker_definition_bpf(name, bpf)
+            await self._validate_marker_definition_bpf(name, bpf)
         if direction is not _UNSET:
             self._validate_marker_definition_direction(name, direction)
 
@@ -2228,7 +2228,7 @@ class Project:
                     if not bpf:
                         log.warning("Dropping marker definition '%s' on load: missing bpf", def_name)
                         continue
-                    result = validate_bpf_syntax(bpf)
+                    result = await asyncio.to_thread(validate_bpf_syntax, bpf)
                     if not result.get("valid"):
                         log.warning(
                             "Dropping marker definition '%s' on load: invalid BPF (%s)", def_name, result.get("error")

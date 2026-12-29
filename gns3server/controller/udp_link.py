@@ -1020,7 +1020,7 @@ class UDPLink(Link):
         # re-validating per link would spawn one ``tcpdump -d`` per link for the
         # same expression.
         if not inherited_from:
-            result = validate_bpf_syntax(bpf)
+            result = await asyncio.to_thread(validate_bpf_syntax, bpf)
             if not result.get("valid"):
                 raise ControllerError(f"Invalid BPF expression: {result.get('error', 'unknown error')}")
 
@@ -1175,7 +1175,7 @@ class UDPLink(Link):
             # already validated at create/update (or load); re-validating per
             # link is redundant. Private markers validate here as before.
             if not inherited:
-                result = validate_bpf_syntax(bpf)
+                result = await asyncio.to_thread(validate_bpf_syntax, bpf)
                 if not result.get("valid"):
                     raise ControllerError(f"Invalid BPF expression: {result.get('error', 'unknown error')}")
             marker_info["bpf"] = bpf
