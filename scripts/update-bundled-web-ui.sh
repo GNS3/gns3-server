@@ -183,6 +183,6 @@ then
     --base "$BASE_BRANCH" \
     --head "$PR_BRANCH" \
     --title "$PR_TITLE" \
-    --label "bundle-web-ui" \
+    --label "web-ui-bundle" \
     --body "$PR_BODY"
 fi
