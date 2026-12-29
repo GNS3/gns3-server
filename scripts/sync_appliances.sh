@@ -110,7 +110,7 @@ print(name.strip())
     done
 } > "$PR_BODY"
 
-PR_BRANCH="feat/update-appliances-$(date -u +%Y%m%d)-$$"
+PR_BRANCH="feat/update-appliances-${TAG//\//-}"
 PR_TITLE="feat: update appliances"
 git switch -c "$PR_BRANCH"
 git commit --only -m "$PR_TITLE" -- gns3server/appliances gns3server/custom_symbols
