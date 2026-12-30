@@ -178,6 +178,7 @@ async def create_qemu_image(
         os.makedirs(os.path.dirname(disk_image_path), exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".gns3-create-", suffix=".tmp", dir=os.path.dirname(disk_image_path))
         os.close(fd)
+        os.unlink(temporary)
         try:
             options = jsonable_encoder(image_data, exclude_unset=True)
             await Qemu.instance().create_disk_image(temporary, options)
