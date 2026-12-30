@@ -778,12 +778,12 @@ class Node:
         # When updating properties used only on controller we don't need to call the compute
         update_compute = False
         old_json = self.asdict()
-        old_name = self._name
+        old_label = copy.deepcopy(self._label)
         old_properties = copy.deepcopy(self._properties)
         old_custom_adapters = copy.deepcopy(self._custom_adapters)
         old_missing_images = copy.deepcopy(self._missing_images)
         # Values applied locally below, kept to roll the node back if the
-        # compute refuses the update (see the ComputeConflictError handler).
+        # compute refuses the update.
         old_prop_values = {prop: getattr(self, prop) for prop in kwargs if prop != "properties"}
 
         compute_properties = None
@@ -813,33 +813,19 @@ class Node:
             replaced_image_properties = set()
         self._list_ports()
         if update_compute:
-            if self.missing_image:
-                # Try to create the node on the compute now that an image may
-                # have been provided. If it is still missing the node simply
-                # remains in its degraded state.
-                try:
+            missing_image = self.missing_image
+            try:
+                if missing_image:
+                    # Try to create the node on the compute now that an image may
+                    # have been provided. If it is still missing the node simply
+                    # remains in its degraded state.
                     created = await self.create(
                         allow_missing_image=True,
                         disk_images_to_reset=replaced_image_properties,
                     )
-                except Exception:
-                    # create() can reject the replacement for reasons other
-                    # than a missing image. Keep the controller state aligned
-                    # with the node that is still absent from the compute.
-                    self._properties = old_properties
-                    self._custom_adapters = old_custom_adapters
-                    self._missing_images = old_missing_images
-                    self._list_ports()
-                    raise
-                if created:
-                    await self.project.restore_deferred_links(self)
-                self.project.emit_notification("node.updated", self.asdict())
-                self.project.dump()
-                return
-            data = self._node_data(properties=compute_properties)
-            try:
-                response = await self.put(None, data=data)
-            except ComputeConflictError:
+                else:
+                    response = await self.put(None, data=self._node_data(properties=compute_properties))
+            except Exception:
                 # The compute refused the update: roll back everything applied
                 # locally. Keeping the requested values would leave the
                 # controller describing a node the compute never accepted, and
@@ -847,14 +833,18 @@ class Node:
                 # then silently land the next time the node is created.
                 for prop, old_value in old_prop_values.items():
                     setattr(self, prop, old_value)
-                if old_name != self.name:
-                    # special case when the new name is already updated on controller but refused by the compute
-                    self.name = old_name
+                self._label = old_label
                 self._properties = old_properties
                 self._custom_adapters = old_custom_adapters
                 self._missing_images = old_missing_images
                 self._list_ports()
                 raise
+            if missing_image:
+                if created:
+                    await self.project.restore_deferred_links(self)
+                self.project.emit_notification("node.updated", self.asdict())
+                self.project.dump()
+                return
             await self.parse_node_response(response.json)
         elif old_json != self.asdict():
             # We send notif only if object has changed

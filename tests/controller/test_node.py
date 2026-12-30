@@ -16,12 +16,14 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import asyncio
+import copy
 import os
 import shutil
 import uuid
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from gns3server.compute.docker.docker_error import DockerError
 from gns3server.controller.configurations import preparation_marker
@@ -667,8 +669,9 @@ async def test_update_missing_image_node_rolls_back_after_create_error(project, 
     compute.post = AsyncioMagicMock(side_effect=ControllerError("create failed"))
 
     with pytest.raises(ControllerError):
-        await node.update(properties={"image": "invalid.image"})
+        await node.update(name="renamed", properties={"image": "invalid.image"})
 
+    assert node.name == "demo"
     assert node.properties == original_properties
     assert node.missing_images == [{"property": "image", "image": "missing.image", "image_type": "ios"}]
 
@@ -851,7 +854,14 @@ async def test_update_properties(node, compute, controller):
 
 
 @pytest.mark.asyncio
-async def test_update_rolls_back_when_compute_refuses(node, compute, project, controller):
+@pytest.mark.parametrize(
+    "error",
+    (
+        ComputeConflictError("/nodes", {"message": '"demo" must be stopped to change the console type to telnet'}),
+        HTTPException(status_code=422, detail="HTTP error 422 received from compute"),
+    ),
+)
+async def test_update_rolls_back_when_compute_refuses(node, compute, project, controller, error):
     """
     Values applied locally before the PUT must be rolled back when the compute
     refuses the update: kept in memory they describe a node the compute never
@@ -859,19 +869,16 @@ async def test_update_rolls_back_when_compute_refuses(node, compute, project, co
     would then silently land the next time the node is created.
     """
 
-    async def resp(*args, **kwargs):
-        raise ComputeConflictError(
-            f"/projects/{project.id}/vpcs/nodes/{node.id}",
-            {"message": '"demo" must be stopped to change the console type to telnet'},
-        )
-
-    compute.put = AsyncioMagicMock(side_effect=resp)
+    compute.put = AsyncioMagicMock(side_effect=error)
     controller._notification = AsyncioMagicMock()
     project.dump = MagicMock()
-    old_json = node.asdict()
+    node.label["x"] = 10
+    old_json = copy.deepcopy(node.asdict())
 
-    with pytest.raises(ComputeConflictError):
-        await node.update(x=42, console_type="telnet", name="renamed", properties={"startup_script": "changed"})
+    with pytest.raises(type(error)):
+        await node.update(
+            x=42, console_type="telnet", name="renamed", tags=["t"], properties={"startup_script": "changed"}
+        )
 
     assert node.name == "demo"
     assert node.console_type == "vnc"
