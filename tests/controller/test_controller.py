@@ -21,6 +21,7 @@ import os
 import shutil
 import socket
 import uuid
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -200,6 +201,22 @@ async def test_invalid_legacy_topology_backup_does_not_schedule_rescan(controlle
         assert json.load(f)["revision"] == 9
     assert "virtualbox" in caplog.text
     controller._notify_projects_directory_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_project_with_an_unsupported_node_is_listed_but_not_opened(controller, projects_dir):
+
+    project_file = Path(projects_dir, "old", "old.gns3")
+    project_file.parent.mkdir()
+    _write_topology_file(project_file, str(uuid.uuid4()), "old")
+    project_file.write_text(project_file.read_text().replace('"nodes": []', '"nodes": [{"node_type": "vmware"}]'))
+
+    await controller.load_projects()
+    (project,) = controller.projects.values()
+    with pytest.raises(ControllerError, match="'vmware' which is not supported"):
+        await project.open()
+    assert os.listdir(project.path) == ["old.gns3"]
+    await project.delete()
 
 
 def test_save_removes_iou_license_when_content_is_empty(controller, config):

@@ -44,6 +44,7 @@ from gns3server.controller.controller_error import (
 )
 from gns3server.controller.node import Node
 from gns3server.controller.project import Project
+from gns3server.controller.topology import UNSUPPORTED_NODE_TYPES
 from gns3server.db.repositories.rbac import RbacRepository
 from gns3server.schemas.configurations import MAX_FILE_BYTES, config_platform_error
 from gns3server.utils import force_unix_path
@@ -228,6 +229,8 @@ def get_nodes(
     if project.status == "closed":
         # allow to retrieve nodes from a closed project
         nodes = list(project.nodes.values())
+        if any(node.get("node_type") in UNSUPPORTED_NODE_TYPES for node in nodes):
+            raise ControllerError(f"Project '{project.name}' contains nodes that are not supported anymore")
     else:
         nodes = [v.asdict() for v in project.nodes.values()]
 
