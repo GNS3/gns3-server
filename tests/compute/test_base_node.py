@@ -914,3 +914,150 @@ async def test_vnc_console_websocket_notifies_when_vnc_server_resets(compute_pro
     notification = b"".join(websocket.sent)
     assert b"Connection reset by peer" in notification
     assert websocket.closed == 1000
+
+
+# ---------------------------------------------------------------------------
+# Fine-grained marker ops must stay in sync with the restart state
+# ---------------------------------------------------------------------------
+
+
+def _marker_nio():
+    # One port NIO carrying the marker spec the controller pushes (the same
+    # dict shape _markers_for_node builds).
+    nio = NIOUDP(1234, "127.0.0.1", 4321)
+    nio.markers = {"m": {"bpf": "icmp", "tag": None, "link_id": "L1", "direction": None, "enabled": True}}
+    return nio
+
+
+def test_iter_port_nios_covers_node_shapes():
+    # The restart-state sync walks every NIO storage shape: IOU's combined
+    # adapter list, QEMU/Docker/VPCS's ethernet adapters, Dynamips' slots and
+    # the builtin switch/cloud port dict. Unknown shapes yield nothing.
+    nio_a, nio_b, nio_c = object(), object(), object()
+    iou_like = SimpleNamespace(_adapters=[SimpleNamespace(ports={0: nio_a, 1: None})])
+    qemu_like = SimpleNamespace(_ethernet_adapters=[SimpleNamespace(ports={0: nio_b})])
+    switch_like = SimpleNamespace(_nios={1: nio_c, 2: None})
+    dynamips_like = SimpleNamespace(_slots=[SimpleNamespace(ports={0: nio_c})])
+    assert list(BaseNode._iter_port_nios(iou_like)) == [nio_a]
+    assert list(BaseNode._iter_port_nios(qemu_like)) == [nio_b]
+    assert list(BaseNode._iter_port_nios(switch_like)) == [nio_c]
+    assert list(BaseNode._iter_port_nios(dynamips_like)) == [nio_c]
+    assert list(BaseNode._iter_port_nios(SimpleNamespace())) == []
+
+
+@pytest.mark.asyncio
+async def test_set_marker_filter_state_syncs_restart_state(compute_project, manager):
+    # Toggling a running marker must not only flip uBridge: the specs and the
+    # port NIO's markers dict are what a node start re-installs from. Without
+    # the sync, a marker enabled while the node runs restarts muted — the UI
+    # shows the rule on while uBridge keeps it off.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    node._ethernet_adapter.add_nio(0, nio)
+    node._marker_filter_bridges["m", "L1"] = "VPCS-1"
+    node._marker_specs["m", "L1"] = nio.markers["m"]
+
+    assert await node.set_marker_filter_state("m", False) is True
+
+    node._ubridge_send.assert_called_with("bridge enable_packet_filter VPCS-1 m off")
+    assert nio.markers["m"]["enabled"] is False
+    assert node._marker_specs["m", "L1"]["enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_set_marker_filter_state_with_node_stopped_syncs_nio(compute_project, manager):
+    # A toggle on a stopped node finds no uBridge filters — it must still sync
+    # the NIO spec, so the next start installs the marker in the toggled state
+    # (the marker-definition resume path on a down capture node).
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    nio.markers["m"]["enabled"] = False
+    node._ethernet_adapter.add_nio(0, nio)
+
+    assert await node.set_marker_filter_state("m", True) is True
+
+    assert nio.markers["m"]["enabled"] is True
+    assert node._ubridge_send.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_set_marker_filter_state_unknown_marker_returns_false(compute_project, manager):
+    # A marker carried nowhere (typo, deleted) is a 404 for the caller.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+
+    assert await node.set_marker_filter_state("nope", True) is False
+    assert node._ubridge_send.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_resumed_marker_reinstalls_enabled_after_restart(compute_project, manager):
+    # The reported bug, end to end on the compute side: a marker paused and
+    # resumed while the node runs, then the node restarts. The reconcile used
+    # to re-install the marker from its stale paused spec and immediately mute
+    # it; the toggle now syncs the spec, so the restart installs it ON.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    node._ethernet_adapter.add_nio(0, nio)
+    node._marker_filter_bridges["m", "L1"] = "VPCS-1"
+    node._marker_specs["m", "L1"] = nio.markers["m"]
+
+    await node.set_marker_filter_state("m", False)  # definition paused
+    await node.set_marker_filter_state("m", True)  # definition resumed
+
+    # Node restart: the uBridge state is gone, the reconcile starts over from
+    # the NIO spec (the same flow _networking/_kernel_attach drive on start).
+    node._marker_filter_bridges.clear()
+    node._marker_specs.clear()
+    node._ubridge_send.reset_mock()
+    with patch("gns3server.compute.marker.marker_manager.MarkerManager") as mm:
+        mm.instance.return_value.register = MagicMock()
+        await node._ubridge_apply_markers("VPCS-1", nio)
+
+    sent = [c.args[0] for c in node._ubridge_send.call_args_list]
+    assert any("add_packet_filter" in cmd and 'mark "icmp"' in cmd for cmd in sent)
+    assert not any("enable_packet_filter" in cmd for cmd in sent)  # not muted
+    assert ("m", "L1") in node._marker_filter_bridges  # re-registered for toggling
+
+
+@pytest.mark.asyncio
+async def test_rebuild_marker_filter_syncs_specs_and_nio(compute_project, manager):
+    # Rebuilding a running marker (new BPF/tag/direction) updates the restart
+    # state too: a node restart must not resurrect the pre-rebuild filter.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_hypervisor = AsyncioMagicMock()
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    node._ethernet_adapter.add_nio(0, nio)
+    node._marker_filter_bridges["m", "L1"] = "VPCS-1"
+    node._marker_specs["m", "L1"] = nio.markers["m"]
+
+    await node.rebuild_marker_filter("m", "L1", "tcp port 1234", tag=7, direction="tx", enabled=True)
+
+    assert nio.markers["m"]["bpf"] == "tcp port 1234"
+    assert nio.markers["m"]["tag"] == 7
+    assert nio.markers["m"]["direction"] == "tx"
+    assert node._marker_specs["m", "L1"]["bpf"] == "tcp port 1234"
+    sent = [c.args[0] for c in node._ubridge_send.call_args_list]
+    assert any("delete_packet_filter VPCS-1 m" in cmd for cmd in sent)
+    assert any('add_packet_filter VPCS-1 m mark "tcp port 1234"' in cmd for cmd in sent)
+
+
+@pytest.mark.asyncio
+async def test_rebuild_marker_filter_when_stopped_syncs_nio_only(compute_project, manager):
+    # A rebuild on a stopped node has no uBridge to talk to — the NIO spec is
+    # still updated so the next start installs the rebuilt filter.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    node._ethernet_adapter.add_nio(0, nio)
+
+    await node.rebuild_marker_filter("m", "L1", "tcp port 1234", tag=7, direction="tx", enabled=True)
+
+    assert nio.markers["m"]["bpf"] == "tcp port 1234"
+    assert nio.markers["m"]["tag"] == 7
+    assert nio.markers["m"]["direction"] == "tx"
+    assert node._ubridge_send.call_count == 0

@@ -1445,13 +1445,22 @@ class BaseNode:
         Re-install a single marker filter with new params (delete + add), without
         a bridge-wide reset — so sibling markers keep their pcaps open. uBridge
         reopens the marker's own pcap on re-add (a new capture session for the
-        new BPF), which is expected. No-op if the marker isn't installed (node
-        stopped) — the next NIO reapply picks up the updated ``_markers``.
+        new BPF), which is expected. When the marker isn't installed (node
+        stopped) there is nothing to rebuild in uBridge — the new params are
+        still propagated into the restart state (``_sync_marker_state``) so the
+        next start installs the rebuilt filter.
 
         IOU needs no override: this calls ``_ubridge_delete_marker_filter`` /
         ``_ubridge_add_marker_filter`` / ``_ubridge_set_marker_filter_state``,
         all of which IOU already overrides for ``iol_bridge``.
         """
+        # Fine-grained ops must not leave the restart state stale: the specs and
+        # the port NIOs are what a node start re-installs from (see
+        # _sync_marker_state — without this, a rebuilt marker restarts from its
+        # pre-rebuild BPF/tag/direction).
+        self._sync_marker_state(
+            name, enabled=enabled, fields={"bpf": bpf, "tag": tag, "direction": direction}, link_id=link_id
+        )
         bridge_name = self._marker_filter_bridges.get((name, link_id))
         if bridge_name is None:
             return
@@ -1613,6 +1622,110 @@ class BaseNode:
         for (n, lid), bridge_name in list(self._marker_filter_bridges.items()):
             if n == name:
                 await self._ubridge_enable_marker_filter(bridge_name, name, state)
+
+    async def set_marker_filter_state(self, name, enabled):
+        """
+        Flip a marker on/off (the toggle endpoint entry point): flip the
+        installed uBridge filters, then propagate the new state into what a
+        node start re-installs from (``_sync_marker_state``).
+
+        The propagation is what keeps a toggle durable across a node restart:
+        without it, a marker enabled while the node runs restarts from its
+        stale pre-toggle spec and the reconcile installs it turned off — the
+        UI shows the rule enabled while uBridge silently keeps it muted.
+
+        Works with the node stopped (no uBridge filters exist yet; only the
+        restart state is updated), so a definition resumed while its capture
+        node is down still survives the next start.
+
+        :returns: True when the marker was found (installed and/or carried by
+            a port NIO), False when it exists nowhere — callers turn that
+            into a 404.
+        """
+
+        installed = any(n == name for (n, _lid) in self._marker_filter_bridges)
+        if installed:
+            await self._ubridge_set_marker_filter_state(name, enabled)
+        return self._sync_marker_state(name, enabled=enabled) or installed
+
+    def _sync_marker_state(self, name, enabled=None, fields=None, link_id=None):
+        """
+        Propagate a fine-grained marker change (toggle / rebuild) into the
+        state a node restart re-installs from: the per-marker specs and the
+        port NIOs' markers dicts. Fine-grained ops (toggle, rebuild) skip the
+        NIO reapply on purpose (sibling pcaps stay open), so without this the
+        specs keep the pre-change values and the next node start re-installs
+        the old state.
+
+        :param name: marker filter name
+        :param enabled: new on/off state (None = leave unchanged)
+        :param fields: extra spec fields to overwrite (bpf/tag/direction)
+        :param link_id: restrict to one link's copies (rebuild); None = every
+            copy of ``name`` (toggle — a node may host one marker name on
+            several links)
+        :returns: True when at least one spec or NIO carried the marker
+        """
+
+        touched = False
+        for n, lid in list(self._marker_filter_bridges):
+            if n != name or (link_id is not None and lid != link_id):
+                continue
+            spec = self._marker_specs.get((n, lid))
+            if spec is not None:
+                self._update_marker_spec(spec, enabled, fields)
+                touched = True
+        for nio in self._iter_port_nios():
+            markers = getattr(nio, "markers", None)
+            if not markers:
+                continue
+            marker_spec = markers.get(name)
+            if marker_spec is None:
+                continue
+            if link_id is not None and marker_spec.get("link_id") != link_id:
+                continue
+            self._update_marker_spec(marker_spec, enabled, fields)
+            touched = True
+        return touched
+
+    @staticmethod
+    def _update_marker_spec(spec, enabled, fields):
+        """Apply a toggle/rebuild change to one marker spec dict, in place."""
+
+        if enabled is not None:
+            spec["enabled"] = enabled
+        if fields:
+            spec.update(fields)
+
+    def _iter_port_nios(self):
+        """
+        Every NIO currently bound on this node's ports, across the
+        node-type-specific storage shapes: a port dict for the builtin
+        switch/cloud (``_nios``), adapter lists for the VM nodes
+        (``_adapters`` on IOU, ``_ethernet_adapters`` on QEMU/Docker/VPCS,
+        ``_slots`` on Dynamips). Yields nothing for shapes it does not
+        recognize — callers only lose the spec sync, never data.
+        """
+
+        port_nios = getattr(self, "_nios", None)
+        if isinstance(port_nios, dict):
+            yield from (nio for nio in port_nios.values() if nio is not None)
+            return
+        adapters = getattr(self, "_adapters", None)  # IOU: ethernet + serial
+        if adapters is None:
+            adapters = getattr(self, "_ethernet_adapters", None)  # QEMU / Docker / VPCS
+        if adapters is None:
+            adapters = getattr(self, "_slots", None)  # Dynamips
+        if not adapters:
+            return
+        seen = set()
+        for adapter in adapters.values() if isinstance(adapters, dict) else adapters:
+            ports = getattr(adapter, "ports", None)
+            if not ports:
+                continue
+            for nio in ports.values():
+                if nio is not None and id(nio) not in seen:
+                    seen.add(id(nio))
+                    yield nio
 
     async def _ubridge_marker_pause(self):
         """
