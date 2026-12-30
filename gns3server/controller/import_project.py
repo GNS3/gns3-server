@@ -198,7 +198,8 @@ async def import_project(
             if available_computes:
                 compute_nodes = itertools.cycle(available_computes)
                 for node in topology["topology"]["nodes"]:
-                    node["compute_id"] = next(compute_nodes)
+                    if not restoring_snapshot or node["compute_id"] not in available_computes:
+                        node["compute_id"] = next(compute_nodes)
             else:
                 # No remote computes are connected, use local only
                 for node in topology["topology"]["nodes"]:
