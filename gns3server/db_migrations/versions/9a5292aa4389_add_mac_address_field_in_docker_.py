@@ -18,7 +18,10 @@ depends_on = None
 
 def upgrade() -> None:
 
-    op.add_column("docker_templates", sa.Column("mac_address", sa.String()))
+    # GNS3 3.0 does not save the revision of a new database, which already has this column
+    columns = {column["name"] for column in sa.inspect(op.get_bind()).get_columns("docker_templates")}
+    if "mac_address" not in columns:
+        op.add_column("docker_templates", sa.Column("mac_address", sa.String()))
 
 
 def downgrade() -> None:
