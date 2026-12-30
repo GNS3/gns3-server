@@ -51,7 +51,8 @@ MEDIA_REVISION = "a4d1f6b83c52"
 INDEXES_REVISION = "c5b2d8e1f730"
 PRIVILEGED_REVISION = "b8e2c7d41a90"
 PLATFORM_REVISION = "d3f8a1c6e492"
-HEAD = "a7c3e5f9b214"
+TEMPLATES_REVISION = "a7c3e5f9b214"
+HEAD = "c4f9d2a7e831"
 
 
 def test_there_is_a_single_head_after_the_restore_revision(cfg):
@@ -63,7 +64,8 @@ def test_there_is_a_single_head_after_the_restore_revision(cfg):
     assert script.get_revision(INDEXES_REVISION).down_revision == MEDIA_REVISION
     assert script.get_revision(PRIVILEGED_REVISION).down_revision == INDEXES_REVISION
     assert script.get_revision(PLATFORM_REVISION).down_revision == PRIVILEGED_REVISION
-    assert script.get_revision(HEAD).down_revision == PLATFORM_REVISION
+    assert script.get_revision(TEMPLATES_REVISION).down_revision == PLATFORM_REVISION
+    assert script.get_revision(HEAD).down_revision == TEMPLATES_REVISION
 
 
 def test_an_unknown_revision_is_reported_and_left_alone(database, cfg, caplog):
