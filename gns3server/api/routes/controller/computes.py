@@ -211,6 +211,22 @@ async def delete_compute(
     await rbac_repo.delete_all_ace_starting_with_path(f"/computes/{compute_id}")
 
 
+@router.get(
+    "/{compute_id}/network/interfaces",
+    response_model=List[schemas.HostInterface],
+    dependencies=[Depends(has_privilege("Compute.Audit"))],
+)
+async def get_network_interfaces(compute_id: Union[str, UUID]) -> List[schemas.HostInterface]:
+    """
+    Get the network interfaces available on a compute.
+
+    Required privilege: Compute.Audit
+    """
+
+    compute = Controller.instance().get_compute(str(compute_id))
+    return await compute.forward("GET", "network", "interfaces")
+
+
 async def _docker_templates_referencing(templates_repo: TemplatesRepository, image: str, compute_id: str) -> list:
     """
     Docker templates whose image is the given one, matched through the
