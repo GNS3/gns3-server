@@ -153,6 +153,22 @@ async def test_restore(project, controller, config):
 
 
 @pytest.mark.asyncio
+async def test_restore_keeps_the_computes(project, controller):
+
+    for name in ("local", "remote"):
+        compute = AsyncioMagicMock(id=name, list_files=AsyncioMagicMock(return_value=[]))
+        compute.post = AsyncioMagicMock(return_value=MagicMock(json={"console": 2048}))
+        controller._computes[name] = compute
+    for name in ("remote", "local"):
+        await project.add_node(controller.get_compute(name), name, None, node_type="vpcs")
+
+    snapshot = await project.snapshot(name="test")
+    await snapshot.restore()
+    nodes = controller.get_project(project.id).nodes.values()
+    assert {node.name: node.compute.id for node in nodes} == {"local": "local", "remote": "remote"}
+
+
+@pytest.mark.asyncio
 async def test_restore_after_a_rename(project, controller, config):
 
     compute = AsyncioMagicMock()
