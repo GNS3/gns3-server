@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import uuid
+
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI, status
@@ -77,6 +79,25 @@ class TestACLRoutes:
         response = await client.post(app.url_path_for("create_ace"), json=new_ace)
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
+    async def test_create_ace_stores_canonical_path(
+        self, app: FastAPI, client: AsyncClient, test_user: User, role_id: str
+    ) -> None:
+        """
+        Any spelling of a UUID the routes accept is stored in canonical form:
+        the ACE path is matched against canonicalized request paths.
+        """
+
+        project_id = str(uuid.uuid4()).upper()
+        new_ace = {
+            "path": f"/projects/{project_id}",
+            "ace_type": "user",
+            "user_id": str(test_user.user_id),
+            "role_id": role_id,
+        }
+        response = await client.post(app.url_path_for("create_ace"), json=new_ace)
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["path"] == f"/projects/{project_id.lower()}"
+
     # async def test_create_ace_non_existing_resource(
     #         self,
     #         app: FastAPI,
@@ -132,6 +153,32 @@ class TestACLRoutes:
         assert response.status_code == status.HTTP_200_OK
         updated_ace_in_db = await rbac_repo.get_ace(ace_in_db.ace_id)
         assert updated_ace_in_db.path == "/appliances"
+
+    async def test_update_ace_validates_path_like_creation(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession, role_id: str
+    ) -> None:
+        """
+        An updated path must match an existing endpoint, like on creation, or
+        the ACE silently stops applying to anything (issue #3400: a deny ACE
+        updated with an upper case UUID never matched a request again).
+        """
+
+        rbac_repo = RbacRepository(db_session)
+        ace_in_db = await rbac_repo.get_ace_by_path("/projects")
+
+        # a path matching no endpoint is rejected, like on creation
+        update = {"ace_type": "user", "path": "/projects/invalid", "role_id": role_id}
+        response = await client.put(app.url_path_for("update_ace", ace_id=ace_in_db.ace_id), json=update)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert (await rbac_repo.get_ace(ace_in_db.ace_id)).path == "/projects"
+
+        # another spelling of a UUID is accepted and stored in canonical form
+        project_id = str(uuid.uuid4()).upper()
+        update = {"ace_type": "user", "path": f"/projects/{project_id}", "role_id": role_id}
+        response = await client.put(app.url_path_for("update_ace", ace_id=ace_in_db.ace_id), json=update)
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["path"] == f"/projects/{project_id.lower()}"
+        assert (await rbac_repo.get_ace(ace_in_db.ace_id)).path == f"/projects/{project_id.lower()}"
 
     async def test_delete_ace(
         self,

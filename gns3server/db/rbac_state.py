@@ -207,7 +207,10 @@ class RbacState:
             values = ace.asdict()
             aces.append(
                 AceEntry(
-                    path=values["path"],
+                    # a path stored by an older release may not be in canonical
+                    # form (the ACE update endpoint used to store it as given):
+                    # it must be matched like every request path is
+                    path=canonical_resource_path(values["path"]),
                     propagate=values["propagate"],
                     allowed=values["allowed"],
                     user_id=values["user_id"],
