@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
 
 
 GNS3_FILE_FORMAT_REVISION = 10
+UNSUPPORTED_NODE_TYPES = ("vmware", "virtualbox")
 
 
 class DynamipsNodeValidation(DynamipsCreate):
@@ -146,9 +147,12 @@ def project_to_topology(project):
     return data
 
 
-def load_topology(path):
+def load_topology(path, allow_unsupported_nodes=False):
     """
     Open a topology file, patch it for last GNS3 release and return it
+
+    :param allow_unsupported_nodes: return the topology, without writing it,
+        even if it has nodes that are not supported anymore
     """
 
     log.debug(f"Read topology {path}")
@@ -218,10 +222,13 @@ def load_topology(path):
 
     nodes = topo.get("topology", {}).get("nodes", [])
     for node in nodes:
-        if node["node_type"] in ("vmware", "virtualbox"):
-            raise ControllerError(
-                f"Topology {path} contains a node with node_type '{node['node_type']}' which is not supported anymore in this version of GNS3."
-            )
+        if node["node_type"] in UNSUPPORTED_NODE_TYPES:
+            message = f"Topology {path} contains a node with node_type '{node['node_type']}' which is not supported anymore in this version of GNS3."
+            if not allow_unsupported_nodes:
+                raise ControllerError(message)
+            log.warning(message)
+            _check_topology_schema({**topo, "topology": {**topo["topology"], "nodes": []}}, path)
+            return topo
         if "config_platform" not in node:
             # Saved before the field existed. An empty value is a choice and stays as it is.
             platform = convert_netmiko_device_type(node["node_type"], node.get("netmiko_device_type"))

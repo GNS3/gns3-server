@@ -2096,7 +2096,7 @@ class Project:
             if not os.path.exists(path):
                 return []
             try:
-                project_data = load_topology(path)
+                project_data = load_topology(path, allow_unsupported_nodes=True)
             except (ValueError, OSError) as e:
                 log.warning(f"Could not read topology file for project '{self._name}': {e}")
                 return []
@@ -2179,12 +2179,14 @@ class Project:
         if self._status == "opened":
             return
 
+        path = self._topology_file()
+        project_data = load_topology(path) if os.path.exists(path) else None
+
         self.reset()
         self._loading = True
         self._status = "opened"
 
-        path = self._topology_file()
-        if not os.path.exists(path):
+        if project_data is None:
             self._loading = False
             return
         try:
@@ -2192,8 +2194,6 @@ class Project:
         except OSError:
             pass
         try:
-            project_data = load_topology(path)
-
             # load meta of project
             keys_to_load = [
                 "auto_start",

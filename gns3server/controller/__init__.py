@@ -881,7 +881,7 @@ class Controller:
                 f"'{path}' cannot be loaded: the .gns3 file must be in its own subdirectory of '{projects_path}'"
             )
 
-        topo_data = load_topology(path)
+        topo_data = load_topology(path, allow_unsupported_nodes=not load)
         topo_data.pop("topology")
         topo_data.pop("version")
         topo_data.pop("revision")
