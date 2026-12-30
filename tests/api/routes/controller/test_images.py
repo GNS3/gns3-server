@@ -112,7 +112,7 @@ class TestImageRoutes:
     async def test_create_image(self, app: FastAPI, client: AsyncClient, images_dir) -> None:
 
         async def create_disk(path, options):
-            with open(path, "wb") as f:
+            with open(path, "xb") as f:
                 f.write(b"QFI\xfb\x00\x00\x00")
 
         Qemu.instance().create_disk_image = AsyncioMagicMock(side_effect=create_disk)
