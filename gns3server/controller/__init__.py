@@ -56,7 +56,7 @@ from .controller_error import (
 )
 from .node import Node
 from .notification import Notification
-from .project import Project
+from .project import Project, check_project_name
 from .symbols import Symbols
 from .topology import load_topology
 
@@ -920,6 +920,7 @@ class Controller:
         Generate a free project name base on the base name
         """
 
+        check_project_name(base_name)
         names = [p.name for p in self._projects.values()]
         if base_name not in names:
             return base_name

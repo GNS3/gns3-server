@@ -47,7 +47,12 @@ from ..utils.hostname import template_name_to_node_name
 from ..utils.packet_filter_validation import validate_bpf_syntax
 from ..utils.path import check_path_allowed, get_default_project_directory
 from .compute import ComputeError
-from .controller_error import ControllerError, ControllerForbiddenError, ControllerNotFoundError
+from .controller_error import (
+    ControllerBadRequestError,
+    ControllerError,
+    ControllerForbiddenError,
+    ControllerNotFoundError,
+)
 from .drawing import Drawing
 from .export_project import export_project
 from .import_project import import_project, regenerate_topology_ids, update_snapshots
@@ -60,6 +65,15 @@ from .topology import load_topology, project_to_topology
 from .udp_link import _VXLAN_ATTEMPTS, UDPLink
 
 log = logging.getLogger(__name__)
+
+
+def check_project_name(name):
+    """
+    The name is used as the name of the .gns3 file: a slash would write it in another directory
+    """
+
+    if "/" in name:
+        raise ControllerBadRequestError(f"The project name '{name}' cannot contain '/'")
 
 
 def open_required(func):
@@ -151,6 +165,8 @@ class Project:
 
         self._controller = controller
         assert name is not None
+        if filename is None:
+            check_project_name(name)
         self._name = name
         self._auto_start = auto_start
         self._auto_close = auto_close
@@ -602,6 +618,8 @@ class Project:
 
     @name.setter
     def name(self, val):
+        if val != self._name:
+            check_project_name(val)
         old_filename = self._filename
         self._name = val
         self._filename = val + ".gns3"
@@ -2452,6 +2470,7 @@ class Project:
             every recipient, instead of exporting again per recipient.
         """
 
+        check_project_name(name or self._name)
         if self._distribution_master_id:
             raise ControllerForbiddenError(
                 "A distributed copy cannot be duplicated: ask the template owner for a new copy instead"
