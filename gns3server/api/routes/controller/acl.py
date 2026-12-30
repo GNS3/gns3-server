@@ -33,6 +33,7 @@ import gns3server.db.models as models
 from gns3server import schemas
 from gns3server.controller import Controller
 from gns3server.controller.controller_error import ControllerBadRequestError, ControllerNotFoundError
+from gns3server.db.rbac_state import canonical_resource_path
 from gns3server.db.repositories.images import ImagesRepository
 from gns3server.db.repositories.rbac import RbacRepository
 from gns3server.db.repositories.templates import TemplatesRepository
@@ -79,6 +80,31 @@ def _iter_route_paths(routes: Sequence[BaseRoute], prefix: str = "", include_mou
             mounted_routes = getattr(route, "routes", None)
             if isinstance(mounted_routes, Sequence):
                 yield from _iter_route_paths(mounted_routes, _join_paths(prefix, route.path), include_mounted_routes)
+
+
+def _matching_endpoint_route_path(request: Request, path: str) -> Optional[str]:
+    """
+    The route path an ACE path matches, or None when it matches no endpoint.
+
+    The path is first written in canonical form (every segment that parses
+    as a UUID, like canonical_resource_path() does when a privilege is
+    checked): an ACE must be stored in the same form it is matched against.
+    """
+
+    canonical_path = canonical_resource_path(path)
+    for route_path in _iter_route_paths(request.app.routes, include_mounted_routes=True):
+        # remove the prefix (e.g. "/v3") from the route path
+        normalized_path = re.sub(r"^/v[0-9]", "", route_path)
+        # replace route path ID parameters by a UUID regex
+        normalized_path = re.sub(
+            r"{\w+_id}", "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", normalized_path
+        )
+        # replace remaining route path parameters by a word matching regex
+        normalized_path = re.sub(r"/{[\w:]+}", r"/\\w+", normalized_path)
+
+        if re.fullmatch(normalized_path, canonical_path):
+            return route_path
+    return None
 
 
 @router.get(
@@ -206,21 +232,14 @@ async def create_ace(
     Required privilege: ACE.Allocate
     """
 
-    for route_path in _iter_route_paths(request.app.routes, include_mounted_routes=True):
-        # remove the prefix (e.g. "/v3") from the route path
-        normalized_path = re.sub(r"^/v[0-9]", "", route_path)
-        # replace route path ID parameters by a UUID regex
-        normalized_path = re.sub(
-            r"{\w+_id}", "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", normalized_path
-        )
-        # replace remaining route path parameters by a word matching regex
-        normalized_path = re.sub(r"/{[\w:]+}", r"/\\w+", normalized_path)
+    canonical_path = canonical_resource_path(ace_create.path)
+    route_path = _matching_endpoint_route_path(request, canonical_path)
+    if route_path is None:
+        raise ControllerBadRequestError(f"Path '{ace_create.path}' doesn't match any existing endpoint")
 
-        if re.fullmatch(normalized_path, ace_create.path):
-            log.info(f"Creating ACE for route path {route_path}")
-            return await rbac_repo.create_ace(ace_create)
-
-    raise ControllerBadRequestError(f"Path '{ace_create.path}' doesn't match any existing endpoint")
+    log.info(f"Creating ACE for route path {route_path}")
+    ace_create = ace_create.model_copy(update={"path": canonical_path})
+    return await rbac_repo.create_ace(ace_create)
 
 
 @router.get("/{ace_id}", response_model=schemas.ACE, dependencies=[Depends(has_privilege("ACE.Audit"))])
@@ -242,7 +261,10 @@ async def get_ace(
 
 @router.put("/{ace_id}", response_model=schemas.ACE, dependencies=[Depends(has_privilege("ACE.Modify"))])
 async def update_ace(
-    ace_id: UUID, ace_update: schemas.ACEUpdate, rbac_repo: RbacRepository = Depends(get_repository(RbacRepository))
+    request: Request,
+    ace_id: UUID,
+    ace_update: schemas.ACEUpdate,
+    rbac_repo: RbacRepository = Depends(get_repository(RbacRepository)),
 ) -> Optional[models.ACE]:
     """
     Update an ACL entry.
@@ -253,6 +275,13 @@ async def update_ace(
     ace = await rbac_repo.get_ace(ace_id)
     if not ace:
         raise ControllerNotFoundError(f"ACL entry '{ace_id}' not found")
+
+    # the path is validated and canonicalized like on creation: the stored
+    # form must be the form the privilege check matches against
+    canonical_path = canonical_resource_path(ace_update.path)
+    if _matching_endpoint_route_path(request, canonical_path) is None:
+        raise ControllerBadRequestError(f"Path '{ace_update.path}' doesn't match any existing endpoint")
+    ace_update = ace_update.model_copy(update={"path": canonical_path})
 
     return await rbac_repo.update_ace(ace_id, ace_update)
 
