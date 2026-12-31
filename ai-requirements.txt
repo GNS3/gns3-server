@@ -38,7 +38,7 @@ python-dotenv>=1.2.4
 
 # Authentication
 PyJWT>=2.15.1
-psycopg-pool>=3.3.3
+psycopg-pool>=3.3.4
 
 # Skills Repository Management
 PyYAML>=6.0.4
