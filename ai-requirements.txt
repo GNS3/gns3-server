@@ -20,7 +20,7 @@ langgraph-checkpoint-postgres>=3.3.0
 # when declaring a new provider there.
 langchain-anthropic>=1.9.1
 langchain-deepseek>=1.1.1
-langchain-openai>=1.7.3
+langchain-openai>=1.8.11
 langchain-google-genai>=4.6.0
 
 # Token Counting
