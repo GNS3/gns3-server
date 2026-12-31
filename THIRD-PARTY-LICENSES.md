@@ -18,8 +18,8 @@
 | annotated-doc                 | 0.0.7      | MIT                                                                            |
 | annotated-types               | 0.9.0      | MIT                                                                            |
 | anthropic                     | 2.25.0     | Apache Software License                                                        |
-| anyio                         | 4.16.0     | MIT                                                                            |
-| asyncssh                      | 2.25.0     | EPL-2.0 OR GPL-2.0-or-later                                                    |
+| anyio                         | 4.17.0     | MIT                                                                            |
+| asyncssh                      | 2.26.0     | EPL-2.0 OR GPL-2.0-or-later                                                    |
 | attrs                         | 26.1.0     | MIT                                                                            |
 | bcrypt                        | 5.1.0      | Apache-2.0                                                                     |
 | certifi                       | 2026.11.20 | Mozilla Public License 2.0 (MPL 2.0)                                           |
@@ -31,7 +31,7 @@
 | dnspython                     | 2.9.2      | ISC                                                                            |
 | docstring_parser              | 0.18.0     | MIT License                                                                    |
 | email-validator               | 2.4.0      | The Unlicense (Unlicense)                                                      |
-| fastapi                       | 0.165.2    | MIT                                                                            |
+| fastapi                       | 0.170.1    | MIT                                                                            |
 | filetype                      | 1.2.0      | MIT License                                                                    |
 | frozenlist                    | 1.8.0      | Apache-2.0                                                                     |
 | gitdb                         | 4.0.12     | BSD License                                                                    |
@@ -40,11 +40,11 @@
 | greenlet                      | 3.5.6      | MIT AND PSF-2.0                                                                |
 | h11                           | 0.16.0     | MIT License                                                                    |
 | httpcore                      | 1.0.9      | BSD-3-Clause                                                                   |
-| httpcore2                     | 2.18.3     | BSD-3-Clause                                                                   |
+| httpcore2                     | 2.18.4     | BSD-3-Clause                                                                   |
 | httpx                         | 0.29.0     | BSD-3-Clause                                                                   |
-| httpx2                        | 2.18.3     | BSD-3-Clause                                                                   |
+| httpx2                        | 2.18.4     | BSD-3-Clause AND MIT                                                           |
 | idna                          | 3.22       | BSD-3-Clause                                                                   |
-| invoke                        | 3.0.3      | BSD-2-Clause                                                                   |
+| invoke                        | 3.0.4      | BSD-2-Clause                                                                   |
 | jiter                         | 0.21.0     | MIT                                                                            |
 | joserfc                       | 1.8.0      | BSD License                                                                    |
 | jsonpatch                     | 1.49       | BSD-3-Clause                                                                   |
@@ -53,18 +53,18 @@
 | jsonschema-specifications     | 2025.9.1   | MIT                                                                            |
 | langchain                     | 1.7.1      | MIT License                                                                    |
 | langchain-anthropic           | 1.9.3      | MIT License                                                                    |
-| langchain-core                | 1.9.7      | MIT License                                                                    |
+| langchain-core                | 1.9.8      | MIT License                                                                    |
 | langchain-deepseek            | 1.2.1      | MIT License                                                                    |
 | langchain-google-genai        | 4.6.1      | MIT                                                                            |
 | langchain-openai              | 1.8.11     | MIT License                                                                    |
 | langchain-protocol            | 0.0.22     | MIT License                                                                    |
 | langgraph                     | 1.3.6      | MIT                                                                            |
 | langgraph-checkpoint          | 4.4.2      | MIT                                                                            |
-| langgraph-checkpoint-postgres | 3.3.0      | MIT                                                                            |
+| langgraph-checkpoint-postgres | 3.3.1      | MIT                                                                            |
 | langgraph-checkpoint-sqlite   | 3.2.0      | MIT                                                                            |
 | langgraph-prebuilt            | 1.2.0      | MIT                                                                            |
 | langgraph-sdk                 | 0.4.17     | MIT                                                                            |
-| langsmith                     | 0.18.3     | MIT                                                                            |
+| langsmith                     | 0.18.4     | MIT                                                                            |
 | ldap3                         | 2.9.1      | GNU Lesser General Public License v3 (LGPLv3)                                  |
 | markdown-it-py                | 4.4.0      | MIT License                                                                    |
 | mcp                           | 2.4.1      | MIT License                                                                    |
@@ -74,7 +74,7 @@
 | multidict                     | 7.3.0      | Apache-2.0                                                                     |
 | netmiko                       | 4.8.0      | MIT                                                                            |
 | ntc_templates                 | 9.4.1      | Apache Software License                                                        |
-| openai                        | 3.76.1     | Apache-2.0                                                                     |
+| openai                        | 3.77.0     | Apache-2.0                                                                     |
 | opentelemetry-api             | 1.46.2     | Apache-2.0                                                                     |
 | ormsgpack                     | 1.13.1     | Apache-2.0 OR MIT                                                              |
 | packaging                     | 26.4       | Apache-2.0 OR BSD-2-Clause                                                     |
@@ -96,7 +96,7 @@
 | python-magic                  | 0.4.27     | MIT License                                                                    |
 | python-multipart              | 0.0.37     | Apache-2.0                                                                     |
 | referencing                   | 0.37.0     | MIT                                                                            |
-| regex                         | 2026.12.31 | Apache-2.0 AND CNRI-Python                                                     |
+| regex                         | 2026.12.32 | Apache-2.0 AND CNRI-Python                                                     |
 | requests                      | 2.34.2     | Apache Software License                                                        |
 | requests-toolbelt             | 1.0.0      | Apache Software License                                                        |
 | rich                          | 15.0.0     | MIT License                                                                    |
@@ -106,7 +106,7 @@
 | smmap                         | 5.0.3      | BSD License                                                                    |
 | sniffio                       | 1.3.1      | Apache Software License; MIT License                                           |
 | sqlite-vec                    | 0.1.9      | MIT License, Apache License, Version 2.0                                       |
-| sse-starlette                 | 5.0.0      | BSD-3-Clause                                                                   |
+| sse-starlette                 | 5.0.1      | BSD-3-Clause                                                                   |
 | starlette                     | 1.11.2     | BSD-3-Clause                                                                   |
 | telnetlib3                    | 5.0.3      | ISC                                                                            |
 | tenacity                      | 9.1.4      | Apache Software License                                                        |
@@ -138,7 +138,7 @@
 | typing_extensions             | 4.16.0     | PSF-2.0                                                                        |
 | urllib3                       | 2.8.1      | MIT                                                                            |
 | uuid_utils                    | 1.3.0      | BSD-3-Clause                                                                   |
-| uvicorn                       | 0.55.0     | BSD-3-Clause                                                                   |
+| uvicorn                       | 0.58.0     | BSD-3-Clause                                                                   |
 | watchdog                      | 6.0.0      | Apache Software License                                                        |
 | websockets                    | 17.4       | BSD-3-Clause                                                                   |
 | xxhash                        | 4.1.0      | BSD-2-Clause                                                                   |
