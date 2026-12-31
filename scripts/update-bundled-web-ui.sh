@@ -186,4 +186,5 @@ then
     --label "web-ui-bundle" \
     --body "$PR_BODY"
   git switch "$BASE_BRANCH"
+  git branch -D -- "$PR_BRANCH"
 fi
