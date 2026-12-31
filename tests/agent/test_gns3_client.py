@@ -218,11 +218,12 @@ def test_device_ports_read_netmiko_field_and_ignore_legacy_tags(monkeypatch):
     assert "connection_options" not in hosts["R1"]
 
 
-def test_device_ports_reject_unsupported_device_type(monkeypatch):
+def test_device_ports_resolve_unknown_device_type(monkeypatch):
     """
-    A device type that cannot work over GNS3 console paths (e.g. an SSH-only
-    Netmiko type) yields a per-device error carrying the supported values,
-    instead of a host entry that would fail with an opaque Netmiko timeout.
+    Device-type admission lives in the executor-module registry: the ports
+    layer resolves any node with a valid console path, and a type without a
+    module fails later as a clean per-device dispatch error (covered by the
+    executor registry tests) instead of being rejected here.
     """
 
     pytest.importorskip("jwt", reason="ai-features extras not installed")
@@ -245,17 +246,17 @@ def test_device_ports_reject_unsupported_device_type(monkeypatch):
     monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
     hosts = get_gns3_device_port.get_device_ports_from_topology(["FW1"])
 
-    assert "error" in hosts["FW1"]
-    assert "fortinet" in hosts["FW1"]["error"]
-    assert "cisco_ios_telnet" in hosts["FW1"]["error"]  # supported values are listed
-    assert "connection_options" not in hosts["FW1"]
+    assert "error" not in hosts["FW1"]
+    assert hosts["FW1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "fortinet"
 
 
-def test_device_ports_require_telnet_console_type(monkeypatch):
+def test_device_ports_require_cli_console_type(monkeypatch):
     """
-    Only console_type 'telnet' is automatable by the device tools. The 'ssh'
-    console type is a client-side presentation over the same Telnet serial
-    socket, not an SSH endpoint; vnc/spice/http have no CLI at all.
+    Only console_type 'telnet' or 'docker_exec' is automatable by the device
+    tools. The 'ssh' console type is a client-side presentation over the same
+    Telnet serial socket, not an SSH endpoint; vnc/spice/http have no CLI at
+    all. A 'docker_exec' console (vendor NOS Docker nodes) is a real telnet
+    endpoint on the wire (AsyncioTelnetServer bridging the docker exec pty).
     """
 
     pytest.importorskip("jwt", reason="ai-features extras not installed")
@@ -284,18 +285,25 @@ def test_device_ports_require_telnet_console_type(monkeypatch):
                         "netmiko_device_type": "cisco_ios_telnet",
                         "tags": [],
                     },
+                    "XRD1": {
+                        "console_port": 5006,
+                        "console_type": "docker_exec",
+                        "netmiko_device_type": "cisco_xr_telnet",
+                        "tags": [],
+                    },
                 }
             }
 
     # the function does a lazy from-import inside the body
     monkeypatch.setattr(gns3_client, "GNS3TopologyTool", _FakeTopology)
-    hosts = get_gns3_device_port.get_device_ports_from_topology(["VNC1", "SSH1", "R3"])
+    hosts = get_gns3_device_port.get_device_ports_from_topology(["VNC1", "SSH1", "R3", "XRD1"])
 
     assert "console_type" in hosts["VNC1"]["error"]
     assert "console_type" in hosts["SSH1"]["error"]
     assert "connection_options" not in hosts["VNC1"]
     assert "connection_options" not in hosts["SSH1"]
     assert hosts["R3"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_ios_telnet"
+    assert hosts["XRD1"]["connection_options"]["netmiko"]["extras"]["device_type"] == "cisco_xr_telnet"
 
 
 def test_device_ports_error_without_any_device_type(monkeypatch):

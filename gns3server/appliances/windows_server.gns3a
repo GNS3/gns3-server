@@ -2,52 +2,91 @@
     "appliance_id": "2b98950c-4b0c-450c-acf8-caf923ac2b28",
     "name": "Windows Server",
     "category": "guest",
-    "description": "Microsoft Windows, or simply Windows, is a metafamily of graphical operating systems developed, marketed, and sold by Microsoft. It consists of several families of operating systems, each of which cater to a certain sector of the computing industry with the OS typically associated with IBM PC compatible architecture.",
+    "description": "Microsoft Windows, or simply Windows, is a metafamily of graphical operating systems developed, marketed, and sold by Microsoft. It consists of several families of operating systems, each of which cater to a certain sector of the computing industry with the OS typically associated with IBM PC compatible architecture. Evaluation media and separately licensed non-evaluation media are listed as distinct versions. Windows installation media and product keys are not included.",
     "vendor_name": "Microsoft",
     "vendor_url": "http://www.microsoft.com/",
     "vendor_logo_url": "https://raw.githubusercontent.com/GNS3/gns3-registry/master/vendor-logos/Windows Server.jpg",
-    "documentation_url": "https://technet.microsoft.com/en-us/library/cc498727.aspx",
+    "documentation_url": "https://learn.microsoft.com/en-us/windows-server/",
     "product_name": "Windows Server",
-    "product_url": "https://www.microsoft.com/en-us/windows",
-    "registry_version": 4,
+    "product_url": "https://www.microsoft.com/en-us/windows-server",
+    "registry_version": 8,
     "status": "stable",
     "availability": "free-to-try",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
+    "installation_instructions": "For versions marked non-evaluation, download the exact ISO release and language from your own Visual Studio subscription (sign-in and download entitlement required), then import the original ISO without renaming it. The existing evaluation versions retain their Microsoft evaluation download links. This appliance includes no Windows installation media or product keys; users must supply their own applicable license.",
+    "usage": "Use the GNS3 VM or a Linux QEMU server with KVM enabled. Non-evaluation versions use host CPU passthrough, 2 vCPUs and 4 GB RAM. For Windows Server 2025, the host must expose SSE4.2 and POPCNT as well as the other Microsoft processor requirements. For ISO-based versions, open the VNC console and press a key when prompted to boot the ISO. Install Windows on the empty 100 GB SATA disk, selecting an edition and installation option covered by your license. After installation, shut down the guest, remove the ISO from the node and boot from the hard disk. Adjust resources for your workload.",
     "symbol": "microsoft.svg",
-    "port_name_format": "NIC{port1}",
-    "qemu": {
-        "adapter_type": "e1000",
-        "adapters": 1,
-        "ram": 2048,
-        "hda_disk_interface": "sata",
-        "arch": "x86_64",
-        "console_type": "vnc",
-        "boot_priority": "c",
-        "kvm": "require",
-        "options": "-usbdevice tablet"
-    },
+    "settings": [
+        {
+            "name": "Legacy Windows Server",
+            "default": true,
+            "template_type": "qemu",
+            "template_properties": {
+                "adapter_type": "e1000",
+                "adapters": 1,
+                "ram": 2048,
+                "hda_disk_interface": "sata",
+                "console_type": "vnc",
+                "boot_priority": "c",
+                "options": "-usbdevice tablet",
+                "platform": "x86_64",
+                "port_name_format": "NIC{port1}"
+            }
+        },
+        {
+            "name": "Windows Server 2022 and 2025 non-evaluation",
+            "template_type": "qemu",
+            "template_properties": {
+                "ram": 4096,
+                "cpus": 2,
+                "boot_priority": "dc",
+                "options": "-cpu host"
+            }
+        }
+    ],
     "images": [
+        {
+            "filename": "en-us_windows_server_2025_updated_dec_2026_x64_dvd_fb0e1986.iso",
+            "version": "2025 (updated Dec 2026) - English (non-evaluation)",
+            "md5sum": "1ddbfa97de1b416f88e95dc8a09fa886",
+            "filesize": 8711145472,
+            "download_url": "https://my.visualstudio.com/Downloads?q=Windows%20Server%202025"
+        },
+        {
+            "filename": "ja-jp_windows_server_2025_updated_dec_2026_x64_dvd_fb0e1986.iso",
+            "version": "2025 (updated Dec 2026) - Japanese (non-evaluation)",
+            "md5sum": "172dd588cd582ecd74614d8a7d88d419",
+            "filesize": 8874625024,
+            "download_url": "https://my.visualstudio.com/Downloads?q=Windows%20Server%202025"
+        },
+        {
+            "filename": "en-us_windows_server_2022_updated_dec_2025_x64_dvd_84450f64.iso",
+            "version": "2022 (updated Dec 2025) - English (non-evaluation)",
+            "md5sum": "cbf26d7b4854a59d80414ca3753cd8a2",
+            "filesize": 6107826176,
+            "download_url": "https://my.visualstudio.com/Downloads?q=Windows%20Server%202022"
+        },
+        {
+            "filename": "ja-jp_windows_server_2022_updated_dec_2025_x64_dvd_84450f64.iso",
+            "version": "2022 (updated Dec 2025) - Japanese (non-evaluation)",
+            "md5sum": "b36a18213a50f1d231599e67c98a65fe",
+            "filesize": 6271846400,
+            "download_url": "https://my.visualstudio.com/Downloads?q=Windows%20Server%202022"
+        },
+        {
+            "filename": "26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso",
+            "version": "2025",
+            "md5sum": "13794bbbdb2557830a429d0a29b98e6c",
+            "filesize": 8152356864,
+            "download_url": "https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025"
+        },
         {
             "filename": "SERVER_EVAL_x64FRE_en-us.iso",
             "version": "2022",
             "md5sum": "e7908933449613edc97e1b11180429d1",
             "filesize": 5044094976,
-            "download_url": "https://www.microsoft.com/en-gb/evalcenter/evaluate-windows-server-2022"
-        },
-        {
-            "filename": "Win2k16_14393.0.161119-1705.RS1_REFRESH_SERVER_EVAL_X64FRE_EN-US.ISO",
-            "version": "2016",
-            "md5sum": "70721288bbcdfe3239d8f8c0fae55f1f",
-            "filesize": 6972221440,
-            "download_url": "https://www.microsoft.com/en-us/evalcenter/evaluate-windows-server-2016"
-        },
-        {
-            "filename": "Win2k12_9600.16415.amd64fre.winblue_refresh.130928-2229_server_serverdatacentereval_en-us.vhd",
-            "version": "2012 R2",
-            "md5sum": "b0a988a2e1f401c99c7c18a00391c4cc",
-            "filesize": 8024756224,
-            "download_url": "https://www.microsoft.com/en-us/evalcenter/evaluate-windows-server-2012-r2"
+            "download_url": "https://www.microsoft.com/en-us/evalcenter/download-windows-server-2022"
         },
         {
             "filename": "empty100G.qcow2",
@@ -59,24 +98,50 @@
         }
     ],
     "versions": [
-         {
+        {
+            "name": "2025 (updated Dec 2026) - English (non-evaluation)",
+            "settings": "Windows Server 2022 and 2025 non-evaluation",
+            "images": {
+                "hda_disk_image": "empty100G.qcow2",
+                "cdrom_image": "en-us_windows_server_2025_updated_dec_2026_x64_dvd_fb0e1986.iso"
+            }
+        },
+        {
+            "name": "2025 (updated Dec 2026) - Japanese (non-evaluation)",
+            "settings": "Windows Server 2022 and 2025 non-evaluation",
+            "images": {
+                "hda_disk_image": "empty100G.qcow2",
+                "cdrom_image": "ja-jp_windows_server_2025_updated_dec_2026_x64_dvd_fb0e1986.iso"
+            }
+        },
+        {
+            "name": "2022 (updated Dec 2025) - English (non-evaluation)",
+            "settings": "Windows Server 2022 and 2025 non-evaluation",
+            "images": {
+                "hda_disk_image": "empty100G.qcow2",
+                "cdrom_image": "en-us_windows_server_2022_updated_dec_2025_x64_dvd_84450f64.iso"
+            }
+        },
+        {
+            "name": "2022 (updated Dec 2025) - Japanese (non-evaluation)",
+            "settings": "Windows Server 2022 and 2025 non-evaluation",
+            "images": {
+                "hda_disk_image": "empty100G.qcow2",
+                "cdrom_image": "ja-jp_windows_server_2022_updated_dec_2025_x64_dvd_84450f64.iso"
+            }
+        },
+        {
+            "name": "2025",
+            "images": {
+                "hda_disk_image": "empty100G.qcow2",
+                "cdrom_image": "26100.32230.260111-0550.lt_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso"
+            }
+        },
+        {
             "name": "2022",
             "images": {
                 "hda_disk_image": "empty100G.qcow2",
                 "cdrom_image": "SERVER_EVAL_x64FRE_en-us.iso"
-            }
-        },
-        {
-            "name": "2016",
-            "images": {
-                "hda_disk_image": "empty100G.qcow2",
-                "cdrom_image": "Win2k16_14393.0.161119-1705.RS1_REFRESH_SERVER_EVAL_X64FRE_EN-US.ISO"
-            }
-        },
-        {
-            "name": "2012 R2",
-            "images": {
-                "hda_disk_image": "Win2k12_9600.16415.amd64fre.winblue_refresh.130928-2229_server_serverdatacentereval_en-us.vhd"
             }
         }
     ]

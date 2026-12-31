@@ -1,6 +1,5 @@
 """The known boot media profiles and the catalog clients see. A new device is one module here and one line below."""
 
-from gns3server.schemas.configurations import normalize_device_type
 from gns3server.services.configurations.shared.errors import ConfigurationError
 
 from ..media_profile import BootMediaProfile
@@ -15,6 +14,7 @@ from . import (
     cisco_nxosv9k,
     cisco_viptela,
     juniper_vsrx,
+    mikrotik_chr,
     paloalto_panos,
 )
 
@@ -31,6 +31,7 @@ PROFILES: dict[str, BootMediaProfile] = {
         cisco_nxosv9k.PROFILE,
         cisco_viptela.PROFILE,
         juniper_vsrx.PROFILE,
+        mikrotik_chr.PROFILE,
         paloalto_panos.PROFILE,
     )
 }
@@ -43,14 +44,13 @@ def get_profile(profile_id) -> BootMediaProfile:
         raise ConfigurationError("startup_media_profile_unknown") from None
 
 
-def profile_fits_device(profile_id, netmiko_device_type):
-    """False when the node's Netmiko device type belongs to another appliance than the profile's.
+def profile_fits_platform(profile_id, platform):
+    """False when the node's configuration platform belongs to another appliance than the profile's.
 
-    A node without a device type fits any profile; an unknown profile is not judged here.
+    A node without a platform fits any profile; an unknown profile is not judged here.
     """
     profile = PROFILES.get(profile_id)
-    declared = normalize_device_type(netmiko_device_type)
-    return profile is None or not declared or declared in profile.device_types
+    return profile is None or not platform or platform in profile.device_types
 
 
 def list_profiles():

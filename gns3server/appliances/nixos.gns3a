@@ -15,7 +15,7 @@
     "maintainer": "ob7dev",
     "maintainer_email": "dev@ob7.us",
     "usage": "For custom NixOS images, create qcow2 VM with: nixos-generate -f qcow -c ./server.nix   Import it into GNS3 as image.  VM name is passed into QEMU guest with Advanced Options field entry: -fw_cfg name=opt/vm_hostname,string=%vm-name%",
-    "symbol": ":/symbols/affinity/circle/gray/template.svg",
+    "symbol": ":/symbols/template.svg",
     "first_port_name": "eth0",
     "port_name_format": "eth{0}",
     "qemu": {

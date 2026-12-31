@@ -16,12 +16,14 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import asyncio
+import copy
 import os
 import shutil
 import uuid
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from gns3server.compute.docker.docker_error import DockerError
 from gns3server.controller.configurations import preparation_marker
@@ -30,6 +32,7 @@ from gns3server.controller.node import Node
 from gns3server.controller.project import Project
 from gns3server.services.configurations.shared.node_lease import node_lease
 from gns3server.services.configurations.shared.safe_io import write_json
+from gns3server.utils import switch_port_mac
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
 
@@ -187,14 +190,14 @@ def test_name(compute, project):
     assert node.name == "PC2"
 
 
-def test_vmname(compute, project):
+def test_additional_properties(compute, project):
     """
     Additionnal properties should be add to the properties
     field
     """
 
-    node = Node(project, compute, "PC", node_id=str(uuid.uuid4()), node_type="virtualbox", vmname="test")
-    assert node.properties["vmname"] == "test"
+    node = Node(project, compute, "PC", node_id=str(uuid.uuid4()), node_type="qemu", ram=512)
+    assert node.properties["ram"] == 512
 
 
 def test_empty_properties(compute, project):
@@ -202,7 +205,7 @@ def test_empty_properties(compute, project):
     Empty properties need to be ignored
     """
     node = Node(
-        project, compute, "PC", node_id=str(uuid.uuid4()), node_type="virtualbox", aa="", bb=None, category=2, cc="xx"
+        project, compute, "PC", node_id=str(uuid.uuid4()), node_type="qemu", aa="", bb=None, category=2, cc="xx"
     )
     assert "aa" not in node.properties
     assert "bb" not in node.properties
@@ -254,6 +257,7 @@ def test_json(node, compute):
         "custom_adapters": [],
         "console_auto_start": False,
         "netmiko_device_type": None,
+        "config_platform": None,
         "default_username": None,
         "default_password": None,
         "ports": [
@@ -268,6 +272,7 @@ def test_json(node, compute):
         ],
         "missing_image": False,
         "missing_images": [],
+        "configuration": {"platform": "vpcs", "delivery": "native"},
     }
 
     assert node.asdict(topology_dump=True) == {
@@ -296,6 +301,7 @@ def test_json(node, compute):
         "tags": [],
         "console_auto_start": False,
         "netmiko_device_type": None,
+        "config_platform": None,
         "default_username": None,
         "default_password": None,
     }
@@ -663,8 +669,9 @@ async def test_update_missing_image_node_rolls_back_after_create_error(project, 
     compute.post = AsyncioMagicMock(side_effect=ControllerError("create failed"))
 
     with pytest.raises(ControllerError):
-        await node.update(properties={"image": "invalid.image"})
+        await node.update(name="renamed", properties={"image": "invalid.image"})
 
+    assert node.name == "demo"
     assert node.properties == original_properties
     assert node.missing_images == [{"property": "image", "image": "missing.image", "image_type": "ios"}]
 
@@ -715,6 +722,37 @@ async def test_create_base_script(node, config, compute, tmpdir):
         "console_type": "vnc",
         "node_id": node.id,
         "startup_script": "hostname test",
+        "name": "demo",
+    }
+
+    compute.post.assert_called_with(f"/projects/{node.project.id}/vpcs/nodes", data=data, timeout=1200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base_script_file", ["../outside.txt", "outside_abs"])
+async def test_create_base_script_outside_configs_path(node, config, compute, tmpdir, base_script_file):
+
+    configs_dir = tmpdir / "configs"
+    configs_dir.mkdir()
+    config.settings.Server.configs_path = str(configs_dir)
+    outside = tmpdir / "outside.txt"
+    with open(str(outside), "w+") as f:
+        f.write("secret")
+    if base_script_file == "outside_abs":
+        base_script_file = str(outside)
+
+    node._properties = {"base_script_file": base_script_file}
+    node._console = 2048
+
+    response = MagicMock()
+    response.json = {"console": 2048}
+    compute.post = AsyncioMagicMock(return_value=response)
+
+    assert await node.create() is True
+    data = {
+        "console": 2048,
+        "console_type": "vnc",
+        "node_id": node.id,
         "name": "demo",
     }
 
@@ -816,7 +854,14 @@ async def test_update_properties(node, compute, controller):
 
 
 @pytest.mark.asyncio
-async def test_update_rolls_back_when_compute_refuses(node, compute, project, controller):
+@pytest.mark.parametrize(
+    "error",
+    (
+        ComputeConflictError("/nodes", {"message": '"demo" must be stopped to change the console type to telnet'}),
+        HTTPException(status_code=422, detail="HTTP error 422 received from compute"),
+    ),
+)
+async def test_update_rolls_back_when_compute_refuses(node, compute, project, controller, error):
     """
     Values applied locally before the PUT must be rolled back when the compute
     refuses the update: kept in memory they describe a node the compute never
@@ -824,19 +869,16 @@ async def test_update_rolls_back_when_compute_refuses(node, compute, project, co
     would then silently land the next time the node is created.
     """
 
-    async def resp(*args, **kwargs):
-        raise ComputeConflictError(
-            f"/projects/{project.id}/vpcs/nodes/{node.id}",
-            {"message": '"demo" must be stopped to change the console type to telnet'},
-        )
-
-    compute.put = AsyncioMagicMock(side_effect=resp)
+    compute.put = AsyncioMagicMock(side_effect=error)
     controller._notification = AsyncioMagicMock()
     project.dump = MagicMock()
-    old_json = node.asdict()
+    node.label["x"] = 10
+    old_json = copy.deepcopy(node.asdict())
 
-    with pytest.raises(ComputeConflictError):
-        await node.update(x=42, console_type="telnet", name="renamed", properties={"startup_script": "changed"})
+    with pytest.raises(type(error)):
+        await node.update(
+            x=42, console_type="telnet", name="renamed", tags=["t"], properties={"startup_script": "changed"}
+        )
 
     assert node.name == "demo"
     assert node.console_type == "vnc"
@@ -1029,7 +1071,7 @@ async def test_resume_does_not_reapply_startup_configuration(node, compute):
     "code, message",
     [
         ("invalid_startup_configurations", "Cannot prepare startup configuration"),
-        ("device_type_required", "Choose the node's Netmiko device type"),
+        ("device_type_required", "Choose the node's configuration platform"),
         ("device_type_unsupported", "has no console recipe"),
         ("configuration_profile_mismatch", "does not match"),
         ("configuration_restore_console_required", "Telnet or SSH"),
@@ -1457,6 +1499,22 @@ async def test_parse_node_response(node):
 
 
 @pytest.mark.asyncio
+async def test_parse_node_response_saves_ports_changed_by_the_compute(node):
+    """
+    The console of an Ethernet switch can shut a port down: the compute tells it, and nothing else would save it.
+    """
+
+    node._properties["ports_mapping"] = [{"port_number": 0, "shutdown": False}]
+    node._project.dump = MagicMock()
+
+    await node.parse_node_response({"status": "started", "ports_mapping": [{"port_number": 0, "shutdown": False}]})
+    node._project.dump.assert_not_called()
+
+    await node.parse_node_response({"ports_mapping": [{"port_number": 0, "shutdown": True}]})
+    node._project.dump.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_port_link_survives_port_rebuild(node):
     """
     A node update rebuilds the port objects (every compute node.updated
@@ -1474,22 +1532,22 @@ async def test_port_link_survives_port_rebuild(node):
 
 
 @pytest.mark.parametrize(
-    ("netmiko", "profile", "fits"),
+    ("platform", "profile", "fits"),
     [
-        ("cisco_xe", "cisco-c8000v-autonomous", True),
+        ("cisco_ios", "cisco-c8000v-autonomous", True),
         ("cisco_ios", "cisco-c8000v-controller", True),
         ("cisco_viptela", "cisco-viptela", True),
         (None, "cisco-viptela", True),
-        ("cisco_xe", "cisco-viptela", False),
+        ("cisco_ios", "cisco-viptela", False),
         ("cisco_viptela", "cisco-c8000v-autonomous", False),
     ],
 )
 @pytest.mark.asyncio
-async def test_update_refuses_a_startup_media_profile_of_another_appliance(project, compute, netmiko, profile, fits):
+async def test_update_refuses_a_startup_media_profile_of_another_appliance(project, compute, platform, profile, fits):
     from gns3server.controller.controller_error import ControllerBadRequestError
 
     qemu_node = Node(project, compute, "q", node_id=str(uuid.uuid4()), node_type="qemu", properties={})
-    qemu_node.netmiko_device_type = netmiko
+    qemu_node.config_platform = platform
     compute.put = AsyncioMagicMock(return_value=MagicMock(json={}))
     update = qemu_node.update(properties={"startup_media_profile": profile})
     if fits:
@@ -1501,7 +1559,7 @@ async def test_update_refuses_a_startup_media_profile_of_another_appliance(proje
 
 
 @pytest.mark.asyncio
-async def test_update_refuses_a_device_type_that_does_not_fit_the_saved_profile(project, compute):
+async def test_update_refuses_a_platform_that_does_not_fit_the_saved_profile(project, compute):
     from gns3server.controller.controller_error import ControllerBadRequestError
 
     qemu_node = Node(
@@ -1513,7 +1571,7 @@ async def test_update_refuses_a_device_type_that_does_not_fit_the_saved_profile(
         properties={"startup_media_profile": "cisco-viptela"},
     )
     with pytest.raises(ControllerBadRequestError, match="does not fit"):
-        await qemu_node.update(netmiko_device_type="cisco_xe")
+        await qemu_node.update(config_platform="cisco_ios")
 
 
 async def _held_lease(node):
@@ -1544,3 +1602,20 @@ async def test_link_cleanup_and_map_edits_do_not_wait_for_a_running_lifecycle_ac
     finally:
         release.set()
         await task
+
+
+def test_ethernet_switch_ports_have_a_bia_mac_address(project, compute):
+    node = Node(
+        project,
+        compute,
+        "switch",
+        node_id=str(uuid.uuid4()),
+        node_type="ethernet_switch",
+        properties={
+            "ports_mapping": [{"name": "Ethernet0", "port_number": 0}, {"name": "Ethernet1", "port_number": 1}]
+        },
+    )
+    macs = [port.mac_address for port in node.ports]
+    assert macs == [switch_port_mac(node.id, 0), switch_port_mac(node.id, 1)]  # the address the console shows
+    assert int(macs[0].replace(":", ""), 16) + 1 == int(macs[1].replace(":", ""), 16)  # consecutive
+    assert int(macs[0][:2], 16) & 0b11 == 0b10  # locally administered, unicast

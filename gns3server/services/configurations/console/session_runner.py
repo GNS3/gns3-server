@@ -206,7 +206,7 @@ async def run_console_session(
     node,
     credentials: ConsoleCredentials,
     *,
-    device_type: str = "cisco_ios_telnet",
+    device_type: str = "cisco_ios",
     deadline: float = 25,
     backup: bool = False,
     content: str | None = None,

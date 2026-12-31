@@ -23,6 +23,7 @@ from gns3server.controller.appliance import Appliance
 from gns3server.controller.appliance_to_template import ApplianceToTemplate
 from gns3server.schemas.controller.appliances import (
     ApplianceModel,
+    ApplianceV8,
     ApplianceVersionCreate,
     ApplianceVersionCreateV1_6,
     ApplianceVersionCreateV8,
@@ -137,6 +138,39 @@ def test_v8_docker_install_conversion():
         {"adapter_number": 1, "port_name": "Gi0/0/0/0"},
     ]
     assert template["extra_configs"] == [{"target": "/firstboot.cfg", "content": "!\nend\n"}]
+
+
+def test_v9_docker_appliance_routes_to_v8_model():
+    """
+    Registry version 9 uses the version 8 format: the discriminated union
+    must route it to ApplianceV8 instead of rejecting the tag. The v9
+    docker resource fields (memory/cpus) survive the response model.
+    """
+
+    settings = dict(XRD_V8["settings"][0])
+    settings["template_properties"] = dict(settings["template_properties"], memory=4096, cpus=2)
+    appliance = dict(XRD_V8, registry_version=9, settings=[settings])
+    model = ApplianceModel.model_validate(appliance)
+    assert isinstance(model, ApplianceV8)
+    assert model.registry_version == 9
+    properties = model.settings[0].template_properties
+    assert properties.memory == 4096
+    assert properties.cpus == 2.0
+
+
+def test_v9_docker_install_conversion():
+    """A v9 appliance installs through the same path as a v8 appliance."""
+
+    settings = dict(XRD_V8["settings"][0])
+    settings["template_properties"] = dict(settings["template_properties"], memory=4096, cpus=2)
+    appliance = dict(XRD_V8, registry_version=9, settings=[settings])
+    template = ApplianceToTemplate().new_template(_appliance(appliance).asdict(), None, "local")
+
+    assert template["template_type"] == "docker"
+    assert template["image"] == "ios-xr/xrd-control-plane:24.4.1"
+    assert template["extra_volumes"] == ["/xr-storage"]
+    assert template["memory"] == 4096
+    assert template["cpus"] == 2
 
 
 def test_v8_docker_settings_require_image():
@@ -283,6 +317,7 @@ def test_template_setting_unknown_template_type_rejected():
         ({"name": "1", "registry_version": 1}, ApplianceVersionCreateV1_6),
         ({"name": "6", "registry_version": 6}, ApplianceVersionCreateV1_6),
         ({"name": "8", "registry_version": 8}, ApplianceVersionCreateV8),
+        ({"name": "9", "registry_version": 9}, ApplianceVersionCreateV8),
         ({"name": "plain", "images": {"hda_disk_image": "a.qcow2"}}, ApplianceVersionCreateV1_6),
         ({"name": "v8", "category": "guest"}, ApplianceVersionCreateV8),
     ],

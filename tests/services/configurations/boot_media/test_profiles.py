@@ -55,20 +55,22 @@ def test_registry_lists_the_supported_profiles():
         "cisco-nxosv9k",
         "cisco-viptela",
         "juniper-vsrx",
+        "mikrotik-chr",
         "paloalto-panos",
     }
     assert all(profile.id == key for key, profile in PROFILES.items())
     assert {entry["id"]: entry["device_type"] for entry in list_profiles()} == {
         "arista-veos": "arista_eos",
         "cisco-asav": "cisco_asa",
-        "cisco-cat9kv": "cisco_ios_telnet",
-        "cisco-c8000v-autonomous": "cisco_ios_telnet",
-        "cisco-c8000v-controller": "cisco_ios_telnet",
-        "cisco-iosv": "cisco_ios_telnet",
+        "cisco-cat9kv": "cisco_ios",
+        "cisco-c8000v-autonomous": "cisco_ios",
+        "cisco-c8000v-controller": "cisco_ios",
+        "cisco-iosv": "cisco_ios",
         "cisco-iosxrv9k": "cisco_xr",
         "cisco-nxosv9k": "cisco_nxos",
         "cisco-viptela": "cisco_viptela",
         "juniper-vsrx": "juniper_junos",
+        "mikrotik-chr": "mikrotik_chr",
         "paloalto-panos": "paloalto_panos",
     }
     assert all(
@@ -84,7 +86,7 @@ def test_an_unknown_profile_has_a_registered_error_code(unknown):
 
 def test_a_profile_rejects_an_unsafe_volume_label():
     with pytest.raises(ValueError, match="volume label"):
-        BootMediaProfile("x", "X", "x", ("cisco_ios_telnet",), "bad label; rm", lambda content, context: {})
+        BootMediaProfile("x", "X", "x", ("cisco_ios",), "bad label; rm", lambda content, context: {})
 
 
 @pytest.mark.parametrize("profile", PROFILES.values(), ids=lambda profile: profile.id)
@@ -105,7 +107,7 @@ def test_a_profile_never_returns_unsafe_file_names(profile):
 
 
 def test_profile_validation_rejects_unsafe_file_names():
-    broken = BootMediaProfile("y", "Y", "y", ("cisco_ios_telnet",), "L", lambda content, context: {"../x": b"1"})
+    broken = BootMediaProfile("y", "Y", "y", ("cisco_ios",), "L", lambda content, context: {"../x": b"1"})
     with pytest.raises(ConfigurationError, match="configuration_invalid_content"):
         broken.files("hostname r1\n", CONTEXT)
 
@@ -123,7 +125,19 @@ def test_ios_xe_profiles_store_the_text_unchanged_as_iosxe_config(profile_id, te
     assert profile.files(text, CONTEXT) == {"iosxe_config.txt": text.encode()}
     assert profile.volume_label == "GNS3_BOOT"
     assert profile.media == "cdrom"
-    assert profile.device_types == ("cisco_ios_telnet",)
+    assert profile.device_types == ("cisco_ios",)
+
+
+def test_mikrotik_chr_skips_the_password_question_and_starts_a_full_export_without_the_factory_dhcp_client():
+    profile = get_profile("mikrotik-chr")
+    password = b'/user set admin password=""\n'
+    export = "# 2026-12-23 21:52:22 by RouterOS 7.24.6\r\n/ip dhcp-client add interface=ether1 name=client1\r\n"
+    assert profile.files(export, CONTEXT) == {
+        "autorun.scr": password + b"/ip dhcp-client remove [find]\n" + export.replace("\r\n", "\n").encode()
+    }
+    assert profile.files("/system identity set name=R1", CONTEXT) == {
+        "autorun.scr": password + b"/system identity set name=R1\n"
+    }
 
 
 def test_asav_stores_the_text_unchanged_as_day0_config_and_boots_an_erased_disk():
@@ -237,7 +251,7 @@ def test_iosv_puts_the_text_and_its_md5_on_a_disk_with_lf_line_endings():
     # The checksum file is the MD5 of the configuration file, as on the vendor's own startup disk.
     expected = hashlib.md5(b"hostname R1\nend\n", usedforsecurity=False).hexdigest()
     assert files["ios_config_checksum"] == expected.encode() + b"\n"
-    assert profile.media == "disk" and profile.device_types == ("cisco_ios_telnet",)
+    assert profile.media == "disk" and profile.device_types == ("cisco_ios",)
 
 
 def test_iosv_rewrites_the_caret_c_banner_delimiter_of_a_captured_listing():

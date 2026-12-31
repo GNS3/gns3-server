@@ -117,17 +117,22 @@ def test_remove_checksum(tmpdir):
 @pytest.mark.parametrize(
     "reference, expected",
     (
-        ("alpine", "library/alpine:latest"),
-        ("alpine:3", "library/alpine:3"),
-        ("library/alpine:3", "library/alpine:3"),
-        ("docker.io/library/alpine:3", "library/alpine:3"),
-        ("index.docker.io/library/alpine:3", "library/alpine:3"),
-        ("localhost/alpine:3", "library/alpine:3"),
-        ("gns3/frr", "gns3/frr:latest"),
-        ("gns3/frr:latest", "gns3/frr:latest"),
-        ("quay.io/some/namespace/image:2.0", "some/namespace/image:2.0"),
-        ("alpine@sha256:" + "a" * 64, "library/alpine@sha256:" + "a" * 64),
-        ("alpine:3@sha256:" + "a" * 64, "library/alpine@sha256:" + "a" * 64),
+        ("alpine", "docker.io/library/alpine:latest"),
+        ("alpine:3", "docker.io/library/alpine:3"),
+        ("library/alpine:3", "docker.io/library/alpine:3"),
+        ("docker.io/library/alpine:3", "docker.io/library/alpine:3"),
+        ("index.docker.io/library/alpine:3", "docker.io/library/alpine:3"),
+        ("localhost/alpine:3", "localhost/alpine:3"),
+        ("localhost:5000/alpine:3", "localhost:5000/alpine:3"),
+        ("gns3/frr", "docker.io/gns3/frr:latest"),
+        ("gns3/frr:latest", "docker.io/gns3/frr:latest"),
+        ("quay.io/some/namespace/image:2.0", "quay.io/some/namespace/image:2.0"),
+        # an explicit registry is part of the identity: quay.io/foo/bar:1 and
+        # the Docker Hub image foo/bar:1 are different images
+        ("foo/bar:1", "docker.io/foo/bar:1"),
+        ("alpine@sha256:" + "a" * 64, "docker.io/library/alpine@sha256:" + "a" * 64),
+        ("alpine:3@sha256:" + "a" * 64, "docker.io/library/alpine@sha256:" + "a" * 64),
+        ("localhost:5000/foo@sha256:" + "a" * 64, "localhost:5000/foo@sha256:" + "a" * 64),
     ),
 )
 def test_canonical_docker_image_name(reference, expected):

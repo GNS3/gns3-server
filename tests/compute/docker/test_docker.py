@@ -16,8 +16,12 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import asyncio
+import contextlib
+import json
+import os
+import stat
 import uuid
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -147,6 +151,36 @@ async def test_list_images():
     assert by_tag["ubuntu:precise"]["id"] == by_tag["ubuntu:12.04"]["id"]
     assert "<none>:<none>" not in by_tag
     assert {"ubuntu:precise", "ubuntu:latest", "ubuntu:12.10", "ubuntu:quantal"} <= set(by_tag)
+
+
+@pytest.mark.asyncio
+async def test_list_images_counts_containers():
+    """
+    containers_count is the number of containers on the compute (running or
+    stopped) created from the image: the daemon image list alone does not
+    reveal usage, so the container list is cross-referenced by image id.
+    """
+
+    images_response = [
+        {"RepoTags": ["nginx:latest"], "Id": "nginx-id", "Created": 1365714795, "Size": 100},
+        {"RepoTags": ["busybox:latest"], "Id": "busybox-id", "Created": 1365714795, "Size": 10},
+    ]
+    containers_response = [
+        {"Id": "c1", "ImageID": "nginx-id"},
+        {"Id": "c2", "ImageID": "nginx-id"},
+        {"Id": "c3", "ImageID": "busybox-id"},
+    ]
+
+    async def fake_query(method, path, **kwargs):
+        if path == "containers/json":
+            return containers_response
+        return images_response
+
+    with asyncio_patch("gns3server.compute.docker.Docker.query", side_effect=fake_query):
+        images = await Docker.instance().list_images()
+    by_tag = {image["image"]: image for image in images}
+    assert by_tag["nginx:latest"]["containers_count"] == 2
+    assert by_tag["busybox:latest"]["containers_count"] == 1
 
 
 @pytest.mark.asyncio
@@ -485,8 +519,148 @@ async def test_load_image_error():
 
 
 @pytest.mark.asyncio
-async def test_delete_image():
+async def test_import_image():
 
+    class Content:
+        def __init__(self):
+            self._chunks = [b'{"status": "Importing..."}', b'{"status": "sha256:e90e34656806"}', b""]
+
+        async def read(self, size):
+            return self._chunks.pop(0)
+
+    response = MagicMock()
+    response.content = Content()
+
+    async def tar_stream():
+        yield b"rootfs-tar-bytes"
+
+    stream = tar_stream()
+    messages = []
+    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response) as mock:
+        imported = await Docker.instance().import_image(stream, image="ceos:4.25.1F", progress_callback=messages.append)
+        mock.assert_called_with(
+            "POST",
+            "images/create",
+            data=stream,
+            params={"fromSrc": "-", "repo": "ceos", "tag": "4.25.1F"},
+            timeout=None,
+        )
+    response.close.assert_called_once()
+    assert imported == "ceos:4.25.1F"
+    assert any("Importing" in message for message in messages)
+    assert "Docker image imported" in messages
+
+
+@pytest.mark.asyncio
+async def test_import_image_records_image_id_translation():
+    """
+    A controller-pushed rootfs import must resolve across computes the same
+    way a controller-pushed load does: the controller digest (its own
+    daemon's id for the content) is remembered against the id this daemon
+    reports for the imported image.
+    """
+
+    class Content:
+        def __init__(self):
+            self._chunks = [b'{"status": "Importing..."}', b'{"status": "sha256:e90e34656806"}', b""]
+
+        async def read(self, size):
+            return self._chunks.pop(0)
+
+    response = MagicMock()
+    response.content = Content()
+
+    async def tar_stream():
+        yield b"rootfs-tar-bytes"
+
+    controller_digest = "sha256:" + "a" * 64
+    local_id = "sha256:" + "b" * 64
+    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value={"Id": local_id}) as query_mock:
+            await Docker.instance().import_image(tar_stream(), image="ceos:4.25.1F", digest=controller_digest)
+
+    query_mock.assert_called_once_with("GET", "images/ceos:4.25.1F/json")
+    assert Docker.instance().image_id_translation("ceos:4.25.1F") == (controller_digest, local_id)
+
+
+@pytest.mark.asyncio
+async def test_import_image_without_digest_records_no_translation():
+    # a local (non-controller) import has no controller digest to reconcile
+    class Content:
+        def __init__(self):
+            self._chunks = [b'{"status": "Importing..."}', b'{"status": "sha256:e90e34656806"}', b""]
+
+        async def read(self, size):
+            return self._chunks.pop(0)
+
+    response = MagicMock()
+    response.content = Content()
+
+    async def tar_stream():
+        yield b"rootfs-tar-bytes"
+
+    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response):
+        with asyncio_patch(
+            "gns3server.compute.docker.Docker.query", return_value={"Id": "sha256:" + "b" * 64}
+        ) as query_mock:
+            await Docker.instance().import_image(tar_stream(), image="ceos:4.25.1F")
+
+    query_mock.assert_not_called()
+    assert Docker.instance().image_id_translation("ceos:4.25.1F") is None
+
+
+@pytest.mark.asyncio
+async def test_import_image_requires_a_name():
+    # a rootfs tarball carries no name of its own: importing without one is
+    # a caller error, refused before touching the daemon
+    async def tar_stream():
+        yield b"rootfs-tar-bytes"
+
+    with pytest.raises(TypeError):
+        await Docker.instance().import_image(tar_stream())
+
+
+@pytest.mark.asyncio
+async def test_import_image_error():
+
+    class Content:
+        def __init__(self):
+            self._chunks = [b'{"error": "invalid tar file"}', b""]
+
+        async def read(self, size):
+            return self._chunks.pop(0)
+
+    response = MagicMock()
+    response.content = Content()
+
+    async def tar_stream():
+        yield b"not-a-tar"
+
+    with asyncio_patch("gns3server.compute.docker.Docker.http_query", return_value=response):
+        with pytest.raises(DockerError, match="invalid tar file"):
+            await Docker.instance().import_image(tar_stream(), image="ceos:latest")
+        response.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "image,expected",
+    [
+        ("ceos:4.25.1F", ("ceos", "4.25.1F")),
+        ("ceos", ("ceos", "latest")),
+        ("myrepo/ceos:v1", ("myrepo/ceos", "v1")),
+        ("localhost:5000/ceos", ("localhost:5000/ceos", "latest")),
+        ("localhost:5000/ceos:v1", ("localhost:5000/ceos", "v1")),
+        ("ceos:", ("ceos", "latest")),
+    ],
+)
+def test_split_image_reference(image, expected):
+    from gns3server.compute.docker.docker_images import split_image_reference
+
+    assert split_image_reference(image) == expected
+
+
+@pytest.mark.asyncio
+async def test_delete_image():
     docker = Docker.instance()
     docker._image_id_translations["ubuntu:latest"] = ("sha256:" + "a" * 64, "sha256:" + "b" * 64)
 
@@ -666,63 +840,118 @@ async def test_docker_check_connection_docker_unsupported_version(vm):
 
 
 @pytest.mark.asyncio
-async def test_install_busybox():
+async def test_install_busybox_keeps_valid_deployed(tmp_path):
 
-    mock_process = MagicMock()
-    mock_process.returncode = 1  # means that busybox is not dynamically linked
-    mock_process.communicate = AsyncioMagicMock(return_value=(b"", b"not a dynamic executable"))
+    dst_dir = str(tmp_path)
 
-    with patch("gns3server.compute.docker.os.path.isfile", return_value=False):
-        with patch("gns3server.compute.docker.shutil.which", return_value="/usr/bin/busybox"):
-            with asyncio_patch(
-                "gns3server.compute.docker.asyncio.create_subprocess_exec", return_value=mock_process
-            ) as create_subprocess_mock:
-                with patch("gns3server.compute.docker.shutil.copy2") as copy2_mock:
-                    dst_dir = Docker.resources_path()
-                    await Docker.install_busybox(dst_dir)
-                    create_subprocess_mock.assert_called_with(
-                        "ldd",
-                        "/usr/bin/busybox",
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
-                    )
-                    assert copy2_mock.called
+    bin_dir = os.path.join(str(tmp_path), "bin")
+    os.makedirs(bin_dir)
+    dst = os.path.join(bin_dir, "busybox")
+    with open(dst, "wb") as f:
+        f.write(b"\x7fELF musl fake")
+    # mirror the deployed helper: world-executable by design
+    os.chmod(dst, os.stat(dst).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)  # noqa: S103
 
+    async def fake_exec(*args, **kwargs):
+        # the only call is the smoke test of the deployed binary
+        assert args == (dst, "true")
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.communicate = AsyncioMagicMock(return_value=(b"", b""))
+        return proc
 
-@pytest.mark.asyncio
-async def test_install_busybox_dynamic_linked():
-
-    mock_process = MagicMock()
-    mock_process.returncode = 0  # means that busybox is dynamically linked
-    mock_process.communicate = AsyncioMagicMock(return_value=(b"Dynamically linked library", b""))
-
-    with patch("os.path.isfile", return_value=False):
-        with patch(
-            "gns3server.compute.docker.shutil.which",
-            side_effect=lambda name: "/usr/bin/busybox" if name == "busybox" else None,
-        ):
-            with asyncio_patch("gns3server.compute.docker.asyncio.create_subprocess_exec", return_value=mock_process):
-                with pytest.raises(DockerError) as e:
-                    dst_dir = Docker.resources_path()
-                    await Docker.install_busybox(dst_dir)
-                assert (
-                    str(e.value)
-                    == "No busybox executable could be found, please install busybox (apt install busybox-static on Debian/Ubuntu) and make sure it is in your PATH"
-                )
+    with patch("gns3server.compute.docker.asyncio.create_subprocess_exec", AsyncMock(side_effect=fake_exec)):
+        await Docker.install_busybox(dst_dir)
+    with open(dst, "rb") as f:
+        assert f.read() == b"\x7fELF musl fake"
 
 
 @pytest.mark.asyncio
-async def test_install_busybox_no_executables():
+async def test_install_busybox_extracts_from_local_image(tmp_path):
 
-    with patch("gns3server.compute.docker.os.path.isfile", return_value=False):
-        with patch("gns3server.compute.docker.shutil.which", return_value=None):
-            with pytest.raises(DockerError) as e:
-                dst_dir = Docker.resources_path()
-                await Docker.install_busybox(dst_dir)
-            assert (
-                str(e.value)
-                == "No busybox executable could be found, please install busybox (apt install busybox-static on Debian/Ubuntu) and make sure it is in your PATH"
-            )
+    dst_dir = str(tmp_path)
+
+    bin_dir = os.path.join(str(tmp_path), "bin")
+    os.makedirs(bin_dir)
+    dst = os.path.join(bin_dir, "busybox")
+    with open(dst, "wb") as f:
+        f.write(b"GLIBC_2.34 legacy")  # not a musl build: must be refreshed
+
+    async def fake_exec(*args, **kwargs):
+        print("EXEC CALL:", args)
+        proc = MagicMock()
+        if args[:3] == ("docker", "image", "inspect"):
+            proc.returncode = 0  # the busybox:musl image is available locally
+        elif args[:2] == ("docker", "create"):
+            proc.returncode = 0
+            proc.communicate = AsyncioMagicMock(return_value=(b"cid\n", b""))
+        elif args[:2] == ("docker", "cp"):
+            open(args[3], "wb").write(b"\x7fELF musl fake")
+            proc.returncode = 0
+            proc.communicate = AsyncioMagicMock(return_value=(b"", b""))
+        elif args[:2] == ("docker", "rm"):
+            proc.returncode = 0
+            proc.communicate = AsyncioMagicMock(return_value=(b"", b""))
+        else:
+            raise AssertionError(f"unexpected call: {args!r}")
+        return proc
+
+    with patch("gns3server.compute.docker.asyncio.create_subprocess_exec", AsyncMock(side_effect=fake_exec)):
+        await Docker.install_busybox(dst_dir)
+    with open(dst, "rb") as f:
+        assert f.read() == b"\x7fELF musl fake"
+
+
+@pytest.mark.asyncio
+async def test_install_busybox_refresh_failure_keeps_legacy(tmp_path, caplog):
+
+    dst_dir = str(tmp_path)
+
+    bin_dir = os.path.join(str(tmp_path), "bin")
+    os.makedirs(bin_dir)
+    dst = os.path.join(bin_dir, "busybox")
+    with open(dst, "wb") as f:
+        f.write(b"GLIBC_2.34 legacy")
+
+    async def fake_exec(*args, **kwargs):
+        proc = MagicMock()
+        if args[:3] == ("docker", "image", "inspect"):
+            proc.returncode = 1  # no local image
+        elif args[:2] == ("docker", "pull"):
+            proc.returncode = 1  # offline: pull fails
+            proc.communicate = AsyncioMagicMock(return_value=(b"", b"offline"))
+        else:
+            raise AssertionError(f"unexpected call: {args!r}")
+        return proc
+
+    with patch("gns3server.compute.docker.asyncio.create_subprocess_exec", AsyncMock(side_effect=fake_exec)):
+        # an offline upgrade keeps the legacy binary: never worse than the
+        # previous release
+        await Docker.install_busybox(dst_dir)
+    with open(dst, "rb") as f:
+        assert f.read() == b"GLIBC_2.34 legacy"
+
+
+@pytest.mark.asyncio
+async def test_install_busybox_fails_when_unavailable(tmp_path):
+
+    dst_dir = str(tmp_path)
+
+    async def fake_exec(*args, **kwargs):
+        proc = MagicMock()
+        if args[:3] == ("docker", "image", "inspect"):
+            proc.returncode = 1
+        elif args[:2] == ("docker", "pull"):
+            proc.returncode = 1
+            proc.communicate = AsyncioMagicMock(return_value=(b"", b"offline"))
+        else:
+            raise AssertionError(f"unexpected call: {args!r}")
+        return proc
+
+    with patch("gns3server.compute.docker.asyncio.create_subprocess_exec", AsyncMock(side_effect=fake_exec)):
+        with pytest.raises(DockerError) as e:
+            await Docker.install_busybox(str(tmp_path))
+        assert "Could not pull busybox:musl" in str(e.value)
 
 
 @pytest.mark.asyncio
@@ -805,3 +1034,120 @@ async def test_check_host_readiness_continues_past_unreadable_key(caplog):
     message = " ".join(r.message for r in caplog.records)
     assert "max_user_instances=128" in message  # collected before the gap
     assert "modprobe fuse" in message  # FUSE check still ran
+
+
+class FakeEventsResponse:
+    """A fake aiohttp response whose content is an async iterable of raw lines."""
+
+    def __init__(self, lines):
+
+        self._lines = lines
+        self.content = self
+        self.closed = False
+
+    def __aiter__(self):
+
+        self._iterator = iter(self._lines)
+        return self
+
+    async def __anext__(self):
+
+        try:
+            return next(self._iterator)
+        except StopIteration:
+            raise StopAsyncIteration
+
+    def close(self):
+
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_read_events_stream_dispatches_to_matching_node(vm):
+
+    node = MagicMock()
+    node._cid = "e90e34656842"
+    node._converge_on_container_death = AsyncMock()
+    vm._nodes = {"node-id": node}
+    ours = {
+        "Type": "container",
+        "Action": "die",
+        "Actor": {"ID": "e90e34656842abcdef", "Attributes": {"exitCode": "7"}},
+        "time": 1796786765,
+        "timeNano": 1796786765262096784,
+    }
+    theirs = {
+        "Type": "container",
+        "Action": "die",
+        "Actor": {"ID": "ffffffffffffffff", "Attributes": {"exitCode": "1"}},
+        "time": 1796786770,
+        "timeNano": 1796786770000000000,
+    }
+    lines = [
+        json.dumps(ours).encode() + b"\n",
+        b"not-json\n",
+        b"\n",
+        json.dumps(theirs).encode() + b"\n",
+    ]
+    response = FakeEventsResponse(lines)
+    await Docker._read_events_stream(vm, response)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    node._converge_on_container_death.assert_awaited_once_with(ours)
+    assert vm._last_event_time == 1796786770
+
+
+@pytest.mark.asyncio
+async def test_monitor_events_reconnects_with_since(vm):
+
+    vm._EVENTS_RECONNECT_DELAY = 0
+    vm._last_event_time = None
+    event = {
+        "Type": "container",
+        "Action": "die",
+        "Actor": {"ID": "e90e34656842abcdef", "Attributes": {"exitCode": "7"}},
+        "time": 1796786765,
+        "timeNano": 1796786765262096784,
+    }
+    first = FakeEventsResponse([json.dumps(event).encode() + b"\n"])
+    second = FakeEventsResponse([])
+
+    class EndlessEventsResponse(FakeEventsResponse):
+        """Simulates a healthy events stream: never reaches EOF."""
+
+        def __init__(self, lines):
+
+            super().__init__(lines)
+            self._never_set = asyncio.Event()
+
+        async def __anext__(self):
+
+            try:
+                return next(self._iterator)
+            except StopIteration:
+                await self._never_set.wait()
+                raise StopAsyncIteration
+
+    third = EndlessEventsResponse([])
+    http_query_mock = AsyncMock(side_effect=[first, DockerError("daemon down"), third])
+    with patch("gns3server.compute.docker.Docker.http_query", new=http_query_mock):
+        task = asyncio.create_task(Docker._monitor_events(vm))
+        try:
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                if http_query_mock.call_count >= 3:
+                    break
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    assert http_query_mock.call_count == 3
+    first_call = http_query_mock.call_args_list[0]
+    assert first_call.args == ("GET", "events")
+    assert first_call.kwargs["timeout"] is None
+    # The first connection starts from "now" and the second one replays from
+    # the last event seen; the daemon-down attempt keeps that same marker.
+    assert http_query_mock.call_args_list[1].kwargs["params"]["since"] == "1796786765"
+    assert http_query_mock.call_args_list[2].kwargs["params"]["since"] == "1796786765"

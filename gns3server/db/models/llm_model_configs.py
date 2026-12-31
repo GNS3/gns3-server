@@ -60,19 +60,21 @@ class LLMModelConfig(BaseTable):
             "model_type IN ('text', 'vision', 'stt', 'tts', 'multimodal', 'embedding', 'reranking', 'other')",
             name="valid_model_type_check",
         ),
-        # Each user can have at most one default config (partial unique index, PostgreSQL only)
+        # Each user can have at most one default config (partial unique index)
         Index(
             "unique_user_default",
             "user_id",
             unique=True,
             postgresql_where=text("is_default = TRUE AND user_id IS NOT NULL"),
+            sqlite_where=text("is_default = 1 AND user_id IS NOT NULL"),
         ),
-        # Each group can have at most one default config (partial unique index, PostgreSQL only)
+        # Each group can have at most one default config (partial unique index)
         Index(
             "unique_group_default",
             "group_id",
             unique=True,
             postgresql_where=text("is_default = TRUE AND group_id IS NOT NULL"),
+            sqlite_where=text("is_default = 1 AND group_id IS NOT NULL"),
         ),
         # Indexes for efficient queries
         Index("idx_llm_model_configs_user_id", "user_id"),

@@ -23,7 +23,7 @@ async def test_bulk_capture_preserves_failed_and_concurrently_edited_configs(tmp
             project=project,
             node_type="qemu",
             status="started",
-            netmiko_device_type="cisco_asa",
+            config_platform="cisco_asa",
             default_username=None,
             default_password=None,
         )
@@ -79,7 +79,7 @@ async def capture_then_start(project, node, export, device_type, content):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("metadata", [None, "linux", "linux_telnet"])
+@pytest.mark.parametrize("metadata", [None, "", "linux_interfaces"])
 async def test_webterm_captures_saved_network_while_stopped_and_restores_before_start(tmp_path, metadata):
     project = configuration_project(tmp_path)
     node = SimpleNamespace(
@@ -87,7 +87,7 @@ async def test_webterm_captures_saved_network_while_stopped_and_restores_before_
         project=project,
         node_type="docker",
         status="stopped",
-        netmiko_device_type=metadata,
+        config_platform=metadata,
         post=AsyncMock(),
     )
     project.nodes[node.id] = node

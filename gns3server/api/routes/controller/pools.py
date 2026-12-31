@@ -128,6 +128,10 @@ async def update_resource_pool(
     if not resource_pool:
         raise ControllerNotFoundError(f"Resource pool '{resource_pool_id}' not found")
 
+    if resource_pool_update.name != resource_pool.name:
+        if await pools_repo.get_resource_pool_by_name(resource_pool_update.name):
+            raise ControllerBadRequestError(f"Resource pool '{resource_pool_update.name}' already exists")
+
     return await pools_repo.update_resource_pool(resource_pool_id, resource_pool_update)
 
 
@@ -223,7 +227,6 @@ async def add_resource_to_pool(
     if not resource_pool:
         raise ControllerNotFoundError(f"Resource pool '{resource_pool_id}' not found")
 
-    # TODO: consider if a resource can belong to multiple pools
     resources = await pools_repo.get_pool_resources(resource_pool_id)
     for resource in resources:
         if resource.resource_id == resource_id:
@@ -265,7 +268,8 @@ async def remove_resource_from_pool(
     if not resource_pool:
         raise ControllerNotFoundError(f"Resource pool '{resource_pool_id}' not found")
 
-    # TODO: consider if a resource can belong to multiple pools
-    success = await pools_repo.delete_resource(resource.resource_id)
-    if not success:
-        raise ControllerError(f"Resource '{resource_id}' could not be deleted")
+    # a resource can belong to several pools: only delete its record after its last membership
+    if not await pools_repo.get_resource_memberships(resource.resource_id):
+        success = await pools_repo.delete_resource(resource.resource_id)
+        if not success:
+            raise ControllerError(f"Resource '{resource_id}' could not be deleted")

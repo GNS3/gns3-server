@@ -344,8 +344,9 @@ class Docker(BaseModel):
     extra_hosts: Optional[str] = Field(None, description="Hosts which will be written to /etc/hosts into container")
     extra_volumes: Optional[List[str]] = Field(
         None,
-        description="Additional directories to make persistent that are not included in the images VOLUME directive",
+        description="Additional directories to make persistent that are not included in the images VOLUME directive. An entry of the form host:container:rw or host:container:ro with both paths absolute binds a host path into the container (the mount mode is mandatory: bare host:container entries and paths containing ':' are refused)",
     )
+    privileged: Optional[bool] = Field(None, title="Run the container in privileged mode")
     extra_configs: Optional[List[ExtraConfig]] = Field(
         None, description="Configuration files injected into the container (bind-mounted read-only)"
     )
@@ -490,6 +491,8 @@ class DockerPropertiesV8(BaseModel):
     symbol: Optional[str] = Field(None, title="Symbol of the template")
     image: str = Field(..., title="Docker image")
     adapters: Optional[int] = Field(None, title="Number of ethernet adapters")
+    memory: Optional[int] = Field(None, title="Maximum amount of memory the container can use in MB (0 = unlimited)")
+    cpus: Optional[float] = Field(None, title="Maximum amount of CPU resources the container can use (0 = unlimited)")
     start_command: Optional[str] = Field(
         None, title="Command executed when the container start. Empty will use the default"
     )
@@ -503,7 +506,12 @@ class DockerPropertiesV8(BaseModel):
         pattern=r"^[0-9]+x[0-9]+$",
     )
     extra_hosts: Optional[str] = Field(None, title="Docker extra hosts (added to /etc/hosts)")
-    extra_volumes: Optional[List[str]] = Field(None, title="Additional directories to make persistent")
+    extra_volumes: Optional[List[str]] = Field(
+        None,
+        title="Additional directories to make persistent",
+        description="An entry of the form host:container:rw or host:container:ro with both paths absolute binds a host path into the container (the mount mode is mandatory: bare host:container entries and paths containing ':' are refused)",
+    )
+    privileged: Optional[bool] = Field(None, title="Run the container in privileged mode")
     custom_adapters: Optional[List[CustomAdapterItem]] = Field(None, title="Custom adapters")
     extra_configs: Optional[List[ExtraConfig]] = Field(
         None, title="Configuration files injected into the container (bind-mounted read-only)"
@@ -667,9 +675,9 @@ class ApplianceVersionCreateV1_6(ApplianceVersion):
 
 
 class ApplianceVersionCreateV8(ApplianceVersionV8):
-    """Request body to add a version to an appliance with registry version 8"""
+    """Request body to add a version to an appliance with registry version 8 or 9 (v9 uses the v8 format)"""
 
-    registry_version: Literal[8] = Field(
+    registry_version: Literal[8, 9] = Field(
         8, title="Version of the registry compatible with the appliance receiving the version"
     )
 
@@ -729,6 +737,9 @@ class ApplianceV1_6(BaseModel):
     netmiko_device_type: Optional[str] = Field(
         None, title="Device type for Netmiko-based automation tools", pattern=r"^[a-z0-9_]+$|^$"
     )
+    config_platform: Optional[str] = Field(
+        None, title="Platform used for startup configurations and configuration export"
+    )
     first_port_name: Optional[str] = Field(None, title="Optional name of the first networking port example: eth0")
     port_name_format: Optional[str] = Field(None, title="Optional formating of the networking port example: eth{0}")
     port_segment_size: Optional[int] = Field(
@@ -749,9 +760,9 @@ class ApplianceV1_6(BaseModel):
 
 
 class ApplianceV8(BaseModel):
-    """GNS3 Appliance model for registry version 8"""
+    """GNS3 Appliance model for registry version 8 and 9 (v9 uses the v8 format)"""
 
-    registry_version: Literal[8] = Field(
+    registry_version: Literal[8, 9] = Field(
         ...,
         title="Version of the registry compatible with this appliance (version >=8 introduced breaking changes)",
     )
@@ -787,6 +798,9 @@ class ApplianceV8(BaseModel):
     netmiko_device_type: Optional[str] = Field(
         None, title="Device type for Netmiko-based automation tools", pattern=r"^[a-z0-9_]+$|^$"
     )
+    config_platform: Optional[str] = Field(
+        None, title="Platform used for startup configurations and configuration export"
+    )
     tags: Optional[List[str]] = Field(None, title="User-defined metadata tags for the appliance")
     settings: List[TemplateSetting] = Field(..., title="Settings for running the appliance")
     images: Optional[List[ApplianceImage]] = Field(None, title="Images for this appliance")
@@ -806,7 +820,8 @@ ApplianceUnion = Annotated[
     Discriminator("registry_version"),
 ]
 """
-Discriminated union type supporting both registry versions 1-6 and 8.
+Discriminated union type supporting registry versions 1-6 and 8-9
+(version 9 uses the version 8 format).
 Uses registry_version field to automatically route to correct model.
 """
 

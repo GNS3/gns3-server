@@ -207,6 +207,16 @@ async def test_generic_docker_only_reads_declared_bind_files(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_generic_docker_refuses_declared_bind_file_shadowed_by_host_bind(tmp_path):
+    target = "/etc/frr/frr.conf"
+    node = export_node(tmp_path, status="started", extra_configs=[{"target": target, "content": "template default"}])
+    # a host bind covering the declared file shadows it just like a volume
+    node.host_bind_targets = ["/etc/frr"]
+    with pytest.raises(ConfigurationError, match="configuration_mount_shadowed"):
+        await ConfigurationService(node, Engine.docker).export(ExportOptions(source=Source.saved_files))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["started", "stopped"])
 async def test_generic_linux_docker_exports_existing_saved_network_configuration(tmp_path, status):
     node = export_node(tmp_path, status=status)
@@ -249,7 +259,7 @@ async def test_qemu_requires_device_type_and_never_exports_config_disk(tmp_path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("driver", ["cisco_ios_telnet", "cisco_nxos", "cisco_asa", "cisco_xr"])
+@pytest.mark.parametrize("driver", ["cisco_ios", "cisco_nxos", "cisco_asa", "cisco_xr"])
 async def test_qemu_export_uses_shared_console_reader(tmp_path, monkeypatch, driver):
     node = export_node(tmp_path, status="started")
     reader = AsyncMock(return_value=b"version 15.9\nhostname live\nend\n")
@@ -263,7 +273,7 @@ async def test_qemu_export_uses_shared_console_reader(tmp_path, monkeypatch, dri
 
 
 def test_export_options_canonicalize_a_console_driver_alias():
-    assert ExportOptions(device_type="cisco_ios").device_type == "cisco_ios_telnet"
+    assert ExportOptions(device_type="cisco_ios").device_type == "cisco_ios"
 
 
 @pytest.mark.parametrize("driver", ["linux", "cisco_ios;reload", "", {"command": "reload"}])

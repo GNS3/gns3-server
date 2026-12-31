@@ -433,3 +433,44 @@ class TestNetemExtensionFilters:
         # zero first parameter must NOT be treated as "disabled"
         active = filter_inactive_filters({"window_drop": [0, 2000, 100]})
         assert active == {"window_drop": [0, 2000, 100]}
+
+
+class TestValidateBpfSyntax:
+    """The tcpdump subprocess must be bounded: every validation site sits
+    on the event loop (project open, link creation, marker start/update)."""
+
+    def test_tcpdump_runs_with_a_timeout(self, monkeypatch):
+        captured: dict = {}
+
+        def fake_run(command, **kwargs):
+            captured.update(kwargs)
+            captured["command"] = command
+
+            class _Result:
+                returncode = 0
+                stderr = ""
+
+            return _Result()
+
+        monkeypatch.setattr(packet_filter_validation.subprocess, "run", fake_run)
+        assert packet_filter_validation.validate_bpf_syntax("icmp") == {"valid": True, "error": None}
+        assert captured["timeout"] == packet_filter_validation.BPF_VALIDATION_TIMEOUT_S
+        assert captured["command"] == ["tcpdump", "-d", "icmp"]
+
+    def test_tcpdump_timeout_reports_invalid(self, monkeypatch):
+        def hang(command, **kwargs):
+            raise packet_filter_validation.subprocess.TimeoutExpired(cmd=command, timeout=1)
+
+        monkeypatch.setattr(packet_filter_validation.subprocess, "run", hang)
+        result = packet_filter_validation.validate_bpf_syntax("icmp")
+        assert result["valid"] is False
+        assert "timed out" in result["error"]
+
+    def test_missing_tcpdump_stays_permissive(self, monkeypatch):
+        # No tcpdump installed: validation is skipped, not failed (existing
+        # behavior the timeout path must not regress).
+        def no_tcpdump(command, **kwargs):
+            raise FileNotFoundError("tcpdump")
+
+        monkeypatch.setattr(packet_filter_validation.subprocess, "run", no_tcpdump)
+        assert packet_filter_validation.validate_bpf_syntax("icmp") == {"valid": True, "error": None}

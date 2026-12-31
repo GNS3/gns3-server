@@ -106,12 +106,12 @@ async def get_symbol_dimensions(symbol_id: str) -> dict:
 
 @router.get(
     "/default_symbols",
-    response_model=Dict[str, Dict[str, str]],
+    response_model=Dict[str, str],
     dependencies=[Depends(has_privilege("Symbol.Audit"))],
 )
-def get_default_symbols() -> dict:
+def get_default_symbols() -> dict[str, str]:
     """
-    Return all default symbols.
+    Return all default symbols used by templates.
 
     Required privilege: Symbol.Audit
     """

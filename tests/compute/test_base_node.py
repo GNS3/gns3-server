@@ -551,6 +551,30 @@ class _GoneConsoleWebsocket:
         raise WebSocketDisconnect(code=1006)
 
 
+class _RecordingConsoleWebsocket:
+    """
+    Stand-in for the compute-side WebSocket that stays connected and records
+    what the console pump sends to the peer.
+    """
+
+    def __init__(self):
+        self.client = SimpleNamespace(host="127.0.0.1", port=5000)
+        self.sent = []
+        self.closed = None
+
+    async def receive(self):
+        # the client never sends anything and never leaves: the pump task
+        # stays pending until the teardown cancels it
+        await asyncio.sleep(3600)
+        return {"type": "websocket.disconnect"}
+
+    async def send_bytes(self, data):
+        self.sent.append(data)
+
+    async def close(self, code=1000):
+        self.closed = code
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [ConnectionError, asyncio.CancelledError])
 async def test_console_websocket_releases_ssh_connection_when_terminal_setup_fails(node, monkeypatch, failure):
@@ -601,6 +625,76 @@ async def test_console_websocket_client_disconnect_while_node_output_streams(
     assert telnet_writer.close.called
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("has disconnected from compute console WebSocket while node output" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_aux_websocket_console_uses_aux_port(compute_project, manager, port_manager, monkeypatch):
+    # aux=True must open the TCP stream to the auxiliary console port, not the main console port
+    node = DockerVM(
+        "test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager, "ubuntu", aux_type="telnet"
+    )
+    node.status = "started"
+    node._console_type = "telnet"
+
+    connected_ports = []
+
+    telnet_reader = MagicMock()
+    telnet_reader.at_eof.return_value = True
+    telnet_writer = MagicMock()
+    telnet_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(host, port, *args, **kwargs):
+        connected_ports.append(port)
+        return telnet_reader, telnet_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+
+    await node.start_websocket_console(websocket, aux=True)
+
+    assert connected_ports == [node.aux]
+    websocket.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_aux_websocket_console_ssh_connects_to_external_aux_port(compute_project, manager, monkeypatch):
+    # SSH auxiliary consoles must be reached through an SSH client connecting to the
+    # external aux port (the AsyncioSSHServer there), like the main console does.
+    node = DockerVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager, "ubuntu", aux_type="ssh")
+    node.status = "started"
+
+    connection = MagicMock(create_process=AsyncMock(return_value=MagicMock()), wait_closed=AsyncMock())
+    connect_mock = AsyncMock(return_value=connection)
+    monkeypatch.setattr("gns3server.compute.base_node.asyncssh.connect", connect_mock)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+
+    await node.start_websocket_console(websocket, aux=True)
+
+    assert connect_mock.call_args.kwargs["port"] == node.aux
+    websocket.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_aux_websocket_console_rejects_when_no_aux_allocated(compute_project, manager, monkeypatch):
+    # a node without an auxiliary console (aux_type=none, no port allocated) must be
+    # rejected cleanly instead of attempting to connect to port None
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node.status = "started"
+
+    open_mock = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_mock)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+
+    await node.start_websocket_console(websocket, aux=True)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -691,3 +785,279 @@ async def test_delete_directory_failure_raises(node, monkeypatch):
     with pytest.raises(ComputeError):
         await node.delete()
     assert os.path.exists(working_dir)
+
+
+@pytest.mark.asyncio
+async def test_console_target_accessors_default_to_the_console_stream(compute_project, manager):
+    # the default accessors must keep every existing node type on the compute
+    # console stream: the extraction is a no-op for them
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    assert node._console_target_host() == manager.port_manager.console_host
+    assert node._console_target_port() == node.console
+    assert node._console_target_kind() == "telnet"
+
+
+@pytest.mark.asyncio
+async def test_console_websocket_connects_to_console_target(compute_project, manager, port_manager, monkeypatch):
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    node.status = "started"
+
+    connected = {}
+    telnet_reader = MagicMock()
+    telnet_reader.at_eof.return_value = True
+    telnet_writer = MagicMock()
+    telnet_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(host, port, *args, **kwargs):
+        connected["host"] = host
+        connected["port"] = port
+        return telnet_reader, telnet_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    await node.start_websocket_console(_GoneConsoleWebsocket())
+
+    assert connected["host"] == port_manager.console_host
+    assert connected["port"] == node.console
+
+
+@pytest.mark.asyncio
+async def test_console_websocket_closes_when_console_host_is_empty(compute_project, manager, monkeypatch):
+    # an empty console host must close the WebSocket with an explicit message:
+    # getaddrinfo("") would resolve to the compute's own loopback and silently
+    # dial it (e.g. a Cloud node with a remote console type but no host set)
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    node.status = "started"
+    monkeypatch.setattr(node, "_console_target_host", lambda: "")
+    open_connection = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+    await node.start_websocket_console(websocket)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_connection.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_vnc_websocket_closes_when_console_host_is_empty(compute_project, manager, monkeypatch):
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "vnc"
+    node.status = "started"
+    monkeypatch.setattr(node, "_console_target_host", lambda: "")
+    open_connection = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    websocket = _GoneConsoleWebsocket()
+    websocket.close = AsyncMock()
+    await node.start_vnc_websocket_console(websocket)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_connection.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_console_websocket_notifies_when_console_stream_resets(compute_project, manager, monkeypatch):
+    # when the console stream dies while the client is still connected (e.g. the
+    # remote device behind a cloud node resets the connection), the terminal must
+    # be told instead of getting a silent close (issue #3281 smoke testing)
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "telnet"
+    node.status = "started"
+
+    telnet_reader = MagicMock()
+    telnet_reader.at_eof.return_value = False
+    telnet_reader.read = AsyncioMagicMock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
+    telnet_writer = MagicMock()
+    telnet_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(*args, **kwargs):
+        return telnet_reader, telnet_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+
+    websocket = _RecordingConsoleWebsocket()
+    await node.start_websocket_console(websocket)
+
+    notification = b"".join(websocket.sent)
+    assert manager.port_manager.console_host.encode() in notification
+    assert str(node.console).encode() in notification
+    assert b"Connection reset by peer" in notification
+    assert websocket.closed == 1000
+
+
+@pytest.mark.asyncio
+async def test_vnc_console_websocket_notifies_when_vnc_server_resets(compute_project, manager, monkeypatch):
+    # same notification for the VNC pump: the read-side failure is swallowed by
+    # the pump's own exception handler, so it must notify there too
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._console_type = "vnc"
+    node.status = "started"
+
+    vnc_reader = MagicMock()
+    vnc_reader.at_eof.return_value = False
+    vnc_reader.read = AsyncioMagicMock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
+    vnc_writer = MagicMock()
+    vnc_writer.wait_closed = AsyncioMagicMock()
+
+    async def fake_open_connection(*args, **kwargs):
+        return vnc_reader, vnc_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+
+    websocket = _RecordingConsoleWebsocket()
+    await node.start_vnc_websocket_console(websocket)
+
+    notification = b"".join(websocket.sent)
+    assert b"Connection reset by peer" in notification
+    assert websocket.closed == 1000
+
+
+# ---------------------------------------------------------------------------
+# Fine-grained marker ops must stay in sync with the restart state
+# ---------------------------------------------------------------------------
+
+
+def _marker_nio():
+    # One port NIO carrying the marker spec the controller pushes (the same
+    # dict shape _markers_for_node builds).
+    nio = NIOUDP(1234, "127.0.0.1", 4321)
+    nio.markers = {"m": {"bpf": "icmp", "tag": None, "link_id": "L1", "direction": None, "enabled": True}}
+    return nio
+
+
+def test_iter_port_nios_covers_node_shapes():
+    # The restart-state sync walks every NIO storage shape: IOU's combined
+    # adapter list, QEMU/Docker/VPCS's ethernet adapters, Dynamips' slots and
+    # the builtin switch/cloud port dict. Unknown shapes yield nothing.
+    nio_a, nio_b, nio_c = object(), object(), object()
+    iou_like = SimpleNamespace(_adapters=[SimpleNamespace(ports={0: nio_a, 1: None})])
+    qemu_like = SimpleNamespace(_ethernet_adapters=[SimpleNamespace(ports={0: nio_b})])
+    switch_like = SimpleNamespace(_nios={1: nio_c, 2: None})
+    dynamips_like = SimpleNamespace(_slots=[SimpleNamespace(ports={0: nio_c})])
+    assert list(BaseNode._iter_port_nios(iou_like)) == [nio_a]
+    assert list(BaseNode._iter_port_nios(qemu_like)) == [nio_b]
+    assert list(BaseNode._iter_port_nios(switch_like)) == [nio_c]
+    assert list(BaseNode._iter_port_nios(dynamips_like)) == [nio_c]
+    assert list(BaseNode._iter_port_nios(SimpleNamespace())) == []
+
+
+@pytest.mark.asyncio
+async def test_set_marker_filter_state_syncs_restart_state(compute_project, manager):
+    # Toggling a running marker must not only flip uBridge: the specs and the
+    # port NIO's markers dict are what a node start re-installs from. Without
+    # the sync, a marker enabled while the node runs restarts muted — the UI
+    # shows the rule on while uBridge keeps it off.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    node._ethernet_adapter.add_nio(0, nio)
+    node._marker_filter_bridges["m", "L1"] = "VPCS-1"
+    node._marker_specs["m", "L1"] = nio.markers["m"]
+
+    assert await node.set_marker_filter_state("m", False) is True
+
+    node._ubridge_send.assert_called_with("bridge enable_packet_filter VPCS-1 m off")
+    assert nio.markers["m"]["enabled"] is False
+    assert node._marker_specs["m", "L1"]["enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_set_marker_filter_state_with_node_stopped_syncs_nio(compute_project, manager):
+    # A toggle on a stopped node finds no uBridge filters — it must still sync
+    # the NIO spec, so the next start installs the marker in the toggled state
+    # (the marker-definition resume path on a down capture node).
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    nio.markers["m"]["enabled"] = False
+    node._ethernet_adapter.add_nio(0, nio)
+
+    assert await node.set_marker_filter_state("m", True) is True
+
+    assert nio.markers["m"]["enabled"] is True
+    assert node._ubridge_send.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_set_marker_filter_state_unknown_marker_returns_false(compute_project, manager):
+    # A marker carried nowhere (typo, deleted) is a 404 for the caller.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+
+    assert await node.set_marker_filter_state("nope", True) is False
+    assert node._ubridge_send.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_resumed_marker_reinstalls_enabled_after_restart(compute_project, manager):
+    # The reported bug, end to end on the compute side: a marker paused and
+    # resumed while the node runs, then the node restarts. The reconcile used
+    # to re-install the marker from its stale paused spec and immediately mute
+    # it; the toggle now syncs the spec, so the restart installs it ON.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    node._ethernet_adapter.add_nio(0, nio)
+    node._marker_filter_bridges["m", "L1"] = "VPCS-1"
+    node._marker_specs["m", "L1"] = nio.markers["m"]
+
+    await node.set_marker_filter_state("m", False)  # definition paused
+    await node.set_marker_filter_state("m", True)  # definition resumed
+
+    # Node restart: the uBridge state is gone, the reconcile starts over from
+    # the NIO spec (the same flow _networking/_kernel_attach drive on start).
+    node._marker_filter_bridges.clear()
+    node._marker_specs.clear()
+    node._ubridge_send.reset_mock()
+    with patch("gns3server.compute.marker.marker_manager.MarkerManager") as mm:
+        mm.instance.return_value.register = MagicMock()
+        await node._ubridge_apply_markers("VPCS-1", nio)
+
+    sent = [c.args[0] for c in node._ubridge_send.call_args_list]
+    assert any("add_packet_filter" in cmd and 'mark "icmp"' in cmd for cmd in sent)
+    assert not any("enable_packet_filter" in cmd for cmd in sent)  # not muted
+    assert ("m", "L1") in node._marker_filter_bridges  # re-registered for toggling
+
+
+@pytest.mark.asyncio
+async def test_rebuild_marker_filter_syncs_specs_and_nio(compute_project, manager):
+    # Rebuilding a running marker (new BPF/tag/direction) updates the restart
+    # state too: a node restart must not resurrect the pre-rebuild filter.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_hypervisor = AsyncioMagicMock()
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    node._ethernet_adapter.add_nio(0, nio)
+    node._marker_filter_bridges["m", "L1"] = "VPCS-1"
+    node._marker_specs["m", "L1"] = nio.markers["m"]
+
+    await node.rebuild_marker_filter("m", "L1", "tcp port 1234", tag=7, direction="tx", enabled=True)
+
+    assert nio.markers["m"]["bpf"] == "tcp port 1234"
+    assert nio.markers["m"]["tag"] == 7
+    assert nio.markers["m"]["direction"] == "tx"
+    assert node._marker_specs["m", "L1"]["bpf"] == "tcp port 1234"
+    sent = [c.args[0] for c in node._ubridge_send.call_args_list]
+    assert any("delete_packet_filter VPCS-1 m" in cmd for cmd in sent)
+    assert any('add_packet_filter VPCS-1 m mark "tcp port 1234"' in cmd for cmd in sent)
+
+
+@pytest.mark.asyncio
+async def test_rebuild_marker_filter_when_stopped_syncs_nio_only(compute_project, manager):
+    # A rebuild on a stopped node has no uBridge to talk to — the NIO spec is
+    # still updated so the next start installs the rebuilt filter.
+    node = VPCSVM("test", "00010203-0405-0607-0809-0a0b0c0d0e0f", compute_project, manager)
+    node._ubridge_send = AsyncioMagicMock()
+    nio = _marker_nio()
+    node._ethernet_adapter.add_nio(0, nio)
+
+    await node.rebuild_marker_filter("m", "L1", "tcp port 1234", tag=7, direction="tx", enabled=True)
+
+    assert nio.markers["m"]["bpf"] == "tcp port 1234"
+    assert nio.markers["m"]["tag"] == 7
+    assert nio.markers["m"]["direction"] == "tx"
+    assert node._ubridge_send.call_count == 0

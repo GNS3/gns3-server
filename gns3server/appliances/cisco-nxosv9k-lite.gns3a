@@ -14,6 +14,7 @@
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "netmiko_device_type": "cisco_nxos_telnet",
+    "config_platform": "cisco_nxos",
     "settings": [
         {
             "name": "default",

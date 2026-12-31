@@ -20,6 +20,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...configurations import ConfigPlatform
 from ...update import PartialUpdateModel
 from ..base import DateTimeModelMixin
 from ..nodes import NodeType
@@ -78,8 +79,15 @@ class TemplateBase(BaseModel):
     usage: Optional[str] = ""
     netmiko_device_type: Optional[str] = Field(
         None,
-        description="Device type for configuration export or Netmiko console automation",
+        description="Device type for Netmiko console automation",
         pattern=r"^[a-z0-9_]+$|^$",
+    )
+    config_platform: Optional[str] = Field(
+        None,
+        description=(
+            "Platform used for startup configurations and configuration export "
+            "(see GET /v3/startup-configurations/platforms for the supported values)"
+        ),
     )
     tags: Optional[List[str]] = Field(
         default_factory=list, description="User-defined metadata tags (e.g. 'vendor:cisco' or 'model:7200')"
@@ -96,11 +104,17 @@ class TemplateCreate(TemplateBase):
 
     name: str
     template_type: NodeType
+    config_platform: Optional[ConfigPlatform] = Field(
+        None, description=TemplateBase.model_fields["config_platform"].description
+    )
     model_config = ConfigDict(extra="allow")
 
 
 class TemplateUpdate(PartialUpdateModel, TemplateBase):
     update_excluded_fields = ("template_id",)
+    config_platform: Optional[ConfigPlatform] = Field(
+        None, description=TemplateBase.model_fields["config_platform"].description
+    )
     model_config = ConfigDict(extra="allow")
 
 

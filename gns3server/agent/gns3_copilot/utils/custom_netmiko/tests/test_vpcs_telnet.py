@@ -486,3 +486,28 @@ def run_tests():
 if __name__ == "__main__":
     success = run_tests()
     sys.exit(0 if success else 1)
+
+
+class TestConsoleDeathGuard(unittest.TestCase):
+    """A dead console bridge during login must raise a legible
+    console-closed error instead of being swallowed into a vacuous 'ok'
+    login and later raw errnos at command time."""
+
+    def test_login_broken_pipe_raises_console_closed(self):
+        from netmiko.exceptions import NetmikoTimeoutException
+
+        from gns3server.agent.gns3_copilot.utils.custom_netmiko.vpcs_telnet import VPCSTelnet
+
+        instance = VPCSTelnet.__new__(VPCSTelnet)
+        instance.host = "127.0.0.1"
+        instance.select_delay_factor = lambda x: x
+        instance.read_channel = lambda: ""
+        instance.remote_conn = Mock()
+        instance.remote_conn.write.side_effect = BrokenPipeError(32, "Broken pipe")
+
+        with patch("gns3server.agent.gns3_copilot.utils.custom_netmiko.vpcs_telnet.time.sleep"):
+            with self.assertRaises(NetmikoTimeoutException) as ctx:
+                instance.telnet_login(pri_prompt_terminator=">")
+
+        self.assertIn("closed during login", str(ctx.exception))
+        self.assertIn("node running", str(ctx.exception))

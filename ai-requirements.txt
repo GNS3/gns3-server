@@ -9,33 +9,29 @@
 # Note: aiosqlite is in core requirements.txt
 langchain>=1.5.0
 langchain-core>=1.7.3
-langgraph>=1.2.24
-langgraph-checkpoint>=4.0.0
-langgraph-checkpoint-sqlite>=3.1.3
-langgraph-checkpoint-postgres>=3.2.1
+langgraph>=1.3.3
+langgraph-checkpoint>=4.3.2
+langgraph-checkpoint-sqlite>=3.2.0
+langgraph-checkpoint-postgres>=3.3.0
 
 # Model Providers
 # Only providers declared in gns3server/agent/gns3_copilot/provider_schema.py
 # are exposed to the web UI. Add the matching integration package here
 # when declaring a new provider there.
-langchain-anthropic>=1.7.10
+langchain-anthropic>=1.9.1
 langchain-deepseek>=1.1.1
 langchain-openai>=1.7.3
-langchain-google-genai>=4.4.2
+langchain-google-genai>=4.6.0
 
 # Token Counting
 tiktoken>=0.14.0
 
 # LangSmith SDK
-langsmith>=0.16.3
+langsmith>=0.16.12
 
 # Network Automation
 paramiko>=5.1.0  # install version >= 5.0.0 to address CVE-2026-44405
 netmiko>=4.8.0
-nornir>=3.6.1
-nornir-netmiko>=1.0.1
-nornir-utils>=0.3.0
-nornir-salt>=0.23.4
 
 # Environment & Configuration
 python-dotenv>=1.2.4
@@ -45,7 +41,7 @@ PyJWT>=2.15.1
 psycopg-pool>=3.3.3
 
 # Skills Repository Management
-PyYAML>=6.0.3
+PyYAML>=6.0.4
 GitPython>=3.2.1
 
 # Note: httpx is only for testing (in dev-requirements.txt)

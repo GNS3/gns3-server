@@ -85,6 +85,18 @@ def require_changeable(project):
     project.check_mutable("changing startup configurations")
 
 
+def require_replace_confirmed(replace, has_saved_text):
+    """Refuse to overwrite saved text unless the client said it knows it does."""
+    if has_saved_text and not replace:
+        raise HTTPException(status_code=409, detail="configuration_replace_unconfirmed")
+
+
+def with_saved_text(project, set_id, node_ids):
+    """The nodes among ``node_ids`` whose entry in the set already holds text."""
+    _, selected = StartupStore(project).set(set_id)
+    return [node_id for node_id in node_ids if (entry := selected.nodes.get(UUID(node_id))) and entry.content.strip()]
+
+
 async def loaded(project):
     """Wait for a project that is still loading, so that no node is mistaken for a deleted one."""
     await project.wait_loaded()
@@ -309,6 +321,7 @@ async def capture_set(
     require_changeable(project)
     StartupStore(project).set(request.set_id)
     require_eligible_nodes(project, node_ids, eligible)
+    require_replace_confirmed(request.replace, await run_file_io(with_saved_text, project, request.set_id, node_ids))
     return launch_capture(project, request.set_id, node_ids)
 
 
@@ -411,9 +424,10 @@ async def export_set_archive(
     repository=Depends(get_repository(RbacRepository)),
 ):
     await loaded(project)
-    await access(project, user, repository, eligible_nodes(project))
+    node_ids = eligible_nodes(project)
+    await access(project, user, repository, node_ids)
     require_open(project)
-    filename, payload = await asyncio.to_thread(archive.build, project, set_id, revision)
+    filename, payload = await asyncio.to_thread(archive.build, project, set_id, revision, node_ids)
     return Response(
         payload,
         media_type="application/zip",
@@ -489,6 +503,7 @@ def selected_export_entry(node):
 async def export_configuration(
     options: ExportOptions = Body(default=ExportOptions()),
     save_to_set: bool = Query(default=False),
+    replace: bool = Query(default=False),
     node=Depends(dep_node),
     user=Depends(get_current_active_user),
     repository=Depends(get_repository(RbacRepository)),
@@ -512,8 +527,8 @@ async def export_configuration(
         ):
             raise HTTPException(status_code=403, detail="configuration_access_denied")
         if engine == Engine.qemu:
-            console_driver(node.netmiko_device_type)
-        driver = console_driver(options.device_type or node.netmiko_device_type)
+            console_driver(node.config_platform)
+        driver = console_driver(options.device_type or node.config_platform)
         options = options.model_copy(update={"device_type": driver})
     if not running and node.status == "started" and engine == Engine.docker and driver_for(node) == "frr":
         await access(node.project, user, repository, [node.id], console=True)
@@ -521,6 +536,7 @@ async def export_configuration(
     if save_to_set:
         options = options.model_copy(update={"backup": True})
         saved = await run_file_io(selected_export_entry, node)
+        require_replace_confirmed(replace, saved[1] is not None and bool(saved[1].content.strip()))
     result = await request_export(node, options)
     if (result.project_id, result.node_id, result.engine) != (UUID(node.project.id), UUID(node.id), engine):
         raise HTTPException(status_code=502, detail="configuration_compute_identity_mismatch")

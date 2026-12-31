@@ -18,6 +18,7 @@
 
 import logging
 
+from gns3server.schemas.configurations import config_platform_error, normalize_device_type
 from gns3server.utils.template_device_types import unsupported_template_device_type_error
 
 from .controller_error import ControllerError
@@ -124,15 +125,6 @@ class ApplianceToTemplate:
         if appliance_metadata:
             new_template["appliance_metadata"] = appliance_metadata
 
-        if new_template.get("symbol") is None:
-            if appliance_config["category"] == "guest":
-                if "docker" in appliance_config:
-                    new_template["symbol"] = self._controller.symbols.resolve_symbol("docker_guest")
-                else:
-                    new_template["symbol"] = self._controller.symbols.resolve_symbol("qemu_guest")
-            else:
-                new_template["symbol"] = self._controller.symbols.resolve_symbol(appliance_config.get("category"))
-
         if "qemu" in appliance_config:
             new_template["template_type"] = "qemu"
             self._add_qemu_config(new_template, appliance_config, version)
@@ -146,8 +138,19 @@ class ApplianceToTemplate:
             new_template["template_type"] = "docker"
             self._add_docker_config(new_template, appliance_config)
 
-        print(new_template)
+        self._add_config_platform(new_template, appliance_config)
         return new_template
+
+    @staticmethod
+    def _add_config_platform(new_template, appliance_config):
+        """Keep the configuration platform; like the device type, a bad one never fails an installation."""
+
+        platform = normalize_device_type(appliance_config.get("config_platform"))
+        error = config_platform_error(new_template.get("template_type"), platform)
+        if error:
+            log.warning("Ignoring appliance '%s' configuration platform: %s", appliance_config.get("name"), error)
+        elif platform:
+            new_template["config_platform"] = platform
 
     def _add_qemu_config(self, new_config, appliance_config, version):
 
@@ -249,20 +252,11 @@ class ApplianceToTemplate:
 
         if appliance_config.get("netmiko_device_type"):
             new_template["netmiko_device_type"] = appliance_config["netmiko_device_type"]
+        self._add_config_platform(new_template, appliance_config)
 
         appliance_metadata = self._build_appliance_metadata(appliance_config, version)
         if appliance_metadata:
             new_template["appliance_metadata"] = appliance_metadata
-
-        if not new_template.get("symbol"):
-            # apply a default symbol based on the effective category and template type
-            if category_before_remap == "guest":
-                if settings["template_type"] == "docker":
-                    new_template["symbol"] = self._controller.symbols.resolve_symbol("docker_guest")
-                else:
-                    new_template["symbol"] = self._controller.symbols.resolve_symbol("qemu_guest")
-            else:
-                new_template["symbol"] = self._controller.symbols.resolve_symbol(category_before_remap)
 
         if version and version.get("images"):
             if settings["template_type"] == "iou":

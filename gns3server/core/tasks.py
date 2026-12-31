@@ -101,6 +101,10 @@ async def startup(app: FastAPI) -> None:
 
     Controller.instance().set_project_aces_hook(_ensure_project_aces)
 
+    # background controller tasks (image reconciliation) query the database
+    # through this engine
+    Controller.instance().set_db_engine(app.state._db_engine)
+
     await Controller.instance().start(computes)
 
     get_image_reconciliation_service(app).start_background()

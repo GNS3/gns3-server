@@ -79,6 +79,8 @@ import time
 
 from netmiko.huawei.huawei import HuaweiBase
 
+from gns3server.agent.gns3_copilot.utils.custom_netmiko.console_errors import console_closed_error
+
 logger = logging.getLogger(__name__)
 
 
@@ -181,6 +183,11 @@ class GNS3HuaweiTelnetCE(HuaweiBase):
                 self.remote_conn.close()
                 msg = f"Connection failed (EOF): {self.host}"
                 raise self.connection_error(msg) from None
+            except OSError as e:
+                # A dead console bridge raises BrokenPipeError on the poke
+                # write; swallowing it (the generic branch below) would let
+                # the login loop spin to exhaustion and "succeed" vacuously.
+                raise console_closed_error("Huawei CE", self.host) from e
             except Exception:
                 # Continue trying on other exceptions
                 pass

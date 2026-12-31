@@ -10,6 +10,7 @@
     "status": "experimental",
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
+    "usage": "The telnet console lands directly in a root bash, no password prompt. The same shell is served over SSH (login root / gns3) once eth0 has an address.\n\nInterfaces come up unconfigured. Addressing done at runtime (ip addr add, udhcpc) does not survive a restart; to make it persistent, write it in ifupdown format to /etc/network/interfaces - GNS3 persists that file and applies it with ifup -a at every start. Mind the BusyBox ifup dialect: address and netmask go on separate lines, CIDR notation is not understood.\n\nEverything is meant to be poked at: ssh/scp/sftp with -L/-R/-D tunnels, telnet, nmap with the full NSE script library, ncat, nping, iperf and iperf3, mtr, dig/nsupdate, socat, rsync, curl/wget, links, vim/nano.\n\nThe /etc/ssh and /root/.ssh volumes keep the SSH host and client keys across restarts; /data is a persistent scratch workspace.",
     "docker": {
         "adapters": 1,
         "image": "gns3/endhost:latest"

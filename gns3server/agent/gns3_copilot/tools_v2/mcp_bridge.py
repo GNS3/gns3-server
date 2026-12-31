@@ -120,7 +120,6 @@ MCP_ALLOWED_TOOLS = frozenset(
         # device configuration
         "device_config_send",
         "device_show_run",
-        "vpcs_config_set",
         # skills
         "device_skill_get",
         "injection_skill_get",

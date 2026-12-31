@@ -60,12 +60,27 @@ log = logging.getLogger(__name__)
 
 BATCH_MAX_WORKERS = 100
 
+# Lifecycle endpoints (node/project start/stop/suspend, project open)
+# block server-side until the transition completes — a single slow node
+# (cJunosEvolved stops in tens of seconds) already busts a small client
+# budget, and the project-wide endpoints wait for every node. No client
+# clock: let the server answer when it is done, exactly like the web UI
+# (upstream issue #3315). A dead server still surfaces immediately — the
+# OS closes the socket and the read returns EOF.
+LIFECYCLE_TIMEOUT = None
+
 # ── Constants ──────────────────────────────────────────────────────────────
 
 # Maximum bytes to return from get_node_file (safety net).
 # Larger files are truncated with a truncated=True flag.
 MAX_NODE_FILE_BYTES = 50 * 1024  # 50 KiB
 
+# Projection whitelist for the node tools' 'fields' parameter. Kept in
+# lockstep with the controller Node response schema; the agent MCP tests
+# assert set equality against schemas.Node.model_fields, so a schema field
+# addition turns the CI red until it also lands here (the node tools would
+# otherwise reject the field with 'Unknown fields' — that is how the
+# controller-only fields added in August 2026 went missing for months).
 VALID_NODE_FIELDS = {
     # NodeBase
     "compute_id",
@@ -75,6 +90,10 @@ VALID_NODE_FIELDS = {
     "console",
     "console_type",
     "console_auto_start",
+    "netmiko_device_type",
+    "config_platform",
+    "default_username",
+    "default_password",
     "aux",
     "aux_type",
     "properties",
@@ -99,6 +118,9 @@ VALID_NODE_FIELDS = {
     "height",
     "ports",
     "console_host",
+    "missing_image",
+    "missing_images",
+    "configuration",
 }
 
 VALID_LINK_FIELDS = {
@@ -294,7 +316,9 @@ def _batch_lifecycle(project_id, node_ids, action, conn, action_label):
 
     def _act(nid):
         try:
-            conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/{nid}/{action}")
+            conn.http_call(
+                "post", f"{conn.base_url}/projects/{project_id}/nodes/{nid}/{action}", timeout=LIFECYCLE_TIMEOUT
+            )
             return {"node_id": nid, "status": "success", "message": f"Node {nid} {action_label}"}
         except Exception as e:
             return {"node_id": nid, "status": "error", "error": str(e)}
@@ -317,7 +341,9 @@ def start_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict
     if not node_id:
         return {"error": "node_id or node_ids is required"}
     conn = _get_connector(gns3_ctx)
-    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/{node_id}/start", json_data={})
+    conn.http_call(
+        "post", f"{conn.base_url}/projects/{project_id}/nodes/{node_id}/start", json_data={}, timeout=LIFECYCLE_TIMEOUT
+    )
     return {"message": f"Node {node_id} started", "node_id": node_id}
 
 
@@ -335,7 +361,9 @@ def stop_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[
     if not node_id:
         return {"error": "node_id or node_ids is required"}
     conn = _get_connector(gns3_ctx)
-    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/{node_id}/stop", json_data={})
+    conn.http_call(
+        "post", f"{conn.base_url}/projects/{project_id}/nodes/{node_id}/stop", json_data={}, timeout=LIFECYCLE_TIMEOUT
+    )
     return {"message": f"Node {node_id} stopped", "node_id": node_id}
 
 
@@ -353,7 +381,7 @@ def suspend_node_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> di
     if not node_id:
         return {"error": "node_id or node_ids is required"}
     conn = _get_connector(gns3_ctx)
-    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/{node_id}/suspend")
+    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/{node_id}/suspend", timeout=LIFECYCLE_TIMEOUT)
     return {"message": f"Node {node_id} suspended", "node_id": node_id}
 
 
@@ -568,7 +596,7 @@ def start_all_nodes_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) ->
     if not project_id:
         return {"error": "project_id is required"}
     conn = _get_connector(gns3_ctx)
-    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/start")
+    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/start", timeout=LIFECYCLE_TIMEOUT)
     return {"message": "All nodes started", "project_id": project_id}
 
 
@@ -577,7 +605,7 @@ def stop_all_nodes_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> 
     if not project_id:
         return {"error": "project_id is required"}
     conn = _get_connector(gns3_ctx)
-    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/stop")
+    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/stop", timeout=LIFECYCLE_TIMEOUT)
     return {"message": "All nodes stopped", "project_id": project_id}
 
 
@@ -586,7 +614,7 @@ def suspend_all_nodes_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) 
     if not project_id:
         return {"error": "project_id is required"}
     conn = _get_connector(gns3_ctx)
-    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/suspend")
+    conn.http_call("post", f"{conn.base_url}/projects/{project_id}/nodes/suspend", timeout=LIFECYCLE_TIMEOUT)
     return {"message": "All nodes suspended", "project_id": project_id}
 
 

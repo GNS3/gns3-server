@@ -184,7 +184,7 @@ def qemu_runtime_node(project, root, driver, console_type="telnet"):
         node_type="qemu",
         properties={},
         locked=False,
-        netmiko_device_type=driver,
+        config_platform=driver,
         console_type=console_type,
         default_username="admin",
         default_password="test",
@@ -223,7 +223,7 @@ def write_nvram(node, *, docker=False, startup=b"hostname R1\r\nend\r\n", privat
 
 
 VENDORS = [
-    ("mikrotik_routeros", "[admin@MikroTik] >", "# oct/23/2026 by RouterOS 7.16\n/system identity set name=R1\n"),
+    ("mikrotik_chr", "[admin@MikroTik] >", "# oct/23/2026 by RouterOS 7.16\n/system identity set name=R1\n"),
     ("cisco_viptela", "vedge#", "system\n host-name             vedge\n!\n"),
 ]
 

@@ -12,7 +12,7 @@ PROFILE = text_profile(
     "cisco-cat9kv",
     "Cisco Catalyst 9000v",
     "Delivers the startup entry as iosxe_config.txt on a CD-ROM read at the first boot.",
-    ("cisco_ios_telnet",),
+    ("cisco_ios",),
     "iosxe_config.txt",
     "GNS3_BOOT",
 )

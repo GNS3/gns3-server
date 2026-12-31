@@ -65,13 +65,6 @@ def delete_image_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> di
     return {"message": f"Image {image_id} deleted", "image_id": image_id}
 
 
-def prune_images_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
-    conn = _get_connector(gns3_ctx)
-    # Returns 204 No Content on success (empty body, no .json())
-    conn.http_call("delete", f"{conn.base_url}/images/prune")
-    return {"message": "Unused images pruned"}
-
-
 def install_images_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
     conn = _get_connector(gns3_ctx)
     response = conn.http_call("post", f"{conn.base_url}/images/install")

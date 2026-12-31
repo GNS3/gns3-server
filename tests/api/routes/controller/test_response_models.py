@@ -283,13 +283,19 @@ class TestSymbols:
             assert set(symbol) == {"symbol_id", "filename", "theme", "builtin"}
             assert isinstance(symbol["builtin"], bool)
 
-    async def test_default_symbols(self, app: FastAPI, client: AsyncClient) -> None:
+    @pytest.mark.parametrize(
+        ("theme", "theme_path"),
+        [("Classic", "classic"), ("Affinity-square-blue", "affinity/square/blue")],
+    )
+    async def test_default_symbols(
+        self, app: FastAPI, client: AsyncClient, monkeypatch: pytest.MonkeyPatch, theme: str, theme_path: str
+    ) -> None:
 
+        monkeypatch.setattr(Controller.instance().symbols, "_current_theme", theme)
         response = await client.get(app.url_path_for("get_default_symbols"))
         assert response.status_code == status.HTTP_200_OK
-        themes = response.json()
-        assert themes["Classic"]["firewall"] == ":/symbols/classic/firewall.svg"
-        assert themes == Controller.instance().symbols.default_symbols()
+        names = ("cloud", "docker", "router", "hub", "switch", "multilayer_switch", "client_vm", "client")
+        assert response.json() == {f":/symbols/{name}.svg": f":/symbols/{theme_path}/{name}.svg" for name in names}
 
     async def test_dimensions(self, app: FastAPI, client: AsyncClient) -> None:
 

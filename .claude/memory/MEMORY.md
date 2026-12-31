@@ -38,3 +38,6 @@
 
 ### Python Code Verification
 - **[Import Validation](./python-import-validation.md)** - Use actual module imports (`python -c "from ... import ..."`) instead of `py_compile` to catch missing imports
+
+### Working Discipline
+- **[Fix Scope and Design Verdicts Belong to the User](./scope-and-design-verdicts-belong-to-user.md)** - 2026-12-16: docker-privilege-gaps branch deleted by user order — scope questions were answered with more work; "by design" verdicts on 6 verified behaviors were made unilaterally from code comments. Rule: questions get answered first; ambiguous fix scope gets enumerated and confirmed; design verdicts are recommendations ruled on by the user

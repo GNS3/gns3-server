@@ -44,8 +44,8 @@ def pytest_configure(config):
     """
 
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    # Set soft limit to hard limit, or a safe high number like 4096
-    new_soft = min(4096, hard)
+    # Set soft limit to hard limit, or a safe high number like 8092
+    new_soft = min(8092, hard)
     if soft < new_soft:
         resource.setrlimit(resource.RLIMIT_NOFILE, (new_soft, hard))
 
@@ -421,9 +421,7 @@ def run_around_tests(monkeypatch, config, port_manager):
     config.settings.Server.ubridge_path = os.path.join(tmppath, "bin", "ubridge")
 
     # Prevent executions of the VM if we forgot to mock something
-    config.settings.VirtualBox.vboxmanage_path = tmppath
     config.settings.VPCS.vpcs_path = tmppath
-    config.settings.VMware.vmrun_path = tmppath
     config.settings.Dynamips.dynamips_path = tmppath
 
     # Force turn off KVM because it's not available on CI

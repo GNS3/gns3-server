@@ -34,6 +34,7 @@ from gns3server.agent.web_wireshark.manager import WebWiresharkManager
 from gns3server.api.openapi import PCAP_MEDIA_TYPE, binary_response
 from gns3server.controller import Controller
 from gns3server.controller.controller_error import (
+    ControllerBadRequestError,
     ControllerError,
     ControllerNotFoundError,
     controller_error_status_code,
@@ -323,6 +324,10 @@ async def start_capture(
     Required privilege: Link.Capture
     """
 
+    name = capture_data.capture_file_name
+    if name and ("/" in name or "\\" in name or name in (".", "..")):
+        raise ControllerBadRequestError(f"Invalid capture file name '{name}': enter a file name, not a path")
+
     # Extract JWT token from Authorization header
     auth_header = http_request.headers.get("Authorization", "")
     jwt_token = auth_header.replace("Bearer ", "") if auth_header else None
@@ -593,7 +598,7 @@ async def update_marker(marker_name: str, marker_data: schemas.MarkerUpdate, lin
     await link.update_marker(
         name=marker_name,
         bpf=marker_data.bpf if marker_data.bpf else None,
-        tag=marker_data.tag,
+        tag=marker_data.tag if "tag" in marker_data.model_fields_set else _UNSET,
         direction=marker_data.direction if "direction" in marker_data.model_fields_set else _UNSET,
         color=marker_data.color,
         enabled=marker_data.enabled,

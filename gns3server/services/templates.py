@@ -33,6 +33,7 @@ from gns3server.controller.controller_error import (
     ControllerNotFoundError,
 )
 from gns3server.db.repositories.templates import TemplatesRepository
+from gns3server.schemas.configurations import config_platform_error
 from gns3server.utils.template_device_types import unsupported_template_device_type_error
 
 log = logging.getLogger(__name__)
@@ -44,8 +45,6 @@ TEMPLATE_TYPE_TO_SCHEMA: dict[str, type[pydantic.BaseModel]] = {
     "docker": schemas.DockerTemplate,
     "dynamips": schemas.DynamipsTemplate,
     "vpcs": schemas.VPCSTemplate,
-    "virtualbox": schemas.VirtualBoxTemplate,
-    "vmware": schemas.VMwareTemplate,
     "iou": schemas.IOUTemplate,
     "qemu": schemas.QemuTemplate,
 }
@@ -56,8 +55,6 @@ TEMPLATE_TYPE_TO_UPDATE_SCHEMA: dict[str, type[pydantic.BaseModel]] = {
     "ethernet_switch": schemas.EthernetSwitchTemplateUpdate,
     "docker": schemas.DockerTemplateUpdate,
     "vpcs": schemas.VPCSTemplateUpdate,
-    "virtualbox": schemas.VirtualBoxTemplateUpdate,
-    "vmware": schemas.VMwareTemplateUpdate,
     "iou": schemas.IOUTemplateUpdate,
     "qemu": schemas.QemuTemplateUpdate,
 }
@@ -90,7 +87,7 @@ BUILTIN_TEMPLATES = [
         "name": "Cloud",
         "default_name_format": "Cloud{0}",
         "category": "guest",
-        "symbol": "cloud",
+        "symbol": ":/symbols/cloud.svg",
         "compute_id": None,
         "builtin": True,
     },
@@ -100,7 +97,7 @@ BUILTIN_TEMPLATES = [
         "name": "NAT",
         "default_name_format": "NAT{0}",
         "category": "guest",
-        "symbol": "nat",
+        "symbol": ":/symbols/nat.svg",
         "compute_id": None,
         "builtin": True,
     },
@@ -110,7 +107,7 @@ BUILTIN_TEMPLATES = [
         "name": "VPCS",
         "default_name_format": "PC{0}",
         "category": "guest",
-        "symbol": "vpcs_guest",
+        "symbol": ":/symbols/client.svg",
         "base_script_file": "vpcs_base_config.txt",
         "compute_id": None,
         "builtin": True,
@@ -123,7 +120,7 @@ BUILTIN_TEMPLATES = [
         "console_type": "none",
         "default_name_format": "Switch{0}",
         "category": "switch",
-        "symbol": "ethernet_switch",
+        "symbol": ":/symbols/switch.svg",
         "compute_id": None,
         "builtin": True,
     },
@@ -133,7 +130,7 @@ BUILTIN_TEMPLATES = [
         "name": "Ethernet hub",
         "default_name_format": "Hub{0}",
         "category": "switch",
-        "symbol": "hub",
+        "symbol": ":/symbols/hub.svg",
         "compute_id": None,
         "builtin": True,
     },
@@ -143,7 +140,7 @@ BUILTIN_TEMPLATES = [
         "name": "Frame Relay switch",
         "default_name_format": "FRSW{0}",
         "category": "switch",
-        "symbol": "frame_relay_switch",
+        "symbol": ":/symbols/isdn.svg",
         "compute_id": None,
         "builtin": True,
     },
@@ -153,7 +150,7 @@ BUILTIN_TEMPLATES = [
         "name": "ATM switch",
         "default_name_format": "ATMSW{0}",
         "category": "switch",
-        "symbol": "atm_switch",
+        "symbol": ":/symbols/atm.svg",
         "compute_id": None,
         "builtin": True,
     },
@@ -167,10 +164,6 @@ class TemplatesService:
         from gns3server.controller import Controller
 
         self._controller = Controller.instance()
-
-        # resolve built-in template symbols
-        for builtin_template in BUILTIN_TEMPLATES:
-            builtin_template["symbol"] = self._controller.symbols.resolve_symbol(builtin_template["symbol"])
 
     def get_builtin_template(self, template_id: UUID) -> Optional[dict]:
 
@@ -241,6 +234,9 @@ class TemplatesService:
                 raise ControllerBadRequestError(netmiko_error)
             log.warning("Ignoring appliance template '%s' device type: %s", template_create.name, netmiko_error)
             template_create.netmiko_device_type = None
+        platform_error = config_platform_error(template_create.template_type, template_create.config_platform)
+        if platform_error:
+            raise ControllerBadRequestError(platform_error)
 
         if await self._templates_repo.get_template_by_name_and_version(template_create.name, template_create.version):
             if template_create.version:
@@ -299,16 +295,22 @@ class TemplatesService:
 
     async def update_template(self, template_id: UUID, template_update: schemas.TemplateUpdate) -> dict:
 
-        netmiko_error = unsupported_template_device_type_error(template_update.netmiko_device_type)
-        if netmiko_error:
-            raise ControllerBadRequestError(netmiko_error)
-
         if self.get_builtin_template(template_id):
             raise ControllerForbiddenError(f"Template '{template_id}' cannot be updated because it is built-in")
 
         db_template = await self._templates_repo.get_template(template_id)
         if not db_template:
             raise ControllerNotFoundError(f"Template '{template_id}' not found")
+
+        # Editors send every field back: a value saved before the check was narrowed must not block other changes.
+        changed = template_update.netmiko_device_type != db_template.netmiko_device_type
+        netmiko_error = changed and unsupported_template_device_type_error(template_update.netmiko_device_type)
+        if netmiko_error:
+            raise ControllerBadRequestError(netmiko_error)
+
+        platform_error = config_platform_error(db_template.template_type, template_update.config_platform)
+        if platform_error:
+            raise ControllerBadRequestError(platform_error)
 
         # Check for duplicate name (excluding current template)
         if template_update.name is not None:

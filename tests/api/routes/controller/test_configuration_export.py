@@ -72,7 +72,7 @@ class TestConfigurationExport:
     )
     async def test_permissions_are_checked_before_compute_access(self, client, test_user, node, compute, body, denied):
         node._node_type = "qemu"
-        node.netmiko_device_type = "cisco_ios_telnet"
+        node.config_platform = "cisco_ios"
         node._status = "started"
         compute.post = AsyncMock()
         refused = {"console": "Node.Console", "modify": "Node.Modify"}.get(denied)
@@ -123,7 +123,8 @@ class TestConfigurationExport:
         document = save_startup(store, node.id, "cisco_ios", "old", enabled=enabled)
         compute.post = AsyncMock(return_value=MagicMock(json=exported.model_dump(mode="json")))
         response = await client.post(
-            f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-export?save_to_set=true", json={}
+            f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-export?save_to_set=true&replace=true",
+            json={},
         )
         assert response.status_code == 200, response.text
         saved = store.read()
@@ -133,6 +134,19 @@ class TestConfigurationExport:
         assert "save_to_set" not in compute.post.await_args.kwargs["data"]
         assert compute.post.await_args.kwargs["data"]["backup"] is True
 
+    async def test_export_refuses_to_replace_saved_text_unless_confirmed(self, client, node, compute, exported):
+        from gns3server.services.configurations.sets.store import StartupStore
+
+        store = StartupStore(node.project)
+        save_startup(store, node.id, "cisco_ios", "old", enabled=False)
+        compute.post = AsyncMock(return_value=MagicMock(json=exported.model_dump(mode="json")))
+        response = await client.post(
+            f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-export?save_to_set=true", json={}
+        )
+        assert response.status_code == 409 and response.json()["message"] == "configuration_replace_unconfirmed"
+        compute.post.assert_not_awaited()
+        assert store.read().sets[0].nodes[UUID(node.id)].content == "old"
+
     @pytest.mark.parametrize(
         "metadata", [None, "", "linux", "linux_telnet", "linux_ssh", "cisco_ios", "unsupported_os"]
     )
@@ -141,7 +155,7 @@ class TestConfigurationExport:
 
         node._node_type = "docker"
         node._status = "started"
-        node.netmiko_device_type = metadata
+        node.config_platform = metadata
         content = b"auto eth0\niface eth0 inet dhcp\n"
         exported = export_result(node, Engine.docker, Source.saved_files, "etc/network/interfaces", content)
         compute.post = AsyncMock(return_value=MagicMock(json=exported.model_dump(mode="json")))
@@ -198,7 +212,7 @@ class TestConfigurationExport:
         self, client, node, compute, credentials
     ):
         node._node_type = "qemu"
-        node.netmiko_device_type = "cisco_nxos"
+        node.config_platform = "cisco_nxos"
         node.default_username = "admin"
         node.default_password = "SavedPassword-123"
         result = export_result(node, Engine.qemu, Source.running, "running-config.cfg", b"hostname R1\n")
@@ -243,12 +257,12 @@ class TestConfigurationExport:
         assert "secret-not-for-logs" not in caplog.text and "write memory" not in caplog.text
 
     @pytest.mark.parametrize("metadata", [None, "", "linux", "linux_ssh", "unsupported_os"])
-    @pytest.mark.parametrize("options", [{}, {"device_type": "cisco_ios_telnet"}])
+    @pytest.mark.parametrize("options", [{}, {"device_type": "cisco_ios"}])
     async def test_qemu_without_supported_metadata_is_rejected_before_console_access(
         self, client, node, compute, metadata, options
     ):
         node._node_type = "qemu"
-        node.netmiko_device_type = metadata
+        node.config_platform = metadata
         compute.post = AsyncMock()
         response = await client.post(
             f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-export", json=options
@@ -260,7 +274,7 @@ class TestConfigurationExport:
     @pytest.mark.parametrize(
         "driver,canonical",
         [
-            ("cisco_ios_telnet", "cisco_ios_telnet"),
+            ("cisco_ios", "cisco_ios"),
             ("cisco_nxos", "cisco_nxos"),
             ("cisco_asa", "cisco_asa"),
             ("cisco_xr", "cisco_xr"),
@@ -274,7 +288,7 @@ class TestConfigurationExport:
         self, client, node, compute, driver, canonical, explicit_driver
     ):
         node._node_type = "qemu"
-        node.netmiko_device_type = driver
+        node.config_platform = driver
         result = export_result(node, Engine.qemu, Source.running, "running-config.cfg", b"version 15.9\nend\n")
         compute.post = AsyncMock(return_value=MagicMock(json=result.model_dump(mode="json")))
         response = await client.post(
@@ -292,7 +306,7 @@ class TestConfigurationExport:
 
     async def test_a_download_that_cannot_be_saved_to_the_set_is_an_error(self, client, node, compute):
         node._node_type = "docker"
-        node.netmiko_device_type = None
+        node.config_platform = None
         node._status = "stopped"
         result = ExportResult(
             project_id=UUID(node.project.id),
@@ -312,7 +326,7 @@ class TestSaveThenCaptureExport:
     @pytest.fixture
     def node(self, project, compute):
         node = Node(project, compute, "R1", node_type="iou")
-        node.netmiko_device_type = "cisco_ios"
+        node.config_platform = "cisco_ios"
         project._nodes[node.id] = node
         return node
 

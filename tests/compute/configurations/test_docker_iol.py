@@ -129,7 +129,7 @@ async def test_a_prepared_set_stays_pending_until_the_launch_takes_it(iol, monke
     """A compute restart before the launch loses the in-memory text: the next Start has to prepare it again."""
     write_json(journal_path(iol), {"version": 1, "generation": 1, "state": "clean"})
     service = ConfigurationService(iol, Engine.docker)
-    options = ApplyOptions(device_type="cisco_ios_telnet", content="hostname Set\n")
+    options = ApplyOptions(device_type="cisco_ios", content="hostname Set\n")
     await service.apply(options)
     assert runtime(iol)["state"] == "prepared"
     iol._startup_config_content, iol._startup_config_dirty = None, False
@@ -212,7 +212,7 @@ def test_a_startup_config_is_written_over_an_nvram_that_holds_none(iol, nvram):
 async def test_withdrawing_a_docker_iol_set_clears_pending_config_and_nvram(iol, monkeypatch, materialized):
     write_json(journal_path(iol), {"version": 1, "generation": 1, "state": "clean"})
     service = ConfigurationService(iol, Engine.docker)
-    await service.apply(ApplyOptions(device_type="cisco_ios_telnet", content="hostname Prepared\n"))
+    await service.apply(ApplyOptions(device_type="cisco_ios", content="hostname Prepared\n"))
     nvram = Path(iol._iol_nvram_file())
     if materialized:
         monkeypatch.setattr(iol, "_get_container_state", AsyncMock(return_value="exited"))
@@ -230,7 +230,19 @@ async def test_withdrawing_a_docker_iol_set_clears_pending_config_and_nvram(iol,
 async def test_a_direct_import_after_a_preparation_is_kept(iol):
     write_json(journal_path(iol), {"version": 1, "generation": 1, "state": "clean"})
     service = ConfigurationService(iol, Engine.docker)
-    await service.apply(ApplyOptions(device_type="cisco_ios_telnet", content="hostname Prepared\n"))
+    await service.apply(ApplyOptions(device_type="cisco_ios", content="hostname Prepared\n"))
     await service.import_native({"startup_config_content": "hostname Imported\n"})
     await service.withdraw()
     assert iol.startup_config_content == "hostname Imported\n" and iol._startup_config_dirty
+
+
+@pytest.mark.asyncio
+async def test_reset_keeps_declared_extra_files_outside_the_runtime_volumes(iol):
+    root = Path(iol.working_dir)
+    iol.extra_configs = [{"target": "/etc/lab.conf", "content": "lab=1"}]
+    iol._test_info["Mounts"].append(
+        {"Type": "bind", "Source": str(root / "configs/etc/lab.conf"), "Destination": "/etc/lab.conf", "RW": False}
+    )
+    await DockerIOLWipe(iol).reset_runtime()
+    iol.create.assert_awaited_once()
+    assert iol.extra_configs == [{"target": "/etc/lab.conf", "content": "lab=1"}]

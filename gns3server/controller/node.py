@@ -24,13 +24,15 @@ import re
 import uuid
 from os.path import commonpath
 
-from gns3server.services.configurations.boot_media.profiles import profile_fits_device
+from gns3server.schemas.configurations import config_platform_error
+from gns3server.services.configurations.boot_media.profiles import profile_fits_platform
 from gns3server.services.configurations.shared.node_lease import lifecycle_action, node_lease
 
 from ..config import Config
-from ..utils import int_to_macaddress, macaddress_to_int
+from ..utils import int_to_macaddress, macaddress_to_int, switch_port_mac
 from ..utils.application_id import is_iol_runner_environment
 from ..utils.images import images_directories
+from ..utils.path import is_safe_path
 from ..utils.vxlan import vxlan_device_name
 from .controller_error import (
     ComputeConflictError,
@@ -122,6 +124,7 @@ class Node:
         "category",
         "console_auto_start",
         "netmiko_device_type",
+        "config_platform",
         "default_username",
         "default_password",
     ]
@@ -187,6 +190,7 @@ class Node:
         self._first_port_name = None
         self._console_auto_start = False
         self._netmiko_device_type = None
+        self._config_platform = None
         self._default_username = None
         self._default_password = None
         # Set when the node cannot be created on its compute because one or
@@ -228,7 +232,7 @@ class Node:
         :returns: Boolean True if the node is always running
         like ethernet switch
         """
-        return self.node_type not in ("qemu", "docker", "dynamips", "vpcs", "vmware", "virtualbox", "iou")
+        return self.node_type not in ("qemu", "docker", "dynamips", "vpcs", "iou")
 
     @property
     def id(self):
@@ -319,6 +323,14 @@ class Node:
         self._netmiko_device_type = val
 
     @property
+    def config_platform(self):
+        return self._config_platform
+
+    @config_platform.setter
+    def config_platform(self, val):
+        self._config_platform = val
+
+    @property
     def default_username(self):
         return self._default_username
 
@@ -351,8 +363,11 @@ class Node:
         self._tags = val
 
     def _base_config_file_content(self, path):
-        if not os.path.isabs(path):
-            path = os.path.join(self.project.controller.configs_path(), path)
+        configs_path = self.project.controller.configs_path()
+        if not is_safe_path(path, configs_path):
+            log.warning(f"Base config file '{path}' is outside the configs directory '{configs_path}'")
+            return None
+        path = os.path.join(configs_path, path)
         try:
             with open(path, encoding="utf-8", errors="ignore") as f:
                 return f.read()
@@ -726,18 +741,21 @@ class Node:
             new_properties.pop("md5sum", None)
         return replaced_properties
 
-    def _check_startup_media_profile(self, changes):
-        """Refuse a startup boot media profile of another appliance than the node's device type."""
+    def _check_configuration_settings(self, changes):
+        """Refuse a configuration platform of another node type, or a boot media profile of another platform."""
+        error = config_platform_error(self._node_type, changes.get("config_platform"))
+        if error:
+            raise ControllerBadRequestError(error)
         if self._node_type != "qemu":
             return
         properties = changes.get("properties") or {}
-        if "netmiko_device_type" not in changes and "startup_media_profile" not in properties:
+        if "config_platform" not in changes and "startup_media_profile" not in properties:
             return
         profile = properties.get("startup_media_profile", self._properties.get("startup_media_profile"))
-        device_type = changes.get("netmiko_device_type", self._netmiko_device_type)
-        if profile and not profile_fits_device(profile, device_type):
+        platform = changes.get("config_platform", self._config_platform)
+        if profile and not profile_fits_platform(profile, platform):
             raise ControllerBadRequestError(
-                f"The startup configuration profile '{profile}' does not fit the node's device type '{device_type}'"
+                f"The startup configuration profile '{profile}' does not fit the node's configuration platform '{platform}'"
             )
 
     async def update(self, **kwargs):
@@ -755,17 +773,17 @@ class Node:
     async def _update(self, **kwargs):
 
         self.project.check_mutable(f"updating node '{self._name}'")
-        self._check_startup_media_profile(kwargs)
+        self._check_configuration_settings(kwargs)
 
         # When updating properties used only on controller we don't need to call the compute
         update_compute = False
         old_json = self.asdict()
-        old_name = self._name
+        old_label = copy.deepcopy(self._label)
         old_properties = copy.deepcopy(self._properties)
         old_custom_adapters = copy.deepcopy(self._custom_adapters)
         old_missing_images = copy.deepcopy(self._missing_images)
         # Values applied locally below, kept to roll the node back if the
-        # compute refuses the update (see the ComputeConflictError handler).
+        # compute refuses the update.
         old_prop_values = {prop: getattr(self, prop) for prop in kwargs if prop != "properties"}
 
         compute_properties = None
@@ -795,33 +813,19 @@ class Node:
             replaced_image_properties = set()
         self._list_ports()
         if update_compute:
-            if self.missing_image:
-                # Try to create the node on the compute now that an image may
-                # have been provided. If it is still missing the node simply
-                # remains in its degraded state.
-                try:
+            missing_image = self.missing_image
+            try:
+                if missing_image:
+                    # Try to create the node on the compute now that an image may
+                    # have been provided. If it is still missing the node simply
+                    # remains in its degraded state.
                     created = await self.create(
                         allow_missing_image=True,
                         disk_images_to_reset=replaced_image_properties,
                     )
-                except Exception:
-                    # create() can reject the replacement for reasons other
-                    # than a missing image. Keep the controller state aligned
-                    # with the node that is still absent from the compute.
-                    self._properties = old_properties
-                    self._custom_adapters = old_custom_adapters
-                    self._missing_images = old_missing_images
-                    self._list_ports()
-                    raise
-                if created:
-                    await self.project.restore_deferred_links(self)
-                self.project.emit_notification("node.updated", self.asdict())
-                self.project.dump()
-                return
-            data = self._node_data(properties=compute_properties)
-            try:
-                response = await self.put(None, data=data)
-            except ComputeConflictError:
+                else:
+                    response = await self.put(None, data=self._node_data(properties=compute_properties))
+            except Exception:
                 # The compute refused the update: roll back everything applied
                 # locally. Keeping the requested values would leave the
                 # controller describing a node the compute never accepted, and
@@ -829,14 +833,18 @@ class Node:
                 # then silently land the next time the node is created.
                 for prop, old_value in old_prop_values.items():
                     setattr(self, prop, old_value)
-                if old_name != self.name:
-                    # special case when the new name is already updated on controller but refused by the compute
-                    self.name = old_name
+                self._label = old_label
                 self._properties = old_properties
                 self._custom_adapters = old_custom_adapters
                 self._missing_images = old_missing_images
                 self._list_ports()
                 raise
+            if missing_image:
+                if created:
+                    await self.project.restore_deferred_links(self)
+                self.project.emit_notification("node.updated", self.asdict())
+                self.project.dump()
+                return
             await self.parse_node_response(response.json)
         elif old_json != self.asdict():
             # We send notif only if object has changed
@@ -848,6 +856,7 @@ class Node:
         Update the object with the remote node object
         """
 
+        ports_mapping = self._properties.get("ports_mapping")
         for key, value in response.items():
             if key == "console":
                 self._console = value
@@ -879,6 +888,10 @@ class Node:
             else:
                 self._properties[key] = value
         self._list_ports()
+        if ports_mapping is not None and self._properties.get("ports_mapping") != ports_mapping:
+            # the compute changed the ports by itself (the console of an Ethernet switch can shut a port down),
+            # and nothing else saves it
+            self._project.dump()
         for link in self._links:
             await link.node_updated(self)
 
@@ -942,8 +955,6 @@ class Node:
                 "bios_image",
                 "initrd",
                 "kernel_image",
-                # VMware-specific fields
-                "vmx_path",
             }
 
             for field in image_path_fields:
@@ -1085,10 +1096,10 @@ class Node:
 
     async def _start_on_compute(self, data=None):
         """
-        The compute-side start request (IOU carries its licence along).
+        The compute-side start request (IOU carries its license along).
         """
 
-        # For IOU: we need to send the licence everytime we start a node
+        # Only for IOU: we send the license everytime the node is started
         if self.node_type == "iou":
             license_check = self._project.controller.iou_license.get("license_check", True)
             iourc_content = self._project.controller.iou_license.get("iourc_content", None)
@@ -1537,9 +1548,10 @@ class Node:
             # Basic node we don't want to have adapter number
             port_number = 0
             for port in self._properties.get("ports_mapping", []):
-                self._ports.append(
-                    PortFactory(port["name"], 0, 0, port_number, "ethernet", short_name=f"e{port_number}")
-                )
+                ethernet_port = PortFactory(port["name"], 0, 0, port_number, "ethernet", short_name=f"e{port_number}")
+                if self._node_type == "ethernet_switch":
+                    ethernet_port.mac_address = switch_port_mac(self._id, port.get("port_number", port_number))
+                self._ports.append(ethernet_port)
                 port_number += 1
         elif self._node_type in ("vpcs"):
             self._ports.append(PortFactory("Ethernet0", 0, 0, 0, "ethernet", short_name="e0"))
@@ -1581,6 +1593,7 @@ class Node:
             "console_type": self._console_type,
             "console_auto_start": self._console_auto_start,
             "netmiko_device_type": self._netmiko_device_type,
+            "config_platform": self._config_platform,
             "default_username": self._default_username,
             "default_password": self._default_password,
             "aux": self._aux,
@@ -1604,6 +1617,8 @@ class Node:
         if topology_dump:
             return topology
 
+        from gns3server.controller.configurations import node_configuration
+
         additional_data = {
             "project_id": self._project.id,
             "command_line": self._command_line,
@@ -1613,6 +1628,7 @@ class Node:
             "ports": [port.asdict() for port in self.ports],
             "missing_image": self.missing_image,
             "missing_images": self._missing_images,
+            "configuration": node_configuration(self),
         }
         topology.update(additional_data)
         return topology

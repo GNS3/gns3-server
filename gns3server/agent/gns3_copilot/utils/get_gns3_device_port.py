@@ -35,11 +35,6 @@ Modifications must be tested with BOTH gns3-copilot AND MCP.
 import logging
 from typing import Any
 
-from gns3server.agent.gns3_copilot.utils.netmiko_device_types import (
-    supported_netmiko_device_types_help,
-    unsupported_netmiko_device_type_error,
-)
-
 logger = logging.getLogger(__name__)
 
 
@@ -74,7 +69,7 @@ def get_device_ports_from_topology(
             }
         }
         Devices that don't exist or missing console_port will not be included.
-        Devices whose console_type is not 'telnet' produce a per-device error:
+        Devices whose console_type is neither 'telnet' nor 'docker_exec' produce a per-device error:
         the device tools need a CLI serial console (the 'ssh' console type is
         a client-side presentation, not an SSH endpoint).
         Nodes whose console is bound on a remote compute also carry a
@@ -113,16 +108,19 @@ def get_device_ports_from_topology(
                 continue
 
             # The device tools dial the console endpoint with Telnet semantics
-            # and need a CLI serial console: only console_type 'telnet' is
-            # supported. GNS3's 'ssh' console type is a client-side
-            # presentation over the same Telnet serial socket, not an SSH
-            # endpoint; console types without a CLI (vnc, spice, http) cannot
-            # be automated at all.
+            # and need a CLI serial console: only console_type 'telnet' or
+            # 'docker_exec' is supported. GNS3's 'ssh' console type is a
+            # client-side presentation over the same Telnet serial socket, not
+            # an SSH endpoint; console types without a CLI (vnc, spice, http)
+            # cannot be automated at all. A 'docker_exec' console (vendor NOS
+            # Docker nodes) IS a real telnet endpoint on the wire: an
+            # AsyncioTelnetServer bridges the docker exec pty, so Netmiko
+            # dials it like any other telnet console.
             console_type = node_info.get("console_type")
-            if console_type is not None and console_type != "telnet":
+            if console_type is not None and console_type not in ("telnet", "docker_exec"):
                 error_msg = (
                     f"Device '{device_name}': the Netmiko device tools require console_type 'telnet' "
-                    f"(this node uses '{console_type}'). "
+                    f"or 'docker_exec' (this node uses '{console_type}'). "
                     f"The GNS3 'ssh' console type is not a real SSH endpoint, and console types "
                     f"without a CLI (vnc, spice, http) cannot be automated."
                 )
@@ -141,22 +139,15 @@ def get_device_ports_from_topology(
                     platform = tag.split(":", 1)[1].strip()
 
             # Return an error if no device type is configured
-            # Using a default would cause command execution errors
+            # Using a default would cause command execution errors.
+            # Whether the type is EXECUTABLE is decided later by the
+            # executor-module registry (a type without a module fails its
+            # own device entry with a clean dispatch error there).
             if device_type is None:
                 error_msg = (
                     f"Device '{device_name}': no device type found. "
-                    f"Set the template/node 'netmiko_device_type' field (e.g. 'cisco_ios_telnet'). "
-                    f"Supported types: {supported_netmiko_device_types_help()}."
+                    f"Set the template/node 'netmiko_device_type' field (e.g. 'cisco_ios_telnet')."
                 )
-                logger.error(error_msg)
-                hosts_data[device_name] = {"error": error_msg}
-                continue
-
-            # Reject device types that cannot work over GNS3 console paths
-            # (e.g. SSH-only types connecting to a Telnet serial console)
-            # with a per-device error instead of an opaque Netmiko timeout.
-            error_msg = unsupported_netmiko_device_type_error(device_type, device_name=device_name)
-            if error_msg:
                 logger.error(error_msg)
                 hosts_data[device_name] = {"error": error_msg}
                 continue

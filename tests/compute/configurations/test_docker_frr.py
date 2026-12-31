@@ -34,7 +34,6 @@ def frr_node(root: Path, **fields):
         "_gns3_init": True,
         "_cid": "abc123",
         "extra_configs": [],
-        "netmiko_device_type": None,
     }
     return SimpleNamespace(**{**values, **fields})
 
@@ -61,12 +60,13 @@ def test_vendor_containers_are_never_treated_as_frr(console_type, environment):
 
 
 @pytest.mark.parametrize(
-    "netmiko,driver", [(None, "frr"), ("", "frr"), ("linux", "linux_interfaces"), ("arista_eos", "arista_eos")]
+    "platform,driver",
+    [(None, "frr"), ("", "frr"), ("linux_interfaces", "linux_interfaces"), ("arista_eos", "arista_eos")],
 )
-def test_the_controller_starts_an_frr_node_from_its_file_unless_a_device_type_says_otherwise(netmiko, driver):
+def test_the_controller_starts_an_frr_node_from_its_file_unless_a_platform_says_otherwise(platform, driver):
     node = SimpleNamespace(
         node_type="docker",
-        netmiko_device_type=netmiko,
+        config_platform=platform,
         console_type="telnet",
         properties={"image": "gns3/frr:latest", "environment": ""},
     )
@@ -101,6 +101,15 @@ async def test_a_node_that_cannot_take_the_file_is_refused(tmp_path, fields, cod
     with pytest.raises(ConfigurationError, match=code):
         await ConfigurationService(node, Engine.docker).apply(ApplyOptions(device_type="frr", content="hostname r\n"))
     assert not (tmp_path / STAGED).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_wipe_is_refused_when_the_node_could_not_take_its_file_afterwards(tmp_path):
+    service = ConfigurationService(frr_node(tmp_path, _volumes=["/etc/network"]), Engine.docker)
+    with pytest.raises(ConfigurationError, match="configuration_frr_volume_required"):
+        await service.preflight_wipe("frr")
+    # Without an entry to restore, the node can still be wiped.
+    await service.preflight_wipe()
 
 
 @pytest.mark.asyncio

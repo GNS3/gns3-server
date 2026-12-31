@@ -154,6 +154,8 @@ class UsersRepository(BaseRepository):
         password = update_values.pop("password", None)
         if password:
             update_values["hashed_password"] = self._auth_service.hash_password(password=password.get_secret_value())
+            # invalidate the tokens issued with the old password
+            update_values["token_version"] = models.User.token_version + 1
         update_values.update(extra_values)
 
         query = update(models.User).where(models.User.user_id == user_id).values(update_values)

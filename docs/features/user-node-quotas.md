@@ -10,7 +10,7 @@ The quota of a project owner also covers what other users do inside a project sh
 
 | Term | Meaning |
 |---|---|
-| Quota-relevant node | A node of a type that consumes resources: QEMU, Docker, Dynamips, IOU, VPCS, VirtualBox, VMware. Always-running types (Ethernet switch, hub, cloud, NAT) are free |
+| Quota-relevant node | A node of a type that consumes resources: QEMU, Docker, Dynamips, IOU, VPCS. Always-running types (Ethernet switch, hub, cloud, NAT) are free |
 | Owner | The `created_by` user of a project; the quota accounting unit |
 | User override | The `max_nodes` / `max_running_nodes` columns on the user row |
 | Group default | The `default_max_nodes` / `default_max_running_nodes` columns on a user group |

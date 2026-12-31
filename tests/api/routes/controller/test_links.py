@@ -494,6 +494,16 @@ class TestLinkRoutes:
             assert mock.called
             assert response.status_code == status.HTTP_201_CREATED
 
+    async def test_start_capture_refuses_path(self, app: FastAPI, client: AsyncClient, project: Project) -> None:
+
+        link = Link(project)
+        project._links = {link.id: link}
+        response = await client.post(
+            app.url_path_for("start_capture", project_id=project.id, link_id=link.id),
+            json={"capture_file_name": "../../evil.pcap"},
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
     async def test_stop_capture(self, app: FastAPI, client: AsyncClient, project: Project) -> None:
 
         link = Link(project)

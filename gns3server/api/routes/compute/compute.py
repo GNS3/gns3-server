@@ -30,8 +30,6 @@ from fastapi import APIRouter, HTTPException, status
 from gns3server.compute.port_manager import PortManager
 from gns3server.compute.project_manager import ProjectManager
 from gns3server.compute.qemu import Qemu
-from gns3server.compute.virtualbox import VirtualBox
-from gns3server.compute.vmware import VMware
 from gns3server.utils.cpu_percent import CpuPercent
 from gns3server.utils.interfaces import interfaces
 from gns3server.utils.path import get_default_project_directory
@@ -164,16 +162,3 @@ async def get_qemu_capabilities() -> dict:
     if kvms:
         capabilities["kvm"] = kvms
     return capabilities
-
-
-@router.get("/virtualbox/vms", response_model=List[dict])
-async def get_virtualbox_vms() -> List[dict]:
-
-    vbox_manager = VirtualBox.instance()
-    return await vbox_manager.list_vms()
-
-
-@router.get("/vmware/vms", response_model=List[dict])
-async def get_vms() -> List[dict]:
-    vmware_manager = VMware.instance()
-    return await vmware_manager.list_vms()

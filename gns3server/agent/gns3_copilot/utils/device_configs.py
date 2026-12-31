@@ -35,6 +35,7 @@ into the commands field.
 import logging
 from typing import Any
 
+from jinja2 import StrictUndefined
 from jinja2 import Template as JinjaTemplate
 from jinja2 import TemplateError as JinjaError
 
@@ -108,7 +109,12 @@ def render_device_template(
         commands_field: field name for the rendered commands, e.g. "config_commands", "commands"
     """
     try:
-        jinja = JinjaTemplate(template)
+        # StrictUndefined: a missing/misspelled variable must fail the render
+        # instead of silently rendering as an empty string — the default
+        # behaviour would push garbage commands to every device in the batch.
+        # Deliberately optional variables keep working via the | default()
+        # filter, which catches undefined on its own.
+        jinja = JinjaTemplate(template, undefined=StrictUndefined)
     except JinjaError as e:
         # a syntactically invalid template must not escape as a raw exception
         error_msg = f"Template rendering failed: {e}"

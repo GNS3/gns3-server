@@ -137,6 +137,34 @@ def test_load_topology_file_error_schema_error(tmpdir):
         load_topology(path)
 
 
+@pytest.mark.parametrize("node_type", ["vmware", "virtualbox"])
+@pytest.mark.parametrize("revision", [9, GNS3_FILE_FORMAT_REVISION])
+def test_load_topology_rejects_unsupported_node_types(tmp_path, node_type, revision):
+
+    data = {
+        "project_id": "69f26504-7aa3-48aa-9f29-798d44841211",
+        "name": "Test",
+        "revision": revision,
+        "topology": {"nodes": [{"node_type": node_type}], "links": [], "computes": [], "drawings": []},
+        "type": "topology",
+        "version": __version__,
+    }
+    path = tmp_path / "test.gns3"
+    original = json.dumps(data)
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ControllerError) as exc_info:
+        load_topology(str(path))
+
+    assert str(exc_info.value) == (
+        f"Topology {path} contains a node with node_type '{node_type}' "
+        "which is not supported anymore in this version of GNS3."
+    )
+    assert path.read_text(encoding="utf-8") == original
+    if revision < GNS3_FILE_FORMAT_REVISION:
+        assert (tmp_path / f"test.gns3.backup{revision}").read_text(encoding="utf-8") == original
+
+
 def test_load_newer_topology(tmpdir):
     """
     If a topology is design for a more recent GNS3 version

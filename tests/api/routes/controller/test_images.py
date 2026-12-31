@@ -27,8 +27,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gns3server.compute.qemu import Qemu
 from gns3server.controller import Controller
+from gns3server.controller.controller_error import ControllerError, ControllerNotFoundError
 from gns3server.db.repositories.images import ImagesRepository
 from gns3server.db.repositories.templates import TemplatesRepository
+from gns3server.services import image_prune_token_store
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
 pytestmark = pytest.mark.asyncio
@@ -110,7 +112,7 @@ class TestImageRoutes:
     async def test_create_image(self, app: FastAPI, client: AsyncClient, images_dir) -> None:
 
         async def create_disk(path, options):
-            with open(path, "wb") as f:
+            with open(path, "xb") as f:
                 f.write(b"QFI\xfb\x00\x00\x00")
 
         Qemu.instance().create_disk_image = AsyncioMagicMock(side_effect=create_disk)
@@ -227,9 +229,15 @@ class TestImageRoutes:
         response = await client.post(app.url_path_for("upload_image", image_path=image_name), content=image_data)
         assert response.status_code == status.HTTP_201_CREATED
 
+        # a stale cached checksum sidecar must not survive the image
+        checksum_path = os.path.join(images_dir, "QEMU", image_name + ".md5sum")
+        with open(checksum_path, "w") as f:
+            f.write("0" * 32)
+
         response = await client.delete(app.url_path_for("delete_image", image_path=image_name))
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not os.path.exists(os.path.join(images_dir, "QEMU", image_name))
+        assert not os.path.exists(checksum_path)
 
     @pytest.mark.parametrize(
         "subdir, expected_result",
@@ -262,6 +270,12 @@ class TestImageRoutes:
         response = await client.delete(app.url_path_for("delete_image", image_path=image_name))
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
+    async def test_image_get_multiple_match(self, app: FastAPI, client: AsyncClient, qcow2_image: str) -> None:
+
+        image_name = os.path.basename(qcow2_image)
+        response = await client.get(app.url_path_for("get_image", image_path=image_name))
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
     async def test_image_delete_with_subdir(self, app: FastAPI, client: AsyncClient, qcow2_image: str) -> None:
 
         image_name = os.path.basename(qcow2_image)
@@ -275,11 +289,39 @@ class TestImageRoutes:
         images_in_db = await images_repo.get_images()
         assert len(images_in_db) != 0
 
-        response = await client.delete(app.url_path_for("prune_images"))
-        assert response.status_code == status.HTTP_204_NO_CONTENT
+        # the preview lists the candidates and mints the one-time token
+        response = await client.post(app.url_path_for("prune_images_preview"))
+        assert response.status_code == status.HTTP_200_OK
+        preview = response.json()
+        assert {image["filename"] for image in preview["images"]} == {image.filename for image in images_in_db}
+        assert preview["prune_token"]
+        assert preview["expires_at"]
 
-        images_in_db = await images_repo.get_images()
-        assert len(images_in_db) == 0
+        # pruning requires the previewed token: no token and a wrong token are rejected
+        response = await client.delete(app.url_path_for("prune_images"))
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        response = await client.request("DELETE", app.url_path_for("prune_images"), json={"prune_token": "bogus"})
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert len(await images_repo.get_images()) == len(images_in_db)
+
+        response = await client.request(
+            "DELETE", app.url_path_for("prune_images"), json={"prune_token": preview["prune_token"]}
+        )
+        assert response.status_code == status.HTTP_200_OK
+        result = response.json()
+        assert {image["filename"] for image in result["deleted"]} == {image.filename for image in images_in_db}
+        assert result["skipped"] == []
+        # these rows come from earlier tests whose per-test image files are
+        # long gone: the stale catalog rows are purged, and zero bytes are
+        # honestly reported as freed
+        assert result["bytes_freed"] == 0
+        assert len(await images_repo.get_images()) == 0
+
+        # the token is single-use
+        response = await client.request(
+            "DELETE", app.url_path_for("prune_images"), json={"prune_token": preview["prune_token"]}
+        )
+        assert response.status_code == status.HTTP_409_CONFLICT
 
     @staticmethod
     async def _add_closed_project_with_node(controller: Controller, name: str, node: dict):
@@ -381,13 +423,186 @@ class TestImageRoutes:
             },
         )
 
-        response = await client.delete(app.url_path_for("prune_images"))
-        assert response.status_code == status.HTTP_204_NO_CONTENT
+        response = await client.post(app.url_path_for("prune_images_preview"))
+        assert response.status_code == status.HTTP_200_OK
+        preview = response.json()
+        # the project-referenced image is not offered for deletion
+        assert [image["filename"] for image in preview["images"]] == ["unused.qcow2"]
+
+        response = await client.request(
+            "DELETE", app.url_path_for("prune_images"), json={"prune_token": preview["prune_token"]}
+        )
+        assert response.status_code == status.HTTP_200_OK
+        result = response.json()
+        assert [image["filename"] for image in result["deleted"]] == ["unused.qcow2"]
+        # the file really existed in this test's image directory: its bytes
+        # are reported, unlike stale rows whose files are already gone
+        assert result["bytes_freed"] == 42
 
         assert await images_repo.get_image(os.path.join(tmpdir, "used.qcow2")) is not None
         assert os.path.exists(os.path.join(tmpdir, "used.qcow2"))
         assert await images_repo.get_image(os.path.join(tmpdir, "unused.qcow2")) is None
         assert not os.path.exists(os.path.join(tmpdir, "unused.qcow2"))
+
+    async def test_prune_images_tolerates_vanished_confirmation(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession, tmpdir: str
+    ) -> None:
+        """
+        An image confirmed by a preview but deleted through another path
+        before the prune is simply absent from the run: the confirmed set
+        never resurrects files, and the prune still succeeds for the rest.
+        """
+
+        images_repo = ImagesRepository(db_session)
+        for filename in ("kept.qcow2", "gone.qcow2"):
+            image_path = os.path.join(tmpdir, filename)
+            with open(image_path, "wb+") as f:
+                f.write(b"\x42\x42\x42\x42")
+            await images_repo.add_image(filename, "qemu", 42, image_path, "e342eb86c1229b6c154367a5476969b5", "md5")
+
+        response = await client.post(app.url_path_for("prune_images_preview"))
+        assert response.status_code == status.HTTP_200_OK
+        preview = response.json()
+        preview_names = [image["filename"] for image in preview["images"]]
+        assert "kept.qcow2" in preview_names
+        assert "gone.qcow2" in preview_names
+
+        # 'gone.qcow2' disappears between the preview and the prune
+        response = await client.delete(app.url_path_for("delete_image", image_path="gone.qcow2"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+
+        response = await client.request(
+            "DELETE", app.url_path_for("prune_images"), json={"prune_token": preview["prune_token"]}
+        )
+        assert response.status_code == status.HTTP_200_OK
+        result = response.json()
+        deleted_names = [image["filename"] for image in result["deleted"]]
+        assert "kept.qcow2" in deleted_names
+        assert "gone.qcow2" not in deleted_names
+        # the row was already gone, so the pre-deletion recheck never saw it
+        assert result["skipped"] == []
+
+    async def test_prune_images_skips_image_gained_template(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession, tmpdir: str
+    ) -> None:
+        """
+        An image that gained a template between the preview and the prune
+        is skipped, not deleted.
+        """
+
+        images_repo = ImagesRepository(db_session)
+        templates_repo = TemplatesRepository(db_session)
+        image_path = os.path.join(tmpdir, "guarded.qcow2")
+        with open(image_path, "wb+") as f:
+            f.write(b"\x42\x42\x42\x42")
+        await images_repo.add_image("guarded.qcow2", "qemu", 42, image_path, "e342eb86c1229b6c154367a5476969b5", "md5")
+
+        response = await client.post(app.url_path_for("prune_images_preview"))
+        assert response.status_code == status.HTTP_200_OK
+        preview = response.json()
+        assert "guarded.qcow2" in [image["filename"] for image in preview["images"]]
+
+        # the image gains a template after the preview
+        template = await templates_repo.create_template("qemu", {"name": "Guarding template"})
+        image_in_db = await images_repo.get_image(image_path)
+        assert image_in_db is not None
+        await templates_repo.add_image_to_template(template.template_id, image_in_db)
+
+        response = await client.request(
+            "DELETE", app.url_path_for("prune_images"), json={"prune_token": preview["prune_token"]}
+        )
+        assert response.status_code == status.HTTP_200_OK
+        result = response.json()
+        assert "guarded.qcow2" not in [image["filename"] for image in result["deleted"]]
+        # the template existed before the prune's snapshot query, so the
+        # image is excluded there rather than reported in "skipped"
+        assert await images_repo.get_image(image_path) is not None
+        assert os.path.exists(image_path)
+
+        # clean up: later tests in this file count templates and images
+        await templates_repo.delete_template(template.template_id)
+        response = await client.delete(app.url_path_for("delete_image", image_path="guarded.qcow2"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+
+    async def test_prune_images_rejects_expired_token(
+        self, app: FastAPI, client: AsyncClient, db_session: AsyncSession, tmpdir: str
+    ) -> None:
+        """
+        A preview token whose TTL has passed is rejected and prunes nothing.
+        """
+
+        images_repo = ImagesRepository(db_session)
+        image_path = os.path.join(tmpdir, "expire.qcow2")
+        with open(image_path, "wb+") as f:
+            f.write(b"\x42\x42\x42\x42")
+        await images_repo.add_image("expire.qcow2", "qemu", 42, image_path, "e342eb86c1229b6c154367a5476969b5", "md5")
+
+        response = await client.post(app.url_path_for("prune_images_preview"))
+        assert response.status_code == status.HTTP_200_OK
+        preview = response.json()
+        token = preview["prune_token"]
+        assert "expire.qcow2" in [image["filename"] for image in preview["images"]]
+
+        # simulate expiry: force the minted token's deadline into the past
+        image_prune_token_store._tokens[token].expires_at = 0.0
+
+        response = await client.request("DELETE", app.url_path_for("prune_images"), json={"prune_token": token})
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert os.path.exists(image_path)
+
+    async def test_image_usage_fields(
+        self, app: FastAPI, client: AsyncClient, controller: Controller, db_session: AsyncSession, tmpdir: str
+    ) -> None:
+        """
+        The image list and single-image endpoints report how many templates
+        use an image and whether any project references it.
+        """
+
+        images_repo = ImagesRepository(db_session)
+        templates_repo = TemplatesRepository(db_session)
+        image_path = os.path.join(tmpdir, "badged.qcow2")
+        with open(image_path, "wb+") as f:
+            f.write(b"\x42\x42\x42\x42")
+        await images_repo.add_image("badged.qcow2", "qemu", 42, image_path, "e342eb86c1229b6c154367a5476969b5", "md5")
+
+        response = await client.get(app.url_path_for("get_images"))
+        assert response.status_code == status.HTTP_200_OK
+        entries = {image["filename"]: image for image in response.json()}
+        assert entries["badged.qcow2"]["templates_count"] == 0
+        assert entries["badged.qcow2"]["used_by_projects"] is False
+
+        template = await templates_repo.create_template("qemu", {"name": "Badging template"})
+        image_in_db = await images_repo.get_image(image_path)
+        assert image_in_db is not None
+        await templates_repo.add_image_to_template(template.template_id, image_in_db)
+
+        badged_project = await self._add_closed_project_with_node(
+            controller,
+            "Badged",
+            {
+                "node_id": str(uuid.uuid4()),
+                "node_type": "qemu",
+                "compute_id": "local",
+                "name": "n1",
+                "properties": {"hda_disk_image_backing_file": "badged.qcow2"},
+            },
+        )
+
+        response = await client.get(app.url_path_for("get_images"))
+        entries = {image["filename"]: image for image in response.json()}
+        assert entries["badged.qcow2"]["templates_count"] == 1
+        assert entries["badged.qcow2"]["used_by_projects"] is True
+
+        response = await client.get(app.url_path_for("get_image", image_path="badged.qcow2"))
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["templates_count"] == 1
+        assert response.json()["used_by_projects"] is True
+
+        # clean up: later tests in this file count templates and images
+        await templates_repo.delete_template(template.template_id)
+        controller.remove_project(badged_project)
+        response = await client.delete(app.url_path_for("delete_image", image_path="badged.qcow2"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
 
     async def test_image_upload_create_appliance(
         self, app: FastAPI, client: AsyncClient, db_session: AsyncSession, controller: Controller
@@ -513,3 +728,145 @@ class TestIsoImages:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["cdrom_image"] == references[0]
         assert response.json()["cdrom2_image"] == references[1]
+
+
+class FakeRemoteCompute:
+    """
+    A minimal stand-in for a registered remote compute, recording the
+    queries it receives.
+    """
+
+    def __init__(self, compute_id, connected=True):
+        self.id = compute_id
+        self.connected = connected
+        self.queries = []
+
+    async def http_query(self, method, path, data=None, params=None, **kwargs):
+        self.queries.append({"method": method, "path": path, "params": params})
+        if path.endswith("missing-on-compute.qcow2"):
+            raise ControllerNotFoundError(f"{path} not found")
+        if path.endswith("broken-on-compute.qcow2"):
+            raise ControllerError("compute exploded")
+        return None
+
+
+@pytest.fixture
+def isolated_controller(controller):
+    """
+    The controller fixture resets the Controller singleton before the
+    test; drop the computes injected during the test afterwards, so they
+    cannot leak into tests that do not reset the singleton.
+    """
+
+    yield controller
+    controller._computes = {}
+
+
+class TestImageDeletionPropagation:
+    async def _upload_qcow2(self, app, client, image_name):
+        # distinct content per image: identical checksums are refused as duplicates
+        image_data = b"QFI\xfb\x00\x00\x00" + image_name.encode()
+        response = await client.post(app.url_path_for("upload_image", image_path=image_name), content=image_data)
+        assert response.status_code == status.HTTP_201_CREATED
+
+    async def test_image_delete_propagates_to_connected_computes(
+        self, app, client, images_dir, monkeypatch, isolated_controller
+    ) -> None:
+
+        image_name = "propagate-me.qcow2"
+        await self._upload_qcow2(app, client, image_name)
+
+        controller = isolated_controller
+        compute1 = FakeRemoteCompute("compute1")
+        compute2 = FakeRemoteCompute("compute2", connected=False)
+        controller._computes["compute1"] = compute1
+        controller._computes["compute2"] = compute2
+        events = []
+        monkeypatch.setattr(
+            controller.notification, "controller_emit", lambda event, data: events.append((event, data))
+        )
+
+        response = await client.delete(app.url_path_for("delete_image", image_path=image_name))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        # only the connected compute is asked, under the image's relative path
+        assert compute1.queries == [{"method": "DELETE", "path": f"/qemu/images/{image_name}", "params": None}]
+        assert compute2.queries == []
+        assert [
+            (event, data["image_type"], data["computes"]) for event, data in events if event == "image.deleted"
+        ] == [("image.deleted", "qemu", [{"compute_id": "compute1", "image": image_name, "status": "deleted"}])]
+
+    async def test_image_delete_propagates_ios_type_to_dynamips_route(
+        self, app, client, images_dir, monkeypatch, isolated_controller
+    ) -> None:
+        """
+        The image catalog stores Dynamips images with the "ios" type, but
+        the compute route is /dynamips/images: the propagation must target
+        the dynamips route, not echo the catalog type.
+        """
+
+        image_name = "c3725-propagate.image"
+        image_data = b"\x7fELF\x01\x02\x01" + b"0" * 4
+        response = await client.post(app.url_path_for("upload_image", image_path=image_name), content=image_data)
+        assert response.status_code == status.HTTP_201_CREATED
+
+        controller = isolated_controller
+        compute = FakeRemoteCompute("compute1")
+        controller._computes["compute1"] = compute
+
+        response = await client.delete(app.url_path_for("delete_image", image_path=image_name))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert {"method": "DELETE", "path": f"/dynamips/images/{image_name}", "params": None} in compute.queries
+        assert not any(query["path"].startswith("/ios/") for query in compute.queries)
+
+    async def test_image_delete_propagation_reports_missing_and_failed(
+        self, app, client, images_dir, monkeypatch, isolated_controller
+    ) -> None:
+
+        await self._upload_qcow2(app, client, "missing-on-compute.qcow2")
+        await self._upload_qcow2(app, client, "broken-on-compute.qcow2")
+
+        controller = isolated_controller
+        compute = FakeRemoteCompute("compute1")
+        controller._computes["compute1"] = compute
+        monkeypatch.setattr(
+            controller.notification, "controller_emit", lambda event, data: events.append((event, data))
+        )
+        events = []
+
+        response = await client.delete(app.url_path_for("delete_image", image_path="missing-on-compute.qcow2"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        response = await client.delete(app.url_path_for("delete_image", image_path="broken-on-compute.qcow2"))
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+
+        statuses = {data["image"]: data["computes"][0]["status"] for event, data in events if event == "image.deleted"}
+        assert statuses == {"missing-on-compute.qcow2": "missing", "broken-on-compute.qcow2": "failed"}
+        assert statuses  # both deletions were reported
+        failed = next(
+            data["computes"][0]
+            for event, data in events
+            if event == "image.deleted" and data["image"] == "broken-on-compute.qcow2"
+        )
+        assert "compute exploded" in failed["error"]
+
+    async def test_prune_propagates_deletions(self, app, client, images_dir, monkeypatch, isolated_controller) -> None:
+
+        await self._upload_qcow2(app, client, "prune-propagate.qcow2")
+        controller = isolated_controller
+        compute = FakeRemoteCompute("compute1")
+        controller._computes["compute1"] = compute
+        monkeypatch.setattr(
+            controller.notification, "controller_emit", lambda event, data: events.append((event, data))
+        )
+        events = []
+
+        response = await client.post(app.url_path_for("prune_images_preview"))
+        assert response.status_code == status.HTTP_200_OK
+        prune_token = response.json()["prune_token"]
+        assert prune_token
+        response = await client.request("DELETE", app.url_path_for("prune_images"), json={"prune_token": prune_token})
+        assert response.status_code == status.HTTP_200_OK
+        deleted_filenames = [candidate["filename"] for candidate in response.json()["deleted"]]
+        assert "prune-propagate.qcow2" in deleted_filenames
+
+        assert {"method": "DELETE", "path": "/qemu/images/prune-propagate.qcow2", "params": None} in compute.queries
+        assert any(event == "image.deleted" and data["image"] == "prune-propagate.qcow2" for event, data in events)

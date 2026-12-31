@@ -44,8 +44,6 @@ TEMPLATE_TYPE_TO_MODEL = {
     "ethernet_switch": models.EthernetSwitchTemplate,
     "iou": models.IOUTemplate,
     "qemu": models.QemuTemplate,
-    "virtualbox": models.VirtualBoxTemplate,
-    "vmware": models.VMwareTemplate,
     "vpcs": models.VPCSTemplate,
 }
 

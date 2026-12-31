@@ -22,7 +22,8 @@ import asyncio
 import contextlib
 import ipaddress
 import logging
-from typing import Any, Callable, List, Optional
+import re
+from typing import Any, AsyncGenerator, Callable, List, Optional
 from uuid import UUID
 
 import aiohttp
@@ -43,7 +44,9 @@ from gns3server.controller.controller_error import (
 )
 from gns3server.controller.node import Node
 from gns3server.controller.project import Project
+from gns3server.controller.topology import UNSUPPORTED_NODE_TYPES
 from gns3server.db.repositories.rbac import RbacRepository
+from gns3server.schemas.configurations import MAX_FILE_BYTES, config_platform_error
 from gns3server.utils import force_unix_path
 from gns3server.utils.http_client import HTTPClient
 
@@ -78,7 +81,7 @@ class NodeConcurrency(APIRoute):
             node_id = request.path_params.get("node_id")
             project_id = request.path_params.get("project_id")
 
-            if node_id and "pcap" not in request.url.path and not request.url.path.endswith("console/ws"):
+            if node_id and "pcap" not in request.url.path and not request.url.path.endswith(("console/ws", "aux/ws")):
                 lock_key = f"{project_id}:{node_id}"
                 node_locks.setdefault(lock_key, {"lock": asyncio.Lock(), "concurrency": 0})
                 node_locks[lock_key]["concurrency"] += 1
@@ -156,6 +159,9 @@ async def create_node(node_create: schemas.NodeCreate, project: Project = Depend
 
 async def _create_node(project: Project, node_create: schemas.NodeCreate) -> dict:
 
+    error = config_platform_error(node_create.node_type, node_create.config_platform)
+    if error:
+        raise ControllerBadRequestError(error)
     controller = Controller.instance()
     compute = controller.get_compute(str(node_create.compute_id))
     node_data = jsonable_encoder(node_create, exclude_unset=True)
@@ -223,6 +229,8 @@ def get_nodes(
     if project.status == "closed":
         # allow to retrieve nodes from a closed project
         nodes = list(project.nodes.values())
+        if any(node.get("node_type") in UNSUPPORTED_NODE_TYPES for node in nodes):
+            raise ControllerError(f"Project '{project.name}' contains nodes that are not supported anymore")
     else:
         nodes = [v.asdict() for v in project.nodes.values()]
 
@@ -731,6 +739,29 @@ async def get_file(file_path: str, node: Node = Depends(dep_node)) -> Response:
     )
 
 
+# The startup and private configuration files that "Import config" writes (VPCS, IOU and Dynamips).
+DEVICE_CONFIG_FILE = re.compile(
+    r"startup\.vpc|(startup|private)-config\.cfg|configs/i\d+_(startup|private)-config\.cfg"
+)
+
+
+async def read_device_config(request: Request) -> bytes:
+    """The request body of a device configuration: at least one byte and at most MAX_FILE_BYTES."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_FILE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="The configuration exceeds 2 MiB."
+            )
+    if not body:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The configuration is empty; importing it would erase the current one.",
+        )
+    return bytes(body)
+
+
 @router.post(
     "/{node_id}/files/{file_path:path}",
     status_code=status.HTTP_201_CREATED,
@@ -758,13 +789,16 @@ async def post_file(file_path: str, request: Request, node: Node = Depends(dep_n
     if path.startswith(".."):
         raise ControllerForbiddenError("Cannot write outside the node directory")
 
+    data: AsyncGenerator[bytes, None] | bytes = request.stream()
+    if DEVICE_CONFIG_FILE.fullmatch(path):
+        # The import of a device configuration must not truncate a working file or store one the export refuses.
+        data = await read_device_config(request)
+
     node_type = node.node_type
     path = f"/project-files/{node_type}/{node.id}/{path}"
 
     # Stream request body directly to compute node
-    await node.compute.http_query(
-        "POST", f"/projects/{node.project.id}/files{path}", data=request.stream(), timeout=None
-    )
+    await node.compute.http_query("POST", f"/projects/{node.project.id}/files{path}", data=data, timeout=None)
 
 
 @router.delete(
@@ -792,20 +826,14 @@ async def delete_node_file(file_path: str, node: Node = Depends(dep_node)) -> No
     await node.compute.http_query("DELETE", f"/projects/{node.project.id}/files{path}", timeout=None)
 
 
-@router.websocket("/{node_id}/console/ws")
-async def ws_console(
-    websocket: WebSocket,
-    current_user: schemas.User = Depends(has_privilege_on_websocket("Node.Console")),
-    node: Node = Depends(dep_node),
-) -> None:
+async def _forward_node_console_websocket(websocket: WebSocket, node: Node, compute_path: str) -> None:
     """
-    WebSocket console.
+    Forward a node console WebSocket (main or auxiliary) to the compute.
 
-    Required privilege: Node.Console
+    :param websocket: FastAPI WebSocket object
+    :param node: Node instance
+    :param compute_path: compute WebSocket path ("console/ws" or "aux/ws")
     """
-
-    if current_user is None:
-        return
 
     compute = node.compute
     client = f"{websocket.client.host}:{websocket.client.port}" if websocket.client else "unknown"
@@ -822,7 +850,7 @@ async def ws_console(
 
     ws_console_compute_url = (
         f"{websocket.url.scheme}://{compute_host}:{compute.port}/v3/compute/projects/"
-        f"{node.project.id}/{node.node_type}/nodes/{node.id}/console/ws"
+        f"{node.project.id}/{node.node_type}/nodes/{node.id}/{compute_path}"
     )
 
     async def ws_receive(ws_console_compute):
@@ -890,6 +918,47 @@ async def ws_console(
                 await websocket.close()
     except aiohttp.ClientError as e:
         log.error(f"Client error received when forwarding to compute console WebSocket: {e}")
+        # the compute WebSocket was never established (e.g. a node type whose
+        # compute has no aux/ws route): close the client side cleanly instead
+        # of leaving it dangling until the transport dies
+        with contextlib.suppress(WebSocketDisconnect):
+            await websocket.close()
+
+
+@router.websocket("/{node_id}/console/ws")
+async def ws_console(
+    websocket: WebSocket,
+    current_user: schemas.User = Depends(has_privilege_on_websocket("Node.Console")),
+    node: Node = Depends(dep_node),
+) -> None:
+    """
+    WebSocket console.
+
+    Required privilege: Node.Console
+    """
+
+    if current_user is None:
+        return
+
+    await _forward_node_console_websocket(websocket, node, "console/ws")
+
+
+@router.websocket("/{node_id}/aux/ws")
+async def ws_aux_console(
+    websocket: WebSocket,
+    current_user: schemas.User = Depends(has_privilege_on_websocket("Node.Console")),
+    node: Node = Depends(dep_node),
+) -> None:
+    """
+    WebSocket auxiliary console.
+
+    Required privilege: Node.Console
+    """
+
+    if current_user is None:
+        return
+
+    await _forward_node_console_websocket(websocket, node, "aux/ws")
 
 
 @router.websocket("/{node_id}/console/vnc")

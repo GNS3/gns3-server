@@ -13,7 +13,6 @@
     "maintainer": "GNS3 Team",
     "maintainer_email": "developers@gns3.net",
     "usage": "Starting Flow Collector for NetFlow will start an installation of FCNF onto a blank 200GB Drive.\nDefault console username/password: sysadmin/lan1cope.\nDefault web username/password: admin/lan411cope.",
-    "symbol": ":/symbols/asa.svg",
     "first_port_name": "eth0",
     "port_name_format": "eth{port1}",
     "qemu": {

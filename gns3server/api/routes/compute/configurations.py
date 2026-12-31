@@ -15,6 +15,7 @@ from gns3server.schemas.configurations import (
     ExportResult,
     MediaRequest,
     RuntimeState,
+    StartupDeviceType,
 )
 from gns3server.services.configurations.boot_media.staging import preflight_media, reconcile_staged
 from gns3server.services.configurations.shared.errors import ConfigurationError
@@ -68,9 +69,13 @@ async def wipe_configuration(node_type: Engine, node=Depends(dep_configuration_n
 
 
 @startup_router.post("/projects/{project_id}/{node_type}/nodes/{node_id}/configuration-wipe/preflight", status_code=204)
-async def preflight_wipe_configuration(node_type: Engine, node=Depends(dep_configuration_node)):
+async def preflight_wipe_configuration(
+    node_type: Engine,
+    device_type: StartupDeviceType | None = Body(default=None, embed=True),
+    node=Depends(dep_configuration_node),
+):
     async with node_lease(node):
-        await ConfigurationService(node, node_type).preflight_wipe()
+        await ConfigurationService(node, node_type).preflight_wipe(device_type)
 
 
 @startup_router.post("/projects/{project_id}/{node_type}/nodes/{node_id}/configuration-withdraw", status_code=204)

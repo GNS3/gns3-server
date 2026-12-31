@@ -713,7 +713,7 @@ async def update_marker_definition(
     await project.update_marker_definition(
         name=def_name,
         bpf=def_data.bpf if def_data.bpf else None,
-        tag=def_data.tag,
+        tag=def_data.tag if "tag" in def_data.model_fields_set else _UNSET,
         direction=def_data.direction if "direction" in def_data.model_fields_set else _UNSET,
         color=def_data.color,
         highlight_duration=def_data.highlight_duration,
@@ -2015,6 +2015,7 @@ async def delete_distribution_copies(
         await copy_project.delete()
         controller.remove_project(copy_project)
         await rbac_repo.delete_all_ace_starting_with_path(f"/projects/{copy_project.id}")
+        await ResourcePoolsRepository(db_session).delete_resource(UUID(copy_project.id))
 
     # the per-recipient results keep their history: which copies existed and
     # were deleted is visible through the project_exists flags

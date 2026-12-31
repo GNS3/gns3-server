@@ -26,6 +26,7 @@ import pytest_asyncio
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
+from gns3server.api.routes.compute import qemu_nodes
 from gns3server.compute.project import Project
 from tests.utils import asyncio_patch
 
@@ -78,6 +79,10 @@ class TestQemuNodesRoutes:
         )
         assert response.status_code == status.HTTP_201_CREATED
         return response.json()
+
+    async def test_aux_console_ws_route_registered(self) -> None:
+        # the auxiliary console WebSocket route must be registered on the QEMU router
+        assert any(getattr(route, "path", "").endswith("/aux/ws") for route in qemu_nodes.router.routes)
 
     async def test_qemu_create(
         self, app: FastAPI, compute_client: AsyncClient, compute_project: Project, base_params: dict, fake_qemu_bin: str

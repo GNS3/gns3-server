@@ -416,6 +416,18 @@ async def console_ws(
         await node.start_websocket_console(websocket)
 
 
+@router.websocket("/{node_id}/aux/ws")
+async def aux_console_ws(
+    websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: QemuVM = Depends(dep_node)
+) -> None:
+    """
+    Auxiliary console WebSocket.
+    """
+
+    if websocket:
+        await node.start_websocket_console(websocket, aux=True)
+
+
 @router.websocket("/{node_id}/console/vnc")
 async def vnc_console_ws(
     websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: QemuVM = Depends(dep_node)
@@ -444,12 +456,11 @@ async def toggle_qemu_marker(
     Toggle a marker filter on/off without an NIO rebuild (ubridge contract §3.2).
     """
 
-    if not any(n == marker_name for (n, lid) in node._marker_filter_bridges):
+    if not await node.set_marker_filter_state(marker_name, toggle_data.enabled):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Marker '{marker_name}' is not installed on this node",
         )
-    await node._ubridge_set_marker_filter_state(marker_name, toggle_data.enabled)
     return {"marker_name": marker_name, "enabled": toggle_data.enabled}
 
 

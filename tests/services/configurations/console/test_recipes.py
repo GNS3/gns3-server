@@ -17,7 +17,7 @@ def test_every_public_console_driver_has_a_complete_adapter():
         assert callable(platform.parser)
         # Viptela, PAN-OS, EOS and Junos are capture-only: their startup is delivered as boot media.
         assert callable(platform.restorer) or name in ("cisco_viptela", "paloalto_panos", "arista_eos", "juniper_junos")
-    assert get_platform("cisco_ios") is get_platform("cisco_ios_telnet")
+    assert get_platform("cisco_ios_telnet") is get_platform("cisco_ios")
 
 
 @pytest.mark.parametrize(
@@ -27,12 +27,15 @@ def test_every_public_console_driver_has_a_complete_adapter():
         ("cisco_asa", "cisco_asa"),
         ("cisco_asa_ssh", "cisco_asa"),
         ("cisco_asa_telnet", "cisco_asa"),
-        ("cisco_xe", "cisco_ios_telnet"),
-        ("cisco_xe_ssh", "cisco_ios_telnet"),
-        ("cisco_xe_telnet", "cisco_ios_telnet"),
-        ("cisco_ios", "cisco_ios_telnet"),
+        ("cisco_xe", "cisco_ios"),
+        ("cisco_xe_ssh", "cisco_ios"),
+        ("cisco_xe_telnet", "cisco_ios"),
+        ("cisco_ios", "cisco_ios"),
+        ("cisco_ios_telnet", "cisco_ios"),
         ("cisco_nxos_telnet", "cisco_nxos"),
         ("cisco_xr_telnet", "cisco_xr"),
+        ("mikrotik_routeros", "mikrotik_chr"),
+        ("mikrotik_routeros_telnet", "mikrotik_chr"),
         ("paloalto_panos", "paloalto_panos"),
         ("paloalto_panos_telnet", "paloalto_panos"),
         ("arista_eos", "arista_eos"),
@@ -50,16 +53,6 @@ def test_netmiko_names_resolve_to_an_existing_recipe(netmiko_type, recipe):
 @pytest.mark.parametrize("value", [None, "", "linux", "cisco_xe_serial", "cisco_asa_serial"])
 def test_unrelated_netmiko_names_are_not_adopted_as_console_recipes(value):
     assert normalize_device_type(value) not in CONSOLE_DEVICE_TYPES
-
-
-@pytest.mark.parametrize(
-    ("netmiko", "expected"),
-    [(None, True), ("", True), ("linux", True), ("linux_telnet", True), ("cisco_ios", False), ("frr", False)],
-)
-def test_one_rule_says_which_docker_nodes_start_from_the_network_file(netmiko, expected):
-    from gns3server.schemas.configurations import docker_network_file
-
-    assert docker_network_file(netmiko) is expected
 
 
 def test_save_support_is_declared_explicitly_per_platform():

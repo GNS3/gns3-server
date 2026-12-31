@@ -66,7 +66,6 @@ def test_allowlist_excludes_administration_tools() -> None:
         "appliance_install",
         "image_list",
         "image_delete",
-        "image_prune",
         "server_version",
         "server_statistics",
     }
@@ -314,7 +313,6 @@ class TestModeToolsets:
             "drawing_create_ellipse",
             "device_show_run",
             "device_config_send",
-            "vpcs_config_set",
             "device_skill_get",
             "snapshot_list",
             "snapshot_create",

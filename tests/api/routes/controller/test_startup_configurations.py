@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("restore_controller")
 @pytest.fixture
 def startup_node(project, compute):
     node = Node(project, compute, "ASA1", node_type="qemu")
-    node.netmiko_device_type = "cisco_asa"
+    node.config_platform = "cisco_asa"
     node._status = "started"
     project._nodes[node.id] = node
     return node
@@ -103,7 +103,7 @@ async def test_export_options_keep_the_small_body_limit(client, startup_node, co
 async def test_wipe_reports_each_node_and_preserves_saved_sets(client, startup_node, compute):
     node = startup_node
     node._node_type = "iou"
-    node.netmiko_device_type = "cisco_ios_telnet"
+    node.config_platform = "cisco_ios"
     stopped = Node(node.project, compute, "PC1", node_type="vpcs")
     stopped._status = "stopped"
     node.project._nodes[stopped.id] = stopped
@@ -113,7 +113,7 @@ async def test_wipe_reports_each_node_and_preserves_saved_sets(client, startup_n
     path = f"/v3/projects/{node.project.id}/startup-configurations"
     document = (await client.get(path)).json()
     document["sets"][0]["nodes"][node.id] = {
-        "device_type": "cisco_ios_telnet",
+        "device_type": "cisco_ios",
         "content": "hostname R1",
         "enabled": True,
     }
@@ -324,7 +324,7 @@ async def test_bulk_capture_excludes_infrastructure_nodes(client, startup_node, 
 async def test_webterm_http_save_then_capture_from_empty_editor(client, startup_node, compute):
     node = startup_node
     node._node_type = "docker"
-    node.netmiko_device_type = None
+    node.config_platform = None
     node._status = "stopped"
     path = f"/v3/projects/{node.project.id}/startup-configurations"
     document = (await client.get(path)).json()
@@ -365,7 +365,7 @@ async def test_live_apply_uses_saved_configuration_and_credentials_without_enabl
     from gns3server.services.configurations.sets.store import StartupStore
 
     node = startup_node
-    node.netmiko_device_type = driver
+    node.config_platform = driver
     content = "hostname live\n"
     node.default_username = "admin"
     node.default_password = "saved-login"
@@ -401,6 +401,7 @@ async def test_live_apply_uses_saved_configuration_and_credentials_without_enabl
         ("locked", "node_locked"),
         ("stopped", "start_required"),
         ("mismatched_recipe", "configuration_profile_mismatch"),
+        ("unclosed_banner", "configuration_invalid_content"),
     ],
 )
 async def test_live_apply_rejects_invalid_state_before_compute(client, startup_node, compute, condition, code):
@@ -414,7 +415,10 @@ async def test_live_apply_rejects_invalid_state_before_compute(client, startup_n
     if condition == "stopped":
         node._status = "stopped"
     if condition == "mismatched_recipe":
-        node.netmiko_device_type = "cisco_nxos"
+        node.config_platform = "cisco_nxos"
+    if condition == "unclosed_banner":
+        node.config_platform = "cisco_nxos"
+        document = save_startup(store, node.id, "cisco_nxos", "banner motd #open\n", enabled=False)
     compute.post = AsyncMock()
     response = await client.post(
         f"/v3/projects/{node.project.id}/nodes/{node.id}/configuration-apply",
@@ -446,7 +450,7 @@ async def test_set_archive_export_and_import_round_trip(client, startup_node, co
     assert "attachment;" in export.headers["content-disposition"]
 
     other = Node(node.project, compute, "ASA2", node_type="qemu")
-    other.netmiko_device_type = "cisco_asa"
+    other.config_platform = "cisco_asa"
     other._status = "stopped"
     node.project._nodes[other.id] = other
     imported = await client.post(
@@ -676,8 +680,8 @@ async def test_deleting_project_default_disables_nodes_that_inherited_it(client,
         ("qemu", "cisco_asa"),
         ("vpcs", "vpcs"),
         ("docker", "linux_interfaces"),
-        ("iou", "cisco_ios_telnet"),
-        ("dynamips", "cisco_ios_telnet"),
+        ("iou", "cisco_ios"),
+        ("dynamips", "cisco_ios"),
     ],
 )
 @pytest.mark.parametrize("status", ["started", "stopped", "suspended"])
@@ -746,7 +750,7 @@ async def test_the_catalog_lists_every_profile(app, client):
 async def test_a_selection_of_nodes_gets_one_choice_in_one_write(client, startup_node, compute):
     first = startup_node
     second = Node(first.project, compute, "ASA2", node_type="qemu")
-    second.netmiko_device_type = "cisco_asa"
+    second.config_platform = "cisco_asa"
     first.project._nodes[second.id] = second
     store = StartupStore(first.project)
     document, extra = store.create_set("Core", revision=store.read().revision)
@@ -850,11 +854,16 @@ ASA_TEXT = "ASA Version 9.19(1)\nhostname asa\n: end\n"
 async def test_a_set_that_start_would_refuse_cannot_be_enabled_or_assigned(client, startup_node, compute):
     node = startup_node  # An ASA console node: an IOS entry fits its engine, not its console recipe.
     path = f"/v3/projects/{node.project.id}/startup-configurations"
-    wrong = {"device_type": "cisco_ios_telnet", "content": "hostname R1\n", "enabled": True}
+    wrong = {"device_type": "cisco_ios", "content": "hostname R1\n", "enabled": True}
     document = (await client.get(path)).json()
     document["sets"][0]["nodes"][node.id] = wrong
     refused = await client.put(path, json=document)
     assert (refused.status_code, refused.json()["message"]) == (409, "configuration_profile_mismatch")
+    node.config_platform = "cisco_nxos"
+    malformed = {"device_type": "cisco_nxos", "content": "banner motd #open\n", "enabled": True}
+    document["sets"][0]["nodes"][node.id] = malformed
+    refused = await client.put(path, json=document)
+    assert (refused.status_code, refused.json()["message"]) == (409, "configuration_invalid_content")
     # The text can still be kept and edited with startup off.
     document["sets"][0]["nodes"][node.id] = wrong | {"enabled": False}
     assert (await client.put(path, json=document)).status_code == 200
@@ -879,17 +888,50 @@ async def test_capture_uses_the_nodes_current_driver_not_the_old_entrys(client, 
     store.put_entry(
         selected,
         node.id,
-        StartupEntry(device_type="cisco_ios_telnet", content="hostname old\n", enabled=False),
+        StartupEntry(device_type="cisco_ios", content="hostname old\n", enabled=False),
         revision=0,
     )
     result = export_result(node, Engine.qemu, Source.running, "running-config.cfg", ASA_TEXT.encode())
     compute.post = AsyncMock(return_value=MagicMock(json=result.model_dump(mode="json")))
     path = f"/v3/projects/{node.project.id}/startup-configurations"
-    response = await client.post(path + "/capture", json={"set_id": str(selected), "node_ids": [node.id]})
+    response = await client.post(
+        path + "/capture", json={"set_id": str(selected), "node_ids": [node.id], "replace": True}
+    )
     assert response.status_code == 202, response.text
     await asyncio.wait_for(state(node.project)["tasks"][response.json()["id"]], timeout=2)
     assert compute.post.await_args.kwargs["data"]["device_type"] == "cisco_asa"
     assert store.read().sets[0].nodes[UUID(node.id)].device_type == "cisco_asa"
+
+
+async def test_capture_refuses_to_replace_saved_text_unless_confirmed(client, startup_node, compute):
+    node = startup_node
+    store = StartupStore(node.project)
+    selected = store.read().selected
+    path = f"/v3/projects/{node.project.id}/startup-configurations/capture"
+    body = {"set_id": str(selected), "node_ids": [node.id]}
+    store.put_entry(
+        selected,
+        node.id,
+        StartupEntry(device_type="cisco_asa", content="hostname saved\n", enabled=False),
+        revision=0,
+    )
+    compute.post = AsyncMock()
+    with patch("gns3server.api.routes.controller.configurations.launch_capture", return_value={"id": "test"}) as launch:
+        response = await client.post(path, json=body)
+        assert response.status_code == 409 and response.json()["message"] == "configuration_replace_unconfirmed"
+        launch.assert_not_called()
+        assert (await client.post(path, json={**body, "replace": True})).status_code == 202
+        launch.assert_called_once()
+    # An entry with no text has nothing to lose, so no confirmation is needed.
+    store.put_entry(
+        selected,
+        node.id,
+        StartupEntry(device_type="cisco_asa", content="  \n", enabled=False),
+        revision=store.read().revision,
+    )
+    with patch("gns3server.api.routes.controller.configurations.launch_capture", return_value={"id": "test"}):
+        assert (await client.post(path, json=body)).status_code == 202
+    assert store.read().sets[0].nodes[UUID(node.id)].content == "  \n"
 
 
 async def test_a_set_export_is_refused_when_the_set_changed_since_it_was_confirmed(client, startup_node):

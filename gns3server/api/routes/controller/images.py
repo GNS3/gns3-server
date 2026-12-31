@@ -22,6 +22,7 @@ import logging
 import os
 import tempfile
 import urllib.parse
+from datetime import UTC, datetime, timedelta
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -50,6 +51,7 @@ from gns3server.schemas.controller.images import (
     ImageCompatibilityCatalog,
     ImageCompatibilityRequest,
 )
+from gns3server.services import image_prune_token_store
 from gns3server.services.image_reconciliation import get_image_reconciliation_service
 from gns3server.utils.image_inventory import (
     ImageLockBusy,
@@ -65,6 +67,7 @@ from gns3server.utils.images import (
     default_images_directory,
     get_builtin_disks,
     read_image_info,
+    remove_checksum,
     write_image,
 )
 
@@ -175,6 +178,7 @@ async def create_qemu_image(
         os.makedirs(os.path.dirname(disk_image_path), exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".gns3-create-", suffix=".tmp", dir=os.path.dirname(disk_image_path))
         os.close(fd)
+        os.unlink(temporary)
         try:
             options = jsonable_encoder(image_data, exclude_unset=True)
             await Qemu.instance().create_disk_image(temporary, options)
@@ -197,7 +201,7 @@ async def get_images(
     image_type: Optional[schemas.ImageType] = None,
     availability: Optional[Literal["unknown", "available", "missing", "unavailable", "invalid"]] = None,
     name: Optional[str] = Query(None, description="Return only images whose filename exactly matches (case-sensitive)"),
-) -> List[models.Image]:
+) -> List[schemas.Image]:
     """
     Return all images.
 
@@ -207,7 +211,16 @@ async def get_images(
     - name: Exact, case-sensitive match on the image filename.
     """
 
-    return await images_repo.get_images(image_type, availability, name)
+    images = await images_repo.get_images(image_type, availability, name)
+    # one pass over all projects' node properties tells which files are in use
+    referenced_filenames = Controller.instance().collect_referenced_image_filenames()
+    result = []
+    for image in images:
+        image_schema = schemas.Image.model_validate(image)
+        image_schema.templates_count = len(image.templates)
+        image_schema.used_by_projects = image.filename in referenced_filenames
+        result.append(image_schema)
+    return result
 
 
 @router.post(
@@ -306,16 +319,20 @@ async def upload_image(
     return image
 
 
-@router.delete(
-    "/prune", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(has_privilege("Image.Allocate"))]
+@router.post(
+    "/prune/preview",
+    response_model=schemas.ImagePrunePreview,
+    dependencies=[Depends(has_privilege("Image.Allocate"))],
 )
-async def prune_images(
+async def prune_images_preview(
     images_repo: ImagesRepository = Depends(get_repository(ImagesRepository)),
-) -> None:
+) -> schemas.ImagePrunePreview:
     """
-    Prune images not attached to any template.
+    List the images that pruning would delete and mint the one-time token
+    required to execute the prune.
 
-    Images referenced by a node in any project (opened or closed) are kept.
+    Images attached to a template and images referenced by a node in any
+    project (opened or closed) are excluded.
 
     Required privilege: Image.Allocate
     """
@@ -324,8 +341,76 @@ async def prune_images(
     # a single pass over all projects' node properties protects every
     # referenced file name at once
     referenced_filenames = Controller.instance().collect_referenced_image_filenames()
-    await images_repo.prune_images(
+    candidates = await images_repo.get_prunable_images(
         list(skip_images) + list(referenced_filenames), is_in_use=Controller.instance().find_projects_using_image
+    )
+    # bind the confirmation to exact contents, not row ids alone: a reused
+    # id or a replaced file must never ride on a stale token
+    prune_token = image_prune_token_store.mint(
+        [(candidate.image_id, candidate.checksum, candidate.file_fingerprint) for candidate in candidates]
+    )
+    return schemas.ImagePrunePreview(
+        images=[
+            schemas.ImagePruneCandidate(
+                filename=candidate.filename, path=candidate.path, image_size=candidate.image_size
+            )
+            for candidate in candidates
+        ],
+        prune_token=prune_token,
+        expires_at=datetime.now(UTC) + timedelta(seconds=image_prune_token_store.ttl),
+    )
+
+
+@router.delete(
+    "/prune", response_model=schemas.ImagePruneResult, dependencies=[Depends(has_privilege("Image.Allocate"))]
+)
+async def prune_images(
+    prune_request: schemas.ImagePruneRequest,
+    images_repo: ImagesRepository = Depends(get_repository(ImagesRepository)),
+) -> schemas.ImagePruneResult:
+    """
+    Delete the images confirmed by a prune preview.
+
+    Requires the one-time token returned by POST /v3/images/prune/preview;
+    a missing, expired or already-used token is rejected. Only the images
+    from the confirmed preview are considered, and each one is re-checked
+    before deletion: an image that gained a template or a project
+    reference — or whose contents changed — in the meantime is skipped,
+    not deleted. Deleted images are propagated to the connected remote
+    computes holding a copy.
+
+    Required privilege: Image.Allocate
+    """
+
+    confirmed = image_prune_token_store.consume(prune_request.prune_token)
+    if confirmed is None:
+        raise ControllerError(
+            "Invalid, expired or already-used prune token. "
+            "Call POST /v3/images/prune/preview to review the candidates and get a new token"
+        )
+    skip_images = get_builtin_disks()
+    referenced_filenames = Controller.instance().collect_referenced_image_filenames()
+    report = await images_repo.prune_images(
+        list(skip_images) + list(referenced_filenames),
+        is_in_use=Controller.instance().find_projects_using_image,
+        allowed_records=confirmed.image_records,
+    )
+    for candidate in report.deleted:
+        # per-image audit line, matching the single-delete and template-prune paths
+        log.info(f"Image '{candidate.path}' ({candidate.image_type}) has been deleted")
+        try:
+            await Controller.instance().propagate_image_deletion(candidate.image_type, candidate.path)
+        except Exception as e:  # propagation must never fail the prune
+            log.warning("Could not propagate prune of image '%s' to computes: %s", candidate.path, e)
+    return schemas.ImagePruneResult(
+        deleted=[
+            schemas.ImagePruneCandidate(
+                filename=candidate.filename, path=candidate.path, image_size=candidate.image_size
+            )
+            for candidate in report.deleted
+        ],
+        skipped=report.skipped,
+        bytes_freed=report.bytes_freed,
     )
 
 
@@ -387,7 +472,7 @@ async def install_images(
 async def get_image(
     image_path: str,
     images_repo: ImagesRepository = Depends(get_repository(ImagesRepository)),
-) -> models.Image:
+) -> schemas.Image:
     """
     Return an image.
 
@@ -395,10 +480,18 @@ async def get_image(
     """
 
     image_path = urllib.parse.unquote(image_path)
-    image = await images_repo.get_image(image_path)
+    try:
+        image = await images_repo.get_image(image_path)
+    except MultipleResultsFound:
+        raise ControllerBadRequestError(
+            f"Image '{image_path}' matches multiple images. Please include the absolute path of the image"
+        )
     if not image:
         raise ControllerNotFoundError(f"Image '{image_path}' not found")
-    return image
+    image_schema = schemas.Image.model_validate(image)
+    image_schema.templates_count = len(await images_repo.get_image_templates(image.image_id))
+    image_schema.used_by_projects = bool(Controller.instance().find_projects_using_image(image.filename))
+    return image_schema
 
 
 @router.delete(
@@ -412,6 +505,12 @@ async def delete_image(
 ) -> None:
     """
     Delete an image.
+
+    The deletion is propagated to the connected remote computes holding a
+    copy of the image: the controller + local image list is the authority.
+    Computes that are unreachable catch up at connect time. The propagation
+    is a controller-level action applying the fleet-wide image list: it is
+    not re-checked against the caller's privileges on each target compute.
 
     Required privilege: Image.Allocate
     """
@@ -438,6 +537,7 @@ async def delete_image(
         raise ControllerError(f"Image '{image_path}' is used by one or more projects: {', '.join(project_names)}")
 
     path = image.path
+    image_type = image.image_type
     revision = (image.image_id, image.checksum, image.file_fingerprint)
     async with image_lock(path):
         image = await images_repo.get_image(path, refresh=True)
@@ -454,5 +554,16 @@ async def delete_image(
             pass
         except OSError as e:
             raise ControllerError(f"Could not delete image file '{image.path}': {e}") from e
+        # do not leave the cached checksum sidecar behind: a different file
+        # re-uploaded under the same name must not inherit the old digest
+        try:
+            remove_checksum(path)
+        except OSError as e:
+            log.warning("Could not remove checksum sidecar of '%s': %s", path, e)
         if not await images_repo.delete_image_exact(image.image_id):
             raise ControllerError(f"Image '{image_path}' could not be deleted")
+        log.info(f"Image '{path}' ({image_type}) has been deleted")
+    try:
+        await Controller.instance().propagate_image_deletion(image_type, path)
+    except Exception as e:  # propagation must never fail the local deletion
+        log.warning("Could not propagate deletion of image '%s' to computes: %s", path, e)

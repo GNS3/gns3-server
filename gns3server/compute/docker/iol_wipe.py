@@ -49,7 +49,12 @@ class DockerIOLWipe:
     def validate_volumes(self):
         # The runner, socket bind and host NVRAM path require these exact roots.
         if (
-            self.node.extra_configs
+            any(
+                target == volume or target.startswith(volume.rstrip("/") + "/")
+                for target in self.extra_config_targets()
+                for volume in self.volumes
+                if isinstance(volume, str)
+            )
             or any(
                 not isinstance(volume, str)
                 or volume in ("/", self.node._unix_socket_dir)
@@ -72,9 +77,16 @@ class DockerIOLWipe:
         ):
             raise ConfigurationError("configuration_mount_shadowed")
 
+    def extra_config_targets(self):
+        """Where the node's declared extra files are mounted; they are rewritten from the node whenever it is created."""
+        return [entry["target"] if isinstance(entry, dict) else entry.target for entry in self.node.extra_configs or ()]
+
     def validate_mounts(self, info):
         root = Path(self.node.working_dir).absolute()
         allowed = {volume: (str(root / volume.lstrip("/")), True) for volume in self.volumes}
+        allowed.update(
+            {target: (str(root / "configs" / target.lstrip("/")), False) for target in self.extra_config_targets()}
+        )
         allowed["/gns3"] = (str(Path(self.node.manager.resources_path()).absolute()), False)
         if getattr(self.node, "_unix_socket_nio", False):
             socket_root = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()

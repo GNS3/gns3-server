@@ -14,7 +14,7 @@
     "maintainer": "Aruba",
     "maintainer_email": "mitchell.pompe@hpe.com",
     "usage": "The device must receive an user-data.iso image, which can be mounted to the CD/DVD-ROM and retrieved from Aruba Central. https://help.central.arubanetworks.com/latest/documentation/online_help/content/gateways/vgw/vgw_man-esxi-gen-ud.htm . By default the VGW can be used with VNC, but once provisioned the command '#serial console redirect enable' will enable telnet usage for GNS3.",
-    "symbol": ":/symbols/classic/gateway.svg",
+    "symbol": ":/symbols/interconnect.svg",
     "first_port_name": "mgmt",
     "port_name_format": "GE0/0/{0}",
     "qemu": {

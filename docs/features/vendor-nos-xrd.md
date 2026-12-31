@@ -25,7 +25,10 @@ wrapper chain (`/gns3/init.sh → su → run-cmd.sh → /usr/sbin/init`) crashes
 XRd's glibc loader with `Fatal glibc error: dl-call-libc-early-init.c:37
 (sym != NULL)` (SIGABRT loop). With `GNS3_SKIP_INIT=1` the container runs
 its native entrypoint directly and boots cleanly — same arrangement as
-SR Linux.
+SR Linux. The template must also declare `privileged: true`: privilege is
+resolved solely from that explicit field, and a SKIP_INIT container without
+it runs on the middle capability tier where mount(2) is seccomp-blocked —
+too little for systemd to boot.
 
 ## Architecture
 
@@ -58,10 +61,16 @@ graph TB
 
 ## Mechanisms added (all generic, XRd is just the first consumer)
 
+Every knob below is honored by **vendor-class** nodes (classification key:
+`console_type: "docker_exec"`; see the applicability matrix in
+[docker-exec-console.md](./docker-exec-console.md)) — `GNS3_SYSCTLS` and the
+`GNS3_MASK_*` entries stay available to every class.
+
 | Mechanism | Interface | Effect | Where |
 |-----------|-----------|--------|-------|
 | shm size | `GNS3_SHM_SIZE=1024` (MB) in `environment` | native `HostConfig.ShmSize` at create time — works with or without init.sh | `docker_vm.py` `create()` |
 | host devices | `GNS3_DEVICES=/dev/fuse` (`docker run --device` syntax, space-separated) | native `HostConfig.Devices` | `docker_vm.py` `_format_devices()` |
+| namespaced sysctls | `GNS3_SYSCTLS=net.ipv4.ip_forward=1,net.ipv6.conf.all.forwarding=1` (comma/semicolon `key=value` list) | native `HostConfig.Sysctls` — the runtime applies them host-side when the netns is created, so they land even where the container cannot write `/proc/sys` (read-only mount; LSMs block the write regardless of capabilities). No privileged flag, works on every capability tier. First consumer: the FRR appliance | `docker_vm.py` `create()` |
 | config injection | `extra_configs: [{target, content}]` (template/node/appliance schema field) | content written under the node dir, bind-mounted **read-only** at `target` — seeds NOS startup configs without rebuilding the image | `docker_vm.py` `_mount_binds()`; persisted in `docker_templates.extra_configs` (Alembic migration) |
 | udev masking | `GNS3_MASK_UDEV=1` | `/dev/null` over the 5 udev systemd units **and** `/bin|/sbin|/usr/bin/udevadm` | `docker_vm.py` `create()` |
 | generic unit mask | `GNS3_MASK_SYSTEMD=u1,u2` | `/dev/null` over arbitrary `/etc/systemd/system/<unit>` | `docker_vm.py` `create()` |
@@ -93,6 +102,7 @@ Note: "journal corrupted" messages with varying machine-IDs come from the
 | Field | Value |
 |-------|-------|
 | `image` | official `ios-xr/xrd-control-plane:<ver>` — no wrapper image needed |
+| `privileged` | `true` — systemd needs mount(2), seccomp-blocked below the privileged tier |
 | `console_type` | `docker_exec` |
 | `extra_volumes` | `["/xr-storage", "/xr-storage-shadow"]` |
 | `extra_configs` | `{target: /firstboot.cfg, content: <XR CLI first-boot config>}` |
@@ -173,7 +183,8 @@ sequenceDiagram
 
 | Symptom | Cause / fix |
 |---|---|
-| Node exits 139, `Fatal glibc error ... sym != NULL` in logs | init.sh wrapper path — set `GNS3_SKIP_INIT=1` **and** `console_type: docker_exec` (the flag is only honoured on the vendor class) |
+| Node exits 139, `Fatal glibc error ... sym != NULL` in logs | init.sh wrapper path — set `GNS3_SKIP_INIT=1` **and** `console_type: docker_exec` (the flag is only honoured on the vendor class), plus `privileged: true` on the template |
+| SKIP_INIT node fails to boot with mount-related errors, server log warns the template does not declare `privileged` | privilege rides solely on the explicit `privileged: true` template field — add it (systemd cannot boot on the middle capability tier, mount(2) is seccomp-blocked) |
 | `XR_FIRST_BOOT_CONFIG ... File not found` | env path and `extra_configs` target disagree (e.g. `/firstboot.cfg` vs `/first_boot.cfg`), or entry missing |
 | Console stuck at `Username:` with no credentials | image has no default user; provide a first-boot config creating one, then **recreate** the node (first-boot only runs on empty config storage) |
 | `Invalid interface entries ... XR_MGMT_INTERFACES` | use `xr_name=Mg0/RP0/CPU0/0` |
@@ -212,6 +223,8 @@ sequenceDiagram
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.8 | 2026-12-25 | Privilege is resolved solely from the explicit `privileged` template field — `GNS3_SKIP_INIT` no longer implies it. The XRd recipe therefore requires `privileged: true`: without it the container lands on the middle capability tier (mount(2) seccomp-blocked) and systemd cannot boot. The auxiliary console is denied on privileged containers unless the `[Docker] allow_aux_console_on_privileged_containers` server setting is enabled. |
+| 1.7 | 2026-12-13 | Generic env knob `GNS3_SYSCTLS` (comma/semicolon `key=value` list) applied as native `HostConfig.Sysctls` at create time: namespaced sysctls (FRR's `net.ipv4.ip_forward`) are set host-side when the netns is created, so routing works where the container cannot write `/proc/sys` — without the privileged flag, on every capability tier. |
 | 1.6 | 2026-08-21 | SKIP_INIT volume persistence rebuilt: host-side seeding at create time (`docker create` + `docker cp`) and direct bind mounts at the real in-container paths replace the post-start `docker exec` bridge, which raced the NOS reading its startup config (visible on SR Linux: factory boot after a server restart + project reload; XRd was immune only because systemd touches `/xr-storage` tens of seconds in). No behaviour change for XRd beyond the race removal. |
 | 1.5 | 2026-08-20 | Appliance env gains `GNS3_CONSOLE_RESIZE=0`: client-driven console resizes are ignored so the shared exec PTY stays at the tall no-paging geometry for concurrent netmiko/copilot sessions (browsers included). |
 | 1.4 | 2026-08-15 | Code-review hardening: stop-query HTTP timeout scales with `GNS3_STOP_TIMEOUT` (values >300 s no longer abort); overlapping mask/config bind targets deduplicated (Docker "Duplicate mount point"); `ExtraConfig.target` validated at save time and directory forms rejected; host-readiness check no longer aborts on one unreadable `/proc/sys` key; base env parser strips trailing commas; vendor env knobs re-parsed on create (PUT environment takes effect); graceful stop limited to explicit user stop (delete/update/close keep the immediate kill); extra_configs under a persisted volume warns. |

@@ -38,6 +38,7 @@ The class is adapted from the upstream gns3fy project
 service. Modifications must be tested with BOTH gns3-copilot AND MCP.
 """
 
+import logging
 import time
 from typing import Any
 
@@ -45,6 +46,8 @@ import jwt
 import requests
 import urllib3
 from requests import HTTPError
+
+logger = logging.getLogger(__name__)
 
 
 class Gns3Connector:
@@ -199,7 +202,7 @@ class Gns3Connector:
         """
         Refresh the JWT token (for now, just re-authenticate)
         """
-        print("Refreshing v3 API token...")
+        logger.debug("Refreshing v3 API token")
         self._authenticate_v3()
 
     def http_call(
@@ -211,9 +214,19 @@ class Gns3Connector:
         headers: dict[str, str] | None = None,
         verify: bool = False,
         params: dict[str, Any] | None = None,
+        timeout: float | None = 30.0,
     ) -> requests.Response:
         """
         Executes HTTP operations and handles GNS3-specific error logic.
+
+        timeout is the requests socket timeout (connect + read) in
+        seconds. The 30s default fits plain request/response calls;
+        lifecycle endpoints (node/project start/stop/suspend/open/close)
+        block server-side until the transition completes, so they pass
+        None — wait with no client clock and let the server answer when
+        it is done, exactly like the web UI does (upstream issue #3315).
+        A dead server still surfaces immediately: the OS closes the
+        socket and the read returns EOF.
         """
 
         # Handle JWT authentication
@@ -228,7 +241,7 @@ class Gns3Connector:
             "headers": headers,
             "params": params,
             "verify": verify,
-            "timeout": 30.0,  # Main request timeout (auth call uses 10s)
+            "timeout": timeout,  # auth call uses its own 10s
         }
         if data is not None:
             kwargs["data"] = data

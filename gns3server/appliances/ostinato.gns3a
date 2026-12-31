@@ -14,7 +14,7 @@
     "availability": "service-contract",
     "maintainer": "Srivats P",
     "maintainer_email": "support@ostinato.org",
-    "symbol": ":/symbols/affinity/circle/gray/cog.svg",
+    "symbol": ":/symbols/cog.svg",
     "first_port_name": "eth0/mgmt",
     "port_name_format": "eth{port1}",
     "linked_clone": true,

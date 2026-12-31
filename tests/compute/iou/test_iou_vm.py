@@ -696,12 +696,60 @@ async def test_invalid_iou_file(vm, iourc_file):
         await vm._check_iou_license()
 
 
-def test_iourc_content(vm):
+def test_iourc_content(vm, tmp_path, monkeypatch):
 
-    vm.iourc_content = "test"
+    home = tmp_path / "home"
+    home.mkdir()
+    home_iourc = home / ".iourc"
+    home_iourc.write_text("existing license", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
 
-    with open(os.path.join(vm.temporary_directory, "iourc")) as f:
-        assert f.read() == "test"
+    vm.iourc_content = "first license"
+    vm.iourc_content = "updated license \nhost=424242"
+    with open(os.path.join(vm.temporary_directory, "iourc"), "rb") as f:
+        assert f.read() == b"updated license \nhost=424242"
+    assert vm.iourc_content == "updated license \nhost=424242"
+    assert home_iourc.read_text(encoding="utf-8") == "existing license"
+
+
+@pytest.mark.parametrize("empty_content", ["", None])
+@pytest.mark.parametrize("existing", [False, True])
+def test_iourc_content_clear(vm, tmp_path, monkeypatch, empty_content, existing):
+
+    home = tmp_path / "home"
+    home.mkdir()
+    home_iourc = home / ".iourc"
+    home_iourc.write_text("existing license", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    if existing:
+        vm.iourc_content = "temporary license"
+
+    vm.iourc_content = empty_content
+    assert not os.path.exists(os.path.join(vm.temporary_directory, "iourc"))
+    assert vm.iourc_content is None
+    assert home_iourc.read_text(encoding="utf-8") == "existing license"
+
+
+def test_iourc_content_write_error(vm):
+    os.mkdir(os.path.join(vm.temporary_directory, "iourc"))
+
+    with pytest.raises(IOUError, match="Could not write the iourc file"):
+        vm.iourc_content = "license"
+
+
+def test_iourc_content_remove_error(vm, monkeypatch):
+    vm.iourc_content = "license"
+
+    def fail_remove(path):
+        raise PermissionError("access denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "remove", fail_remove)
+        with pytest.raises(IOUError, match=r"Could not remove the iourc file.*access denied"):
+            vm.iourc_content = ""
+    assert vm.iourc_content == "license"
 
 
 def test_iourc_content_fix_carriage_return(vm):

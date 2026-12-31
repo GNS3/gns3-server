@@ -37,6 +37,9 @@ from fastapi import HTTPException, status
 from gns3server.agent.web_wireshark.manager import WebWiresharkManager
 
 from ..config import Config
+from ..services.configurations.sets.selections import remove_node_configuration
+from ..services.configurations.shared.errors import ConfigurationError
+from ..services.configurations.shared.safe_io import run_file_io
 from ..utils.application_id import get_next_application_id, is_iol_runner_environment
 from ..utils.asyncio import aiozipstream, locking, wait_run_in_executor
 from ..utils.asyncio.pool import Pool
@@ -44,7 +47,12 @@ from ..utils.hostname import template_name_to_node_name
 from ..utils.packet_filter_validation import validate_bpf_syntax
 from ..utils.path import check_path_allowed, get_default_project_directory
 from .compute import ComputeError
-from .controller_error import ControllerError, ControllerForbiddenError, ControllerNotFoundError
+from .controller_error import (
+    ControllerBadRequestError,
+    ControllerError,
+    ControllerForbiddenError,
+    ControllerNotFoundError,
+)
 from .drawing import Drawing
 from .export_project import export_project
 from .import_project import import_project, regenerate_topology_ids, update_snapshots
@@ -57,6 +65,15 @@ from .topology import load_topology, project_to_topology
 from .udp_link import _VXLAN_ATTEMPTS, UDPLink
 
 log = logging.getLogger(__name__)
+
+
+def check_project_name(name):
+    """
+    The name is used as the name of the .gns3 file: a slash would write it in another directory
+    """
+
+    if "/" in name:
+        raise ControllerBadRequestError(f"The project name '{name}' cannot contain '/'")
 
 
 def open_required(func):
@@ -148,6 +165,8 @@ class Project:
 
         self._controller = controller
         assert name is not None
+        if filename is None:
+            check_project_name(name)
         self._name = name
         self._auto_start = auto_start
         self._auto_close = auto_close
@@ -267,11 +286,11 @@ class Project:
             self.emit_controller_notification("project.updated", self.asdict())
             self.dump()
 
-            # Only notify computes if variables actually changed and have content
-            # None and empty list are semantically equivalent (no variables) and don't affect running nodes
-            if "variables" in kwargs and kwargs["variables"]:
+            # Only notify computes if the variables changed. None and an empty list are
+            # equivalent, so clearing the last variable is sent as an explicit empty list.
+            if "variables" in kwargs and (old_json.get("variables") or []) != (self.variables or []):
                 for compute in list(self._project_created_on_compute):
-                    await compute.put(f"/projects/{self._id}", {"variables": self.variables})
+                    await compute.put(f"/projects/{self._id}", {"variables": self.variables or []})
 
     def reset(self):
         """
@@ -599,6 +618,8 @@ class Project:
 
     @name.setter
     def name(self, val):
+        if val != self._name:
+            check_project_name(val)
         old_filename = self._filename
         self._name = val
         self._filename = val + ".gns3"
@@ -920,6 +941,11 @@ class Project:
         self.remove_allocated_node_name(node.name)
         del self._nodes[node.id]
         await node.destroy()
+        # Its saved startup configuration must not outlive it (a later export or copy would carry it along).
+        try:
+            await run_file_io(remove_node_configuration, self, node.id)
+        except ConfigurationError:
+            log.warning("Could not remove the startup configuration of deleted node %s", node.id, exc_info=True)
         # refresh the compute IDs list
         self._computes = [n.compute.id for n in self.nodes.values()]
         self.dump()
@@ -1045,7 +1071,7 @@ class Project:
             if not bpf:
                 log.warning("Dropping marker %s on link %s: missing bpf", name, link_data.get("link_id"))
                 continue
-            result = validate_bpf_syntax(bpf)
+            result = await asyncio.to_thread(validate_bpf_syntax, bpf)
             if not result.get("valid"):
                 log.warning(
                     "Dropping marker %s on link %s: invalid BPF (%s)",
@@ -1117,7 +1143,7 @@ class Project:
             if not bpf:
                 log.warning("Dropping marker %s on link %s: missing bpf", name, link_data.get("link_id"))
                 continue
-            result = validate_bpf_syntax(bpf)
+            result = await asyncio.to_thread(validate_bpf_syntax, bpf)
             if not result.get("valid"):
                 log.warning(
                     "Dropping marker %s on link %s: invalid BPF (%s)",
@@ -1469,7 +1495,7 @@ class Project:
         """
         return self._marker_definitions
 
-    def _validate_marker_definition_bpf(self, name, bpf):
+    async def _validate_marker_definition_bpf(self, name, bpf):
         """
         Validate a marker definition's BPF once, here, so the fan-out to every
         link (``_apply_def_to_all_links`` → ``inherit_marker`` → ``start_marker``)
@@ -1478,7 +1504,7 @@ class Project:
         ``tcpdump -d`` subprocess runs per link for the same expression. A
         private per-link marker still validates in ``start_marker``/``update_marker``.
         """
-        result = validate_bpf_syntax(bpf)
+        result = await asyncio.to_thread(validate_bpf_syntax, bpf)
         if not result.get("valid"):
             raise ControllerError(f"Marker definition '{name}': invalid BPF — {result.get('error', 'unknown error')}")
 
@@ -1515,7 +1541,7 @@ class Project:
         if name in self._marker_definitions:
             raise ControllerError(f"Marker definition '{name}' already exists in this project")
 
-        self._validate_marker_definition_bpf(name, bpf)
+        await self._validate_marker_definition_bpf(name, bpf)
         self._validate_marker_definition_direction(name, direction)
         self._marker_definitions[name] = {
             "bpf": bpf,
@@ -1532,7 +1558,7 @@ class Project:
 
     @frozen_guard("changing the marker definitions")
     async def update_marker_definition(
-        self, name, bpf=None, tag=None, direction=_UNSET, color=None, highlight_duration=None, data_link_type=_UNSET
+        self, name, bpf=None, tag=_UNSET, direction=_UNSET, color=None, highlight_duration=None, data_link_type=_UNSET
     ):
         """
         Update a marker definition and sync every inherited copy on every link.
@@ -1541,18 +1567,22 @@ class Project:
         if name not in self._marker_definitions:
             raise ControllerNotFoundError(f"Marker definition '{name}' not found in this project")
 
+        # Validate everything before changing anything: a rejected update must leave the definition as it was
+        if bpf is not None:
+            await self._validate_marker_definition_bpf(name, bpf)
+        if direction is not _UNSET:
+            self._validate_marker_definition_direction(name, direction)
+
         d = self._marker_definitions[name]
         if bpf is not None:
-            self._validate_marker_definition_bpf(name, bpf)
             d["bpf"] = bpf
-        if tag is not None:
+        if tag is not _UNSET:
             d["tag"] = tag
         if color is not None:
             d["color"] = color
         if highlight_duration is not None:
             d["highlight_duration"] = highlight_duration
         if direction is not _UNSET:
-            self._validate_marker_definition_direction(name, direction)
             d["direction"] = direction  # None = clear back to both directions
         if data_link_type is not _UNSET:
             d["data_link_type"] = data_link_type
@@ -2084,7 +2114,7 @@ class Project:
             if not os.path.exists(path):
                 return []
             try:
-                project_data = load_topology(path)
+                project_data = load_topology(path, allow_unsupported_nodes=True)
             except (ValueError, OSError) as e:
                 log.warning(f"Could not read topology file for project '{self._name}': {e}")
                 return []
@@ -2167,12 +2197,14 @@ class Project:
         if self._status == "opened":
             return
 
+        path = self._topology_file()
+        project_data = load_topology(path) if os.path.exists(path) else None
+
         self.reset()
         self._loading = True
         self._status = "opened"
 
-        path = self._topology_file()
-        if not os.path.exists(path):
+        if project_data is None:
             self._loading = False
             return
         try:
@@ -2180,8 +2212,6 @@ class Project:
         except OSError:
             pass
         try:
-            project_data = load_topology(path)
-
             # load meta of project
             keys_to_load = [
                 "auto_start",
@@ -2216,7 +2246,7 @@ class Project:
                     if not bpf:
                         log.warning("Dropping marker definition '%s' on load: missing bpf", def_name)
                         continue
-                    result = validate_bpf_syntax(bpf)
+                    result = await asyncio.to_thread(validate_bpf_syntax, bpf)
                     if not result.get("valid"):
                         log.warning(
                             "Dropping marker definition '%s' on load: invalid BPF (%s)", def_name, result.get("error")
@@ -2440,6 +2470,7 @@ class Project:
             every recipient, instead of exporting again per recipient.
         """
 
+        check_project_name(name or self._name)
         if self._distribution_master_id:
             raise ControllerForbiddenError(
                 "A distributed copy cannot be duplicated: ask the template owner for a new copy instead"
@@ -2518,7 +2549,6 @@ class Project:
                 os.path.dirname(path),
                 keep_compute_ids=True,
                 include_snapshots=True,
-                allow_all_nodes=True,
             )
             log.info(f"Exporting project to '{path}'")
             async with aiofiles.open(path, "wb") as f:

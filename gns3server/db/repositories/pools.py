@@ -178,9 +178,14 @@ class ResourcePoolsRepository(BaseRepository):
         # Get all resources in the pool first
         resources = await self.get_pool_resources(resource_pool_id)
 
-        # Delete all resource records
+        # Delete the resource records that are in no other pool, and only this pool's memberships of the others
         for resource in resources:
-            await self.delete_resource(resource.resource_id)
+            memberships = await self.get_resource_memberships(resource.resource_id)
+            if all(pool.resource_pool_id == resource_pool_id for pool in memberships):
+                await self.delete_resource(resource.resource_id)
+        await self._db_session.execute(
+            delete(resource_pool_map).where(resource_pool_map.c.resource_pool_id == resource_pool_id)
+        )
 
         # Now delete the resource pool
         query = delete(models.ResourcePool).where(models.ResourcePool.resource_pool_id == resource_pool_id)

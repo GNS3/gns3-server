@@ -14,6 +14,7 @@
     "maintainer_email": "developers@gns3.net",
     "usage": "There is no default configuration present. Virtual Switch and Interfaces may take several minutes to be usable after appliance boot.\n\nOnly has basic Layer 2 switching features. Will need to enable advance features and reboot to gain access to things like BGP, etc... \n\nconfigure terminal \nlicense boot level network-advantage addon dna-advantage \nend \nwrite memory \nreload",
     "netmiko_device_type": "cisco_ios_telnet",
+    "config_platform": "cisco_ios",
     "settings": [
         {
             "name": "default",

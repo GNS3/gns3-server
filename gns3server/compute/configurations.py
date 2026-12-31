@@ -28,7 +28,6 @@ from gns3server.schemas.configurations import (
     ExportResult,
     Source,
     compatible_device_type,
-    docker_network_file,
 )
 from gns3server.services.configurations.boot_media.staging import stage_media, wipe_paths
 from gns3server.services.configurations.console.platforms import get_platform
@@ -226,8 +225,13 @@ class ConfigurationService:
         platform = get_platform(options.device_type)
         return (ExportFile(filename=platform.filename, content=content),)
 
-    async def preflight_wipe(self):
-        """Refuse, changing nothing, a node whose storage a wipe could not reset. The node may be running."""
+    async def preflight_wipe(self, device_type=None):
+        """Refuse, changing nothing, a node whose storage a wipe could not reset. The node may be running.
+
+        ``device_type`` names the entry the next start would restore, if any.
+        """
+        if device_type == "frr":
+            require_frr_restorable(self.node)
         try:
             if self.engine == Engine.docker and self.native:
                 await DockerIOLWipe(self.node).inspect()
@@ -323,7 +327,7 @@ class ConfigurationService:
     async def _prepare_files(self, options):
         """Write native files before boot."""
         if self.native:
-            if options.device_type != "cisco_ios_telnet":
+            if options.device_type != "cisco_ios":
                 raise ConfigurationError("configuration_apply_unsupported")
             if self.node.status != "stopped":
                 raise ConfigurationError("stop_required")
@@ -591,7 +595,11 @@ class ConfigurationService:
             return (ExportFile(filename="etc/network/interfaces", content=content),)
         if not 1 <= len(entries) <= 64:
             raise ConfigurationError("no_declared_files")
-        volumes = set(self.node.extra_volumes or ()) | set(self.node._volumes or ())
+        volumes = (
+            set(self.node.extra_volumes or ())
+            | set(self.node._volumes or ())
+            | set(getattr(self.node, "host_bind_targets", []))
+        )
         files = []
         for entry in entries:
             target = entry.get("target") if isinstance(entry, dict) else getattr(entry, "target", None)
@@ -610,8 +618,14 @@ class ConfigurationService:
         return tuple(files)
 
 
+def extra_config_over(node, *files):
+    """Whether a declared extra file is mounted over one of these node files, which would hide what is written there."""
+    targets = {entry["target"] if isinstance(entry, dict) else entry.target for entry in node.extra_configs or ()}
+    return any(f"/{file}" in targets for file in files)
+
+
 def restore_network_file(node, content):
-    if not getattr(node, "_gns3_init", True) or node.extra_configs:
+    if not getattr(node, "_gns3_init", True) or extra_config_over(node, "etc/network/interfaces"):
         raise ConfigurationError("configuration_apply_unsupported")
     if node.status != "stopped":
         raise ConfigurationError("stop_required")
@@ -635,13 +649,21 @@ def frr_volume_persisted(node):
     )
 
 
-def restore_frr_config(node, content):
-    if not is_frr_container(node) or not getattr(node, "_gns3_init", True) or node.extra_configs:
+def require_frr_restorable(node):
+    if (
+        not is_frr_container(node)
+        or not getattr(node, "_gns3_init", True)
+        or extra_config_over(node, FRR_CONFIG, FRR_STAGED_CONFIG)
+    ):
         raise ConfigurationError("configuration_apply_unsupported")
-    if node.status != "stopped":
-        raise ConfigurationError("stop_required")
     if not frr_volume_persisted(node):
         raise ConfigurationError("configuration_frr_volume_required")
+
+
+def restore_frr_config(node, content):
+    require_frr_restorable(node)
+    if node.status != "stopped":
+        raise ConfigurationError("stop_required")
     atomic_write(node.working_dir, FRR_STAGED_CONFIG, content)
 
 
@@ -700,10 +722,8 @@ def _wipe_paths(node, engine, root):
     elif engine == "vpcs":
         paths = [root / "startup.vpc"]
     elif engine == "docker":
-        if (
-            not getattr(node, "_gns3_init", True)
-            or node.extra_configs
-            or not docker_network_file(getattr(node, "netmiko_device_type", None))
+        if not getattr(node, "_gns3_init", True) or extra_config_over(
+            node, "etc/network/interfaces", *((FRR_CONFIG,) if is_frr_container(node) else ())
         ):
             raise ConfigurationError("configuration_wipe_unsupported")
         paths = [root / "etc/network/interfaces"]

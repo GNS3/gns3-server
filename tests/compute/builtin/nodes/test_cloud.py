@@ -17,7 +17,7 @@
 
 import struct
 import uuid
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 import pytest_asyncio
@@ -409,3 +409,114 @@ async def test_bridged_tap_requires_net_admin(tmp_path, caps, legacy_allowed, br
     ):
         assert BaseManager.has_privileged_access(executable) is legacy_allowed
         assert BaseManager.has_privileged_access(executable, require_net_admin=True) is bridge_allowed
+
+
+class _FakeConsoleWebsocket:
+    """
+    Minimal stand-in for the compute-side WebSocket: receive() yields a client
+    disconnect, close() is recorded.
+    """
+
+    def __init__(self):
+        from types import SimpleNamespace
+
+        self.client = SimpleNamespace(host="127.0.0.1", port=5000)
+        self.close = AsyncMock()
+
+    async def receive(self):
+        return {"type": "websocket.disconnect"}
+
+    async def send_bytes(self, data):
+        return None
+
+
+@pytest.mark.parametrize(
+    "remote_type,expected_kind",
+    [
+        ("telnet", "telnet"),
+        ("vnc", "vnc"),
+        ("ssh", None),
+        ("spice", None),
+        ("http", None),
+        ("https", None),
+        ("none", None),
+    ],
+)
+async def test_console_target_kind_maps_unsupported_types_to_none(compute_project, manager, remote_type, expected_kind):
+    # only telnet and vnc can be proxied by the server; ssh would need credentials
+    # that do not exist for a remote device, spice is unsupported client-side, and
+    # http/https are opened by the clients directly. Anything else must map to None
+    # so the base "not supported" gates reject it.
+    cloud = Cloud("cloud1", str(uuid.uuid4()), compute_project, manager)
+    cloud._remote_console_type = remote_type
+    assert cloud._console_target_kind() == expected_kind
+
+
+async def test_console_target_host_and_port_come_from_remote_console_settings(compute_project, manager):
+    cloud = Cloud("cloud1", str(uuid.uuid4()), compute_project, manager)
+    cloud._remote_console_host = "192.168.9.5"
+    cloud._remote_console_port = 2001
+    assert cloud._console_target_host() == "192.168.9.5"
+    assert cloud._console_target_port() == 2001
+
+
+async def test_console_websocket_connects_to_remote_console(compute_project, manager, monkeypatch):
+    # the console WebSocket pump must dial the user-configured remote console
+    # host:port, not the compute's own console host
+    import asyncio
+
+    cloud = Cloud("cloud1", str(uuid.uuid4()), compute_project, manager)
+    cloud._remote_console_type = "telnet"
+    cloud._remote_console_host = "203.0.113.10"
+    cloud._remote_console_port = 2001
+    cloud.status = "started"
+
+    connected = {}
+    telnet_reader = MagicMock()
+    telnet_reader.at_eof.return_value = True
+    telnet_writer = MagicMock()
+
+    async def wait_closed():
+        return None
+
+    telnet_writer.wait_closed = wait_closed
+
+    async def fake_open_connection(host, port, *args, **kwargs):
+        connected["host"] = host
+        connected["port"] = port
+        return telnet_reader, telnet_writer
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    websocket = _FakeConsoleWebsocket()
+    await cloud.start_websocket_console(websocket)
+
+    assert connected == {"host": "203.0.113.10", "port": 2001}
+    websocket.close.assert_not_awaited()
+
+
+async def test_console_websocket_closes_when_remote_host_is_empty(compute_project, manager, monkeypatch):
+    # an empty remote console host would resolve to the compute's own loopback
+    # (getaddrinfo semantics): it must be refused with an explicit close instead
+    import asyncio
+
+    cloud = Cloud("cloud1", str(uuid.uuid4()), compute_project, manager)
+    cloud._remote_console_type = "telnet"
+    cloud.status = "started"
+    open_connection = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+
+    websocket = _FakeConsoleWebsocket()
+    await cloud.start_websocket_console(websocket)
+
+    websocket.close.assert_awaited_once_with(code=1000)
+    open_connection.assert_not_called()
+
+
+async def test_console_websocket_rejects_unsupported_remote_console_types(compute_project, manager):
+    for remote_type in ("ssh", "spice", "http", "https", "none"):
+        cloud = Cloud("cloud1", str(uuid.uuid4()), compute_project, manager)
+        cloud._remote_console_type = remote_type
+        cloud.status = "started"
+        websocket = _FakeConsoleWebsocket()
+        await cloud.start_websocket_console(websocket)
+        websocket.close.assert_awaited_once_with(code=1000)

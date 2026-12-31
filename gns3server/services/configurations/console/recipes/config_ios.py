@@ -83,7 +83,7 @@ class IOSInitialConfiguration:
 
 
 PLATFORM = ConsolePlatform(
-    "cisco_ios_telnet",
+    "cisco_ios",
     ("terminal length 0", "terminal width 511"),
     ConfigurationFormat(
         r"^[ \t]*Current configuration : \d+ bytes[ \t]*$",

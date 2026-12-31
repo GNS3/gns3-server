@@ -37,7 +37,8 @@ from gns3server.db.repositories.images import ImagesRepository
 from gns3server.db.repositories.rbac import RbacRepository
 from gns3server.db.repositories.templates import TemplatesRepository
 from gns3server.services.templates import TemplatesService
-from gns3server.utils.images import get_builtin_disks
+from gns3server.utils.image_inventory import image_lock
+from gns3server.utils.images import get_builtin_disks, remove_checksum
 
 from .dependencies.authentication import get_current_active_user
 from .dependencies.database import get_repository
@@ -119,6 +120,46 @@ async def update_template(
     return await TemplatesService(templates_repo).update_template(template_id, template_update)
 
 
+async def _prune_template_images(images_repo: ImagesRepository, controller: Controller, images: list) -> None:
+    """
+    Delete the files and catalog rows of the images released by a template
+    deletion, with the same semantics as DELETE /v3/images/{image_path}:
+    per-image lock, checksum sidecar cleanup, and propagation of the
+    deletion to the connected computes. A propagation failure never fails
+    the template deletion.
+    """
+
+    for image in images:
+        image_type = image.image_type
+        path = image.path
+        file_removed = False
+        async with image_lock(path):
+            try:
+                os.remove(path)
+                file_removed = True
+            except FileNotFoundError:
+                pass  # nothing on disk: only the stale row is removed
+            except OSError as e:
+                log.warning(f"Could not delete image file {path}: {e}")
+            if file_removed:
+                # do not leave the cached checksum sidecar behind: a different
+                # file re-uploaded under the same name must not inherit the old
+                # digest
+                try:
+                    remove_checksum(path)
+                except OSError as e:
+                    log.warning(f"Could not remove checksum sidecar of '{path}': {e}")
+            if not await images_repo.delete_image(path):
+                raise ControllerError(f"Image '{path}' could not be removed from the database")
+            if file_removed:
+                log.info(f"Image '{path}' ({image_type}) has been deleted")
+        if file_removed:
+            try:
+                await controller.propagate_image_deletion(image_type, path)
+            except Exception as e:  # propagation must never fail the template deletion
+                log.warning(f"Could not propagate deletion of image '{path}' to computes: {e}")
+
+
 @router.delete(
     "/{template_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(has_privilege("Template.Allocate"))]
 )
@@ -171,16 +212,7 @@ async def delete_template(
     await TemplatesService(templates_repo).delete_template(template_id)
     await rbac_repo.delete_all_ace_starting_with_path(f"/templates/{template_id}")
 
-    for image in images_to_prune:
-        try:
-            os.remove(image.path)
-        except OSError:
-            log.warning(f"Could not delete image file {image.path}")
-
-        log.info(f"Deleting image '{image.path}'")
-        success = await images_repo.delete_image(image.path)
-        if not success:
-            raise ControllerError(f"Image '{image.path}' could not removed from the database")
+    await _prune_template_images(images_repo, controller, images_to_prune)
 
 
 @router.get(

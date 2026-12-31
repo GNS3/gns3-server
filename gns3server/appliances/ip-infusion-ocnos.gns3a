@@ -14,7 +14,6 @@
     "maintainer": "IP Infusion",
     "maintainer_email": "IPI-TAC-Global@ipinfusion.com",
     "usage": "Download the image from the IP Infusion page after free registration, then decompress it before importing: xz -d OcNOS-SP-PLUS-x86-7.0.0-262-GA.qcow2.xz. On Windows, use 7-Zip. The console is serial over telnet. The node takes a few minutes to boot. Default login: ocnos / ocnos. eth0 is the management port (VRF management); data ports start at eth1. The VM includes a 365-day license and is licensed for non-production evaluation only under the OcNOS EULA: https://www.ipinfusion.com/eula/",
-    "symbol": ":/symbols/router.svg",
     "first_port_name": "eth0",
     "port_name_format": "eth{0}",
     "qemu": {

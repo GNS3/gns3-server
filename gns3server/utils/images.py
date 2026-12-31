@@ -76,38 +76,51 @@ def canonical_docker_image_name(image: str) -> str:
     """
     Normalize a Docker image reference for name comparisons.
 
-    Registry hosts are dropped, Docker Hub's implicit "library/" namespace and
-    the implicit ":latest" tag are made explicit, so "alpine",
-    "library/alpine:latest" and "docker.io/library/alpine" all normalize to
-    the same string. A reference pinned by digest keeps its digest and loses
-    its tag.
+    An explicit registry host stays part of the identity: quay.io/foo/bar
+    and the Docker Hub image foo/bar are different images. Docker Hub's
+    implicit "docker.io" registry, implicit "library/" namespace and the
+    implicit ":latest" tag are made explicit, so "alpine",
+    "library/alpine:latest" and "docker.io/library/alpine" all normalize
+    to the same string. A reference pinned by digest keeps its digest and
+    loses its tag.
     """
 
     reference = image.strip()
-    if "/" in reference:
-        registry, _, remainder = reference.partition("/")
-        if registry == "localhost" or "." in registry or ":" in registry:
-            # the first path element is a registry host, not a namespace
-            reference = remainder
     if "@" in reference:
         repository, _, digest = reference.rpartition("@")
         if not repository:
             return reference  # a bare digest, nothing to normalize
-        # with a digest pinned the tag does not take part in the identity
-        repository = repository.partition(":")[0]
+        # with a digest pinned the tag does not take part in the identity.
+        # A colon may also carry a registry port, which sits before the
+        # last path separator and must not be mistaken for a tag
+        name, separator, maybe_tag = repository.rpartition(":")
+        if separator and name and "/" not in maybe_tag:
+            repository = name
         return f"{_canonical_docker_repository(repository)}@{digest}"
-    repository, separator, tag = reference.rpartition(":")
-    if not separator or not repository:
+    name, separator, maybe_tag = reference.rpartition(":")
+    if not separator or not name or "/" in maybe_tag:
+        # no tag, or the colon belongs to a registry host port
         repository, tag = reference, "latest"
+    else:
+        repository, tag = name, maybe_tag
     return f"{_canonical_docker_repository(repository)}:{tag or 'latest'}"
 
 
 def _canonical_docker_repository(repository: str) -> str:
 
+    registry, separator, remainder = repository.partition("/")
+    if separator and (registry == "localhost" or "." in registry or ":" in registry):
+        # the first path element is an explicit registry host: it takes
+        # part in the image identity and is kept
+        if registry == "index.docker.io":
+            # Docker Hub's index alias points at the same images
+            return f"docker.io/{remainder}"
+        return repository
+    # no explicit registry: this is Docker Hub
     if "/" not in repository:
         # images without a namespace live in Docker Hub's "library/" namespace
-        return f"library/{repository}"
-    return repository
+        return f"docker.io/library/{repository}"
+    return f"docker.io/{repository}"
 
 
 async def list_images(image_type):

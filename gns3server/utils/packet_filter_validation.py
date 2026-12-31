@@ -46,6 +46,10 @@ _RATE_UNITS = {
 }
 _RATE_MAX_BITS = 100 * 1000**3
 
+# `tcpdump -d` compiles the expression in-process and exits immediately
+# (well under 50ms); the timeout only bounds a wedged binary.
+BPF_VALIDATION_TIMEOUT_S = 5.0
+
 
 def validate_bpf_syntax(bpf_expression: str) -> Dict[str, Any]:
     """
@@ -54,7 +58,10 @@ def validate_bpf_syntax(bpf_expression: str) -> Dict[str, Any]:
     Uses `tcpdump -d` to compile the BPF expression into filter instructions.
     This calls pcap_compile() internally (same as ubridge) but does not
     capture traffic, so it returns immediately for both valid and invalid
-    expressions.
+    expressions. The subprocess carries a timeout so a wedged tcpdump
+    cannot hang the caller: every validation site runs on the event loop
+    (project open, link creation, marker start/update) unless it wraps
+    this call in ``asyncio.to_thread``.
 
     Args:
         bpf_expression: BPF filter expression to validate
@@ -67,6 +74,7 @@ def validate_bpf_syntax(bpf_expression: str) -> Dict[str, Any]:
             ["tcpdump", "-d", bpf_expression],
             capture_output=True,
             text=True,
+            timeout=BPF_VALIDATION_TIMEOUT_S,
         )
 
         if result.returncode != 0:
@@ -91,6 +99,10 @@ def validate_bpf_syntax(bpf_expression: str) -> Dict[str, Any]:
     except FileNotFoundError:
         log.warning("tcpdump not found, skipping BPF syntax validation. Install tcpdump to enable BPF validation.")
         return {"valid": True, "error": None}
+
+    except subprocess.TimeoutExpired:
+        log.warning("BPF syntax validation timed out after %.0fs", BPF_VALIDATION_TIMEOUT_S)
+        return {"valid": False, "error": f"BPF validation timed out after {BPF_VALIDATION_TIMEOUT_S:.0f}s"}
 
     except Exception as e:
         log.error("Unexpected error during BPF validation: %s", e)

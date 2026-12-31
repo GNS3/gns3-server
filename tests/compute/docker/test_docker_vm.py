@@ -24,13 +24,18 @@ from unittest.mock import AsyncMock, MagicMock, call, mock_open, patch
 import aiohttp
 import pytest
 import pytest_asyncio
+from pydantic import ValidationError
 
 from gns3server.compute.compute_error import ComputeError
 from gns3server.compute.docker import Docker
 from gns3server.compute.docker.docker_error import DockerError, DockerHttp404Error
-from gns3server.compute.docker.docker_vm import DockerVM
+from gns3server.compute.docker.docker_vm import _SEED_EMPTY, _SEED_NOT_IN_IMAGE, _SEED_SEEDED, DockerVM
+from gns3server.compute.docker.vendor_docker_vm import VendorDockerVM
 from gns3server.compute.error import ImageMissingError
 from gns3server.compute.ubridge.ubridge_error import UbridgeNamespaceError
+from gns3server.config import Config
+from gns3server.schemas.config import DockerSettings
+from gns3server.schemas.controller.projects import Variable
 from tests.utils import AsyncioMagicMock, asyncio_patch
 
 
@@ -39,6 +44,9 @@ async def manager(port_manager):
 
     m = Docker.instance()
     m.port_manager = port_manager
+    # The daemon events feed has its own tests in test_docker.py; keep the
+    # node-level lifecycle tests from spawning the real stream task.
+    m.ensure_events_monitor = MagicMock()
     return m
 
 
@@ -53,6 +61,64 @@ async def vm(compute_project, manager):
     vm._start_interface_monitor = AsyncioMagicMock()
     vm._stop_interface_monitor = AsyncioMagicMock()
     return vm
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def mock_volume_seeding():
+    """
+    create() seeds persistent volumes with real `docker create`/`docker cp`
+    subprocess calls. Every create-path test must stay off the real Docker
+    CLI; the seeding test below consumes the yielded mock to assert on the
+    seeded volumes.
+    """
+
+    with (
+        patch.object(DockerVM, "_create_seed_container", AsyncMock(return_value="seedcid")),
+        patch.object(DockerVM, "_seed_volume_from_container", AsyncMock()) as seed_mock,
+        patch.object(DockerVM, "_remove_seed_container", AsyncMock()),
+        patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)),
+    ):
+        yield seed_mock
+
+
+# The autouse fixture above replaces the seeding helpers; tests that exercise
+# the real seeding code re-bind this capture over the mock.
+_real_create_seed_container = DockerVM._create_seed_container
+_real_seed_volume_from_container = DockerVM._seed_volume_from_container
+
+
+# --- vendor-only GNS3_* knobs are refused on standard nodes ---
+
+
+@pytest.mark.asyncio
+async def test_standard_node_refuses_vendor_only_knobs(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                environment="FOO=bar\nGNS3_DEVICES=/dev/fuse\nGNS3_SHM_SIZE=1024",
+            )
+            with pytest.raises(DockerError, match="vendor-only knobs"):
+                await vm.create()
+
+
+@pytest.mark.asyncio
+async def test_standard_node_refuses_skip_init(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", environment="GNS3_SKIP_INIT=1"
+            )
+            with pytest.raises(DockerError, match="GNS3_SKIP_INIT"):
+                await vm.create()
 
 
 def test_json(vm, compute_project):
@@ -76,6 +142,7 @@ def test_json(vm, compute_project):
         "extra_configs": [],
         "memory": 0,
         "cpus": 0,
+        "privileged": None,
         "aux": vm.aux,
         "start_command": vm.start_command,
         "environment": vm.environment,
@@ -109,16 +176,16 @@ async def test_create(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -127,7 +194,7 @@ async def test_create(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -151,16 +218,16 @@ async def test_create_with_tag(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -169,7 +236,7 @@ async def test_create_with_tag(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:16.04",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -198,13 +265,13 @@ async def test_create_vnc(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
@@ -213,7 +280,7 @@ async def test_create_vnc(compute_project, manager):
                                 "ReadOnly": True,
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -224,8 +291,8 @@ async def test_create_vnc(compute_project, manager):
                     "Image": "ubuntu:latest",
                     "Env": [
                         "container=docker",
-                        "GNS3_MAX_ETHERNET=eth0",
                         "GNS3_VOLUMES=/etc/network",
+                        "GNS3_MAX_ETHERNET=eth0",
                         "QT_GRAPHICSSYSTEM=native",
                         "DISPLAY=:42",
                     ],
@@ -268,11 +335,25 @@ async def test_create_applies_env_host_config(compute_project, manager):
         "GNS3_EVIL=should-be-dropped\n"  # GNS3_ -> never forwarded as env
         "FOO=bar"  # normal var -> forwarded
     )
-    response = {"Id": "e90e34656806", "Warnings": []}
+    # the knobs are vendor-class-only: run the HostConfig plumbing on a
+    # vendor node (XRd consumes them exactly this way)
+    response = {
+        "Id": "e90e34656806",
+        "Warnings": [],
+        "Config": {"Entrypoint": None, "Cmd": [], "Volumes": None},
+    }
 
     with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
         with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
-            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu", environment=environment)
+            vm = VendorDockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                console_type="docker_exec",
+                environment=environment,
+            )
             await vm.create()
             data = mock.call_args[1]["data"]
             host_config = data["HostConfig"]
@@ -283,6 +364,42 @@ async def test_create_applies_env_host_config(compute_project, manager):
             env = data["Env"]
             assert "FOO=bar" in env
             assert not any(e.startswith(("GNS3_SHM_SIZE=", "GNS3_DEVICES=", "GNS3_EVIL=")) for e in env), (
+                "GNS3_ user vars must not leak into the container environment"
+            )
+
+
+@pytest.mark.asyncio
+async def test_create_applies_env_sysctls(compute_project, manager):
+    """
+    GNS3_SYSCTLS entries are applied as native Docker HostConfig Sysctls at
+    create time: the runtime sets namespaced sysctls host-side when the netns
+    is created, so forwarding works even where the container cannot write
+    /proc/sys (read-only mount, LSM) and no privileged flag is needed.
+    Multiple lines merge; malformed entries are dropped; the knob is never
+    forwarded as a container env var.
+    """
+
+    environment = (
+        "GNS3_SYSCTLS=net.ipv4.ip_forward=1, net.ipv6.conf.all.forwarding=1;\n"
+        "GNS3_SYSCTLS=net.ipv4.conf.all.rp_filter=0\n"
+        "GNS3_SYSCTLS=net.ipv4.ip_forward\n"  # no '=' -> dropped
+        "GNS3_SYSCTLS=kernel.something=1\n"  # non-namespaced key passes the parser; the daemon rejects it at create
+        "GNS3_EVIL=should-be-dropped"  # normal GNS3_ drop still applies
+    )
+    response = {"Id": "e90e34656806", "Warnings": []}
+
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu", environment=environment)
+            await vm.create()
+            data = mock.call_args[1]["data"]
+            assert data["HostConfig"]["Sysctls"] == {
+                "net.ipv4.ip_forward": "1",
+                "net.ipv6.conf.all.forwarding": "1",
+                "net.ipv4.conf.all.rp_filter": "0",
+                "kernel.something": "1",
+            }
+            assert not any(e.startswith("GNS3_SYSCTLS=") for e in data["Env"]), (
                 "GNS3_ user vars must not leak into the container environment"
             )
 
@@ -333,6 +450,11 @@ async def test_create_with_extra_configs(compute_project, manager):
             assert injected[0]["ReadOnly"] is True
             with open(injected[0]["Source"]) as f:
                 assert f.read() == "username clab\n!\nend"
+            # injected files may be scripts the image's entrypoint executes
+            # in place: they must carry the exec bit
+            import stat
+
+            assert stat.S_IMODE(os.stat(injected[0]["Source"]).st_mode) == 0o755
 
 
 @pytest.mark.asyncio
@@ -429,6 +551,29 @@ async def test_create_with_project_variables(compute_project, manager):
 
 
 @pytest.mark.asyncio
+async def test_create_with_project_variable_without_value(compute_project, manager):
+    """A variable with no value (model default None, or explicit null) is passed as an empty string."""
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+
+    compute_project.variables = [
+        Variable(name="LAB"),
+        {"name": "NULL", "value": None},
+        {"name": "REF", "value": "${LAB}x"},
+    ]
+
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu")
+            await vm.create()
+            env = mock.call_args[1]["data"]["Env"]
+            assert "LAB=" in env
+            assert "NULL=" in env
+            assert "REF=x" in env
+    compute_project.variables = None
+
+
+@pytest.mark.asyncio
 async def test_create_start_cmd(compute_project, manager):
 
     response = {"Id": "e90e34656806", "Warnings": []}
@@ -445,16 +590,16 @@ async def test_create_start_cmd(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -465,7 +610,7 @@ async def test_create_start_cmd(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                 },
             )
         assert vm._cid == "e90e34656806"
@@ -486,8 +631,8 @@ async def test_create_environment(compute_project, manager):
             await vm.create()
             assert mock.call_args[1]["data"]["Env"] == [
                 "container=docker",
-                "GNS3_MAX_ETHERNET=eth0",
                 "GNS3_VOLUMES=/etc/network",
+                "GNS3_MAX_ETHERNET=eth0",
                 "YES=1",
                 "NO=0",
             ]
@@ -508,8 +653,8 @@ async def test_create_environment_with_last_new_line_character(compute_project, 
             await vm.create()
             assert mock.call_args[1]["data"]["Env"] == [
                 "container=docker",
-                "GNS3_MAX_ETHERNET=eth0",
                 "GNS3_VOLUMES=/etc/network",
+                "GNS3_MAX_ETHERNET=eth0",
                 "YES=1",
                 "NO=0",
             ]
@@ -620,16 +765,16 @@ async def test_create_with_user(compute_project, manager):
                     "StdinOnce": False,
                     "User": "root",
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -640,8 +785,8 @@ async def test_create_with_user(compute_project, manager):
                     "Image": "ubuntu:latest",
                     "Env": [
                         "container=docker",
-                        "GNS3_MAX_ETHERNET=eth0",
                         "GNS3_VOLUMES=/etc/network",
+                        "GNS3_MAX_ETHERNET=eth0",
                         "GNS3_USER=test",
                     ],
                     "Entrypoint": ["/gns3/init.sh"],
@@ -712,21 +857,21 @@ async def test_create_with_extra_volumes_duplicate_1_image(compute_project, mana
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol", "1"),
-                                "Target": "/gns3volumes/vol/1",
+                                "Target": "/vol/1",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -735,7 +880,7 @@ async def test_create_with_extra_volumes_duplicate_1_image(compute_project, mana
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol/1"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol/1", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -764,21 +909,21 @@ async def test_create_with_extra_volumes_duplicate_2_user(compute_project, manag
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol", "1"),
-                                "Target": "/gns3volumes/vol/1",
+                                "Target": "/vol/1",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -787,7 +932,7 @@ async def test_create_with_extra_volumes_duplicate_2_user(compute_project, manag
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol/1"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol/1", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -816,21 +961,21 @@ async def test_create_with_extra_volumes_duplicate_3_subdir(compute_project, man
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol"),
-                                "Target": "/gns3volumes/vol",
+                                "Target": "/vol",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -839,7 +984,7 @@ async def test_create_with_extra_volumes_duplicate_3_subdir(compute_project, man
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -868,21 +1013,21 @@ async def test_create_with_extra_volumes_duplicate_4_backslash(compute_project, 
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol"),
-                                "Target": "/gns3volumes/vol",
+                                "Target": "/vol",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -891,7 +1036,7 @@ async def test_create_with_extra_volumes_duplicate_4_backslash(compute_project, 
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -918,16 +1063,16 @@ async def test_create_with_extra_volumes_duplicate_5_subdir_issue_1595(compute_p
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc"),
-                                "Target": "/gns3volumes/etc",
+                                "Target": "/etc",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -936,7 +1081,7 @@ async def test_create_with_extra_volumes_duplicate_5_subdir_issue_1595(compute_p
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -970,16 +1115,16 @@ async def test_create_with_extra_volumes_duplicate_6_subdir_issue_1595(compute_p
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc"),
-                                "Target": "/gns3volumes/etc",
+                                "Target": "/etc",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -988,7 +1133,7 @@ async def test_create_with_extra_volumes_duplicate_6_subdir_issue_1595(compute_p
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -1021,26 +1166,26 @@ async def test_create_with_extra_volumes(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol", "1"),
-                                "Target": "/gns3volumes/vol/1",
+                                "Target": "/vol/1",
                             },
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "vol", "2"),
-                                "Target": "/gns3volumes/vol/2",
+                                "Target": "/vol/2",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -1049,12 +1194,878 @@ async def test_create_with_extra_volumes(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network:/vol/1:/vol/2"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network:/vol/1:/vol/2", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
             )
         assert vm._cid == "e90e34656806"
+
+
+# --- host path binds in extra_volumes ("host:container:rw" or "host:container:ro") ---
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_refused_when_disabled(compute_project, manager):
+
+    # Host binds are off by default: the refusal happens at node creation,
+    # before any container exists. Bind-shaped entries (a host:container
+    # pair) keep this plain refusal when the gate is off — the stricter
+    # syntax rules only apply once the feature is enabled.
+    with pytest.raises(DockerError, match="allow_host_binds"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=["/tmp/share:/data:rw"],
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert {
+                "Type": "bind",
+                "Source": "/tmp/share",
+                "Target": "/data",
+                "ReadOnly": False,
+            } in sent["HostConfig"]["Mounts"]
+            # host binds stay out of the persistence chain: /data must not
+            # appear in GNS3_VOLUMES and no /gns3volumes alias is created
+            assert not any(e.startswith("GNS3_VOLUMES=") and "/data" in e for e in sent["Env"])
+            assert not any(m["Target"].startswith("/gns3volumes/data") for m in sent["HostConfig"]["Mounts"])
+            # raw entries round-trip unchanged
+            assert vm.asdict()["extra_volumes"] == ["/tmp/share:/data:rw"]
+
+
+@pytest.mark.asyncio
+async def test_create_with_bare_host_bind_refused(compute_project, manager):
+
+    # No default mount mode: a bare "host:container" pair is refused so a
+    # stored entry always shows whether it is mounted :rw or :ro.
+    Config.instance().settings.Docker.allow_host_binds = True
+    with pytest.raises(DockerError, match="missing its mount mode"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_unsupported_option_refused(compute_project, manager):
+
+    # Docker-style option suffixes other than :rw/:ro are refused instead of
+    # being silently parsed as a container path.
+    Config.instance().settings.Docker.allow_host_binds = True
+    with pytest.raises(DockerError, match="unsupported mount option"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data:z"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_bind_shaped_entry_keeps_gate_refusal_when_disabled(compute_project, manager):
+
+    # With the gate off, bind-shaped entries keep the plain "disabled"
+    # refusal: the stricter syntax rules do not leak to servers without
+    # the feature.
+    with pytest.raises(DockerError, match="allow_host_binds"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/data:z"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_to_existing_file(compute_project, manager, tmp_path):
+
+    # A single-file bind (config files are the classic case): the source
+    # exists as a FILE, and makedirs(exist_ok=True) does NOT tolerate that —
+    # it only tolerates existing directories. The create must not touch the
+    # file and must not raise.
+    config_file = tmp_path / "myconf"
+    config_file.write_text("key=value")
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=[f"{config_file}:/etc/container.conf:ro"],
+            )
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert {
+                "Type": "bind",
+                "Source": str(config_file),
+                "Target": "/etc/container.conf",
+                "ReadOnly": True,
+            } in sent["HostConfig"]["Mounts"]
+    assert config_file.is_file()
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_creates_missing_source_directory(compute_project, manager, tmp_path):
+
+    # A bind whose host path does not exist yet is created as a DIRECTORY
+    # by the GNS3 user (so Docker never creates it as root-owned).
+    source = tmp_path / "missing" / "share"
+    assert not source.exists()
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=[f"{source}:/data:rw"],
+            )
+            await vm.create()
+    assert source.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_read_only(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=["/tmp/share:/data:ro"],
+            )
+            await vm.create()
+            mounts = mock.call_args.kwargs["data"]["HostConfig"]["Mounts"]
+            assert {"Type": "bind", "Source": "/tmp/share", "Target": "/data", "ReadOnly": True} in mounts
+            assert vm.host_bind_targets == ["/data"]
+
+
+@pytest.mark.asyncio
+async def test_extra_volume_colonful_container_path_refused(compute_project, manager):
+
+    # A single path carrying a colon ("/data:ro") is refused regardless of
+    # the allow_host_binds gate: it is not a valid container path (nothing
+    # sensible persists at a path with a colon) and not a bind either (no
+    # host path). The old behavior silently persisted a volume literally
+    # named "/data:ro".
+    for entry in ["/data:ro", "/data:rw", "/data:backup"]:
+        with pytest.raises(DockerError, match="':' is not allowed in a container path"):
+            DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=[entry])
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_target_reserved_paths(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    with pytest.raises(DockerError, match="/gns3"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/tmp/share:/gns3"]
+        )
+    with pytest.raises(DockerError, match="gns3volumes"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=["/tmp/share:/gns3volumes/etc/network"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_conflicts(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    # a container path and a host bind cannot cover each other
+    with pytest.raises(DockerError, match="overlaps"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=["/data", "/tmp/share:/data:rw"],
+        )
+    # two host binds cannot cover each other either
+    with pytest.raises(DockerError, match="overlaps"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=["/tmp/a:/data:rw", "/tmp/b:/data/sub:rw"],
+        )
+    # the host path must be absolute and cannot contain '..'
+    with pytest.raises(DockerError, match="must be an absolute path"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=["/tmp/../etc:/data:rw"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_with_host_bind_conflicts_with_image_volume(compute_project, manager):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    response = {
+        "Id": "e90e34656806",
+        "Warnings": [],
+        "Config": {
+            "Volumes": {"/data": None},
+        },
+    }
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=["/tmp/share:/data:rw"],
+            )
+            with pytest.raises(DockerError, match="conflicts with persisted volume"):
+                await vm.create()
+
+
+@pytest.mark.asyncio
+async def test_host_bind_refused_outside_configured_roots(compute_project, manager, monkeypatch):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", ["/srv/lab"])
+    with pytest.raises(DockerError, match="host_bind_roots"):
+        DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/etc:/data:rw"])
+
+
+@pytest.mark.asyncio
+async def test_host_bind_allowed_within_configured_roots(compute_project, manager, monkeypatch, tmp_path):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    root = str(tmp_path / "lab")
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", [root])
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            # the root itself and a descendant are both allowed
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=[f"{root}:/data:rw", f"{root}/share:/other:rw"],
+            )
+            await vm.create()
+            mounts = mock.call_args.kwargs["data"]["HostConfig"]["Mounts"]
+            assert {"Type": "bind", "Source": root, "Target": "/data", "ReadOnly": False} in mounts
+            assert {"Type": "bind", "Source": f"{root}/share", "Target": "/other", "ReadOnly": False} in mounts
+
+
+@pytest.mark.asyncio
+async def test_host_bind_roots_match_by_path_component(compute_project, manager, monkeypatch):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    # "/srv/labc" shares a string prefix with "/srv/lab" but not a path
+    # component: it must be refused
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", ["/srv/lab"])
+    with pytest.raises(DockerError, match="host_bind_roots"):
+        DockerVM(
+            "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/srv/labc:/data:rw"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_host_bind_roots_symlink_escape_refused(compute_project, manager, monkeypatch, tmp_path):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "escape").symlink_to(outside)
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", [str(root)])
+    with pytest.raises(DockerError, match="host_bind_roots"):
+        DockerVM(
+            "test",
+            str(uuid.uuid4()),
+            compute_project,
+            manager,
+            "ubuntu:latest",
+            extra_volumes=[f"{root / 'escape'}:/data:rw"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_host_bind_roots_trailing_slash_normalized(compute_project, manager, monkeypatch, tmp_path):
+
+    Config.instance().settings.Docker.allow_host_binds = True
+    root = str(tmp_path / "lab")
+    monkeypatch.setattr(Config.instance().settings.Docker, "host_bind_roots", [root + "/"])
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response):
+            vm = DockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                extra_volumes=[f"{root}/x:/data:rw"],
+            )
+            await vm.create()
+            assert vm.host_bind_targets == ["/data"]
+
+
+def test_host_bind_roots_config_validation():
+
+    settings = DockerSettings()
+    assert settings.host_bind_roots == []
+    # string value from the configuration file is split on ';'
+    assert DockerSettings(host_bind_roots="/a;/b").host_bind_roots == ["/a", "/b"]
+    # trailing slashes are normalized away, '/' is kept
+    assert DockerSettings(host_bind_roots=["/a/", "/"]).host_bind_roots == ["/a", "/"]
+    with pytest.raises(ValidationError, match="absolute path"):
+        DockerSettings(host_bind_roots=["relative/path"])
+    with pytest.raises(ValidationError, match="absolute path"):
+        DockerSettings(host_bind_roots=["/a/../b"])
+
+
+# --- privileged flag ---
+
+
+@pytest.mark.asyncio
+async def test_privileged_resolves_solely_from_explicit_field(compute_project, manager):
+
+    # privileged is judged solely from the explicit field: unset means the
+    # auto tier (unprivileged) even for containers that skip init.sh —
+    # GNS3_SKIP_INIT no longer implies privileged
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=None)
+    assert vm.privileged is None
+    assert vm.effective_privileged is False
+    vm._gns3_init = False
+    assert vm.effective_privileged is False
+    vm.privileged = True
+    assert vm.effective_privileged is True
+    vm.privileged = False
+    assert vm.effective_privileged is False
+
+
+@pytest.mark.asyncio
+async def test_create_with_privilege(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=True)
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert sent["HostConfig"]["CapAdd"] == ["ALL"]
+            assert sent["HostConfig"]["Privileged"] is True
+
+
+@pytest.mark.asyncio
+async def test_create_binds_volumes_at_real_paths(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM(
+                "test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/vol/1"]
+            )
+            await vm.create()
+            mounts = mock.call_args.kwargs["data"]["HostConfig"]["Mounts"]
+            assert {"Type": "bind", "Source": os.path.join(vm.working_dir, "vol", "1"), "Target": "/vol/1"} in mounts
+            # no /gns3volumes aliasing anywhere: volumes live at their real paths
+            assert not any(m["Target"].startswith("/gns3volumes") for m in mounts)
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_seeds_unseeded_volumes(compute_project, manager, mock_volume_seeding):
+
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/vol/1"])
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    seeded = [call.args[1] for call in mock_volume_seeding.await_args_list]
+    assert "/data" in seeded
+    assert "/vol/1" in seeded
+    # /etc/network is GNS3-generated server-side, never seeded from the image
+    assert "/etc/network" not in seeded
+    # ownership establishment happens at the first start, not at create:
+    # no helper runs here
+    helper.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_without_privilege(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=False)
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            # explicit false is the strict tier: NET_ADMIN only, no SYS_ADMIN
+            assert sent["HostConfig"]["CapAdd"] == ["NET_ADMIN"]
+            assert sent["HostConfig"]["Privileged"] is False
+
+
+@pytest.mark.asyncio
+async def test_create_auto_tier_adds_sys_admin(compute_project, manager):
+
+    response = {"Id": "e90e34656806", "Warnings": []}
+    with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
+        with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
+            # auto tier for an init.sh image: NET_ADMIN + SYS_ADMIN (some
+            # daemons raise it at startup, e.g. FRR zebra); mount(2) stays
+            # blocked by the default seccomp profile
+            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", privileged=None)
+            await vm.create()
+            sent = mock.call_args.kwargs["data"]
+            assert sent["HostConfig"]["CapAdd"] == ["NET_ADMIN", "SYS_ADMIN"]
+            assert sent["HostConfig"]["Privileged"] is False
+
+
+@pytest.mark.asyncio
+async def test_seed_container_is_created_with_a_command(compute_project, manager, mock_volume_seeding):
+
+    # Images with neither ENTRYPOINT nor CMD (e.g. ceos) are refused by
+    # "docker create" without a command. The seed container never starts,
+    # so any command satisfies the daemon.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    process = MagicMock(returncode=0)
+    process.communicate = AsyncMock(return_value=(b"seedcid\n", b""))
+    with patch.object(DockerVM, "_create_seed_container", _real_create_seed_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(return_value=process)) as mock_exec:
+            assert await vm._create_seed_container() == "seedcid"
+    assert mock_exec.await_args.args == ("docker", "create", "ubuntu:latest", "/bin/true")
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_copies_directory_when_host_dir_absent(compute_project, manager, mock_volume_seeding):
+
+    # First seed: copy the volume DIRECTORY itself so the image-native
+    # ownership/modes of its root land on the host tree (images running as a
+    # non-root USER could not read a server-owned volume root).
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "data")
+    process = MagicMock(returncode=0)
+    process.communicate = AsyncMock(return_value=(b"", b""))
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(return_value=process)) as mock_exec:
+            await vm._seed_volume_from_container("seedcid", "/data", host_dir)
+    assert mock_exec.await_args.args[1:4] == ("cp", "-a", "seedcid:/data")
+    assert mock_exec.await_args.args[4] == vm.working_dir + "/"
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_merges_content_into_existing_directory(compute_project, manager, mock_volume_seeding):
+
+    # A directory left behind by an interrupted earlier seed is merged into,
+    # never replaced.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    process = MagicMock(returncode=0)
+    process.communicate = AsyncMock(return_value=(b"", b""))
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(return_value=process)) as mock_exec:
+            await vm._seed_volume_from_container("seedcid", "/data", host_dir)
+    assert mock_exec.await_args.args[1:5] == ("cp", "-a", "seedcid:/data/.", host_dir + "/")
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_records_pending_ownership_for_seeded_volume(
+    compute_project, manager, mock_volume_seeding
+):
+
+    # A volume the image provides is recorded server-side as it currently is
+    # (server-owned): docker cp extracts as the invoking user and cannot
+    # chown. The all-server-uid record is the pending-establishment signal
+    # the first start acts on, and the server-owned window keeps staging
+    # (startup configs etc.) writable until then.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/vol/1"])
+    host_dir = os.path.join(vm.working_dir, "vol", "1")
+    os.makedirs(host_dir)
+
+    async def fake_seed(self, seed_cid, volume, host_dir):
+        return _SEED_SEEDED
+
+    with patch.object(DockerVM, "_seed_volume_from_container", fake_seed):
+        with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+            await vm._prepare_volumes({"Config": {"Volumes": {}}})
+    helper.assert_not_awaited()
+    uid, gid = os.getuid(), os.getgid()
+    with open(os.path.join(host_dir, ".gns3_perms")) as f:
+        record = f.read()
+    assert any(entry.endswith(f":{uid}:{gid}:/vol/1") for entry in record.split())
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_marks_volumes_missing_from_image(compute_project, manager, mock_volume_seeding):
+
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+
+    async def failed_seed(self, seed_cid, volume, host_dir):
+        return _SEED_NOT_IN_IMAGE  # the image does not provide the volume
+
+    with patch.object(DockerVM, "_seed_volume_from_container", failed_seed):
+        with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+            await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    # no ownership helper for a volume the image cannot provide an owner for
+    helper.assert_not_awaited()
+    with open(os.path.join(host_dir, ".gns3_perms")) as f:
+        assert "not provided by the image" in f.read()
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_reclaims_foreign_tree_hiding_a_record(compute_project, manager, mock_volume_seeding):
+
+    # A session that never closed cleanly (crash, power-off) leaves the
+    # volume tree in the native ownership a start established: the record
+    # exists on disk but is unreachable from outside the foreign root, so
+    # EACCES makes os.path.exists report it missing. The tree must be
+    # reclaimed, then the record honored — never re-seeded over.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    perms_path = os.path.join(host_dir, ".gns3_perms")
+    with open(perms_path, "w") as f:
+        f.write("755:0:0:/data\n")
+
+    # hide the record behind the foreign root until the reclaim restores access
+    reclaimed = []
+    real_exists = os.path.exists
+
+    def fake_exists(path):
+        if path == perms_path:
+            return bool(reclaimed)
+        return real_exists(path)
+
+    def reclaim_side_effect(directory):
+        reclaimed.append(directory)
+        return True
+
+    with (
+        patch.object(DockerVM, "_volume_tree_is_foreign", AsyncMock(return_value=True)),
+        patch.object(DockerVM, "_reclaim_directory_ownership", AsyncMock(side_effect=reclaim_side_effect)) as reclaim,
+        patch("os.path.exists", side_effect=fake_exists),
+    ):
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+
+    reclaim.assert_called_once_with(host_dir)
+    # the record hides behind the foreign root, it is not absent
+    mock_volume_seeding.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_reclaims_foreign_tree_then_seeds(compute_project, manager, mock_volume_seeding):
+
+    # Same foreign state, but no record at all (the crashed session never
+    # got to seed): reclaim first, then the normal seed self-heal applies.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+
+    with (
+        patch.object(DockerVM, "_volume_tree_is_foreign", AsyncMock(return_value=True)),
+        patch.object(DockerVM, "_reclaim_directory_ownership", AsyncioMagicMock(return_value=True)),
+    ):
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+
+    mock_volume_seeding.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_fails_when_foreign_tree_cannot_be_reclaimed(
+    compute_project, manager, mock_volume_seeding
+):
+
+    # A tree that cannot be reclaimed fails the create with a reason and a
+    # manual command, instead of a raw PermissionError out of the ASGI layer.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+
+    with (
+        patch.object(DockerVM, "_volume_tree_is_foreign", AsyncMock(return_value=True)),
+        patch.object(DockerVM, "_reclaim_directory_ownership", AsyncioMagicMock(return_value=False)),
+        pytest.raises(DockerError, match="could not be reclaimed"),
+    ):
+        await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    mock_volume_seeding.assert_not_awaited()
+
+
+def test_write_volume_perms_record_reports_a_clear_error(vm, tmp_path):
+
+    # A record that cannot be written (the .tmp path blocked by an entry we
+    # cannot replace) fails with a reason, not a bare PermissionError.
+    directory = tmp_path / "vol"
+    directory.mkdir()
+    os.makedirs(directory / ".gns3_perms.tmp")  # open("w") cannot replace a directory, whatever the uid
+    with pytest.raises(DockerError, match="Could not write the ownership record"):
+        vm._write_volume_perms_record("/data", str(directory))
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_follows_symlink_to_target_content(compute_project, manager, mock_volume_seeding):
+
+    # XRd's /xr-storage/config is a symlink into /xr-storage-shadow: docker
+    # cp lands the link itself, and the seed must replace it with the
+    # target's content (the bind mounted at start would shadow the link
+    # with an empty directory anyway).
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "xr-storage", "config")
+    os.makedirs(os.path.dirname(host_dir))  # normally done by _prepare_volumes
+
+    def fake_cp(*args, **kwargs):
+        source = args[3]
+        if source == "seedcid:/xr-storage/config":
+            os.symlink("/xr-storage-shadow/config", host_dir)  # what docker cp lands
+        else:
+            with open(os.path.join(host_dir, "config.db"), "w"):
+                pass  # the target's content
+        process = MagicMock(returncode=0)
+        process.communicate = AsyncMock(return_value=(b"", b""))
+        return process
+
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)) as mock_exec:
+            seeded = await vm._seed_volume_from_container("seedcid", "/xr-storage/config", host_dir)
+    assert seeded == _SEED_SEEDED
+    assert not os.path.islink(host_dir)
+    assert os.path.isfile(os.path.join(host_dir, "config.db"))
+    second = mock_exec.await_args_list[1].args
+    assert second[3] == "seedcid:/xr-storage-shadow/config/."
+    assert second[4] == host_dir + "/"
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_resolves_relative_symlink_against_volume_parent(
+    compute_project, manager, mock_volume_seeding
+):
+
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "data", "cfg")
+    os.makedirs(os.path.dirname(host_dir))  # normally done by _prepare_volumes
+    copied_sources = []
+
+    def fake_cp(*args, **kwargs):
+        source = args[3]
+        copied_sources.append(source)
+        if source == "seedcid:/data/cfg":
+            os.symlink("shadow/cfg", host_dir)  # relative link
+        else:
+            with open(os.path.join(host_dir, "content"), "w"):
+                pass
+        process = MagicMock(returncode=0)
+        process.communicate = AsyncMock(return_value=(b"", b""))
+        return process
+
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)):
+            seeded = await vm._seed_volume_from_container("seedcid", "/data/cfg", host_dir)
+    assert seeded == _SEED_SEEDED
+    assert os.path.isfile(os.path.join(host_dir, "content"))
+    # resolved against the volume's parent directory inside the container
+    assert copied_sources[1] == "seedcid:/data/shadow/cfg/."
+
+
+@pytest.mark.asyncio
+async def test_seed_volume_symlink_target_not_in_image_starts_empty(compute_project, manager, mock_volume_seeding):
+
+    # A symlink whose target the image does not provide (dangling inside the
+    # image too): the volume starts as an empty directory. The outcome is
+    # _SEED_EMPTY, not _SEED_NOT_IN_IMAGE: the image demonstrably provides
+    # something at the volume path (the link itself was copied), so the
+    # caller leaves no record and the next create() re-seeds.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest")
+    host_dir = os.path.join(vm.working_dir, "data")
+
+    def fake_cp(*args, **kwargs):
+        source = args[3]
+        if source == "seedcid:/data":
+            os.symlink("/nowhere/data", host_dir)
+        process = MagicMock(returncode=0 if source == "seedcid:/data" else 1)
+        process.communicate = AsyncMock(return_value=(b"", b"no such file or directory"))
+        return process
+
+    with patch.object(DockerVM, "_seed_volume_from_container", _real_seed_volume_from_container):
+        with patch("asyncio.subprocess.create_subprocess_exec", AsyncMock(side_effect=fake_cp)):
+            seeded = await vm._seed_volume_from_container("seedcid", "/data", host_dir)
+    assert seeded == _SEED_EMPTY
+    assert os.path.isdir(host_dir)
+    assert not os.path.islink(host_dir)
+    assert os.listdir(host_dir) == []
+
+
+@pytest.mark.asyncio
+async def test_prepare_volumes_empty_outcome_leaves_no_record(compute_project, manager, mock_volume_seeding):
+
+    # An _SEED_EMPTY volume (symlink chain too deep, target copy failed) is
+    # record-less on purpose: a record would permanently claim the image
+    # cannot provide the volume, killing the re-seed self-heal.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    host_dir = os.path.join(vm.working_dir, "data")
+
+    async def empty_seed(self, seed_cid, volume, host_dir):
+        return _SEED_EMPTY
+
+    with patch.object(DockerVM, "_seed_volume_from_container", empty_seed):
+        with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+            await vm._prepare_volumes({"Config": {"Volumes": {"/data": None}}})
+    helper.assert_not_awaited()
+    assert not os.path.exists(os.path.join(host_dir, ".gns3_perms"))
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_repairs_poisoned_record(compute_project, manager, mock_volume_seeding):
+
+    # A fix-permissions pass that ran on an already server-owned tree poisons
+    # the record (all entries server-uid): the repair re-owns the tree from
+    # the image's own directory owner and rewrites the record, all inside
+    # the root helper (the server cannot write into the re-owned tree).
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/etc/network", "/data"]
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    uid, gid = os.getuid(), os.getgid()
+    with open(os.path.join(host_dir, "file"), "w") as f:
+        f.write("x")
+    with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
+        f.write(f"644:{uid}:{gid}:/data/file\n755:{uid}:{gid}:/data\n")
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._ensure_native_volume_ownership()
+    assert helper.await_count == 1
+    script = helper.await_args.args[0]
+    assert 'stat -c "%u:%g" "/data"' in script
+    # the record's path rewrite must not anchor at line start: the stat
+    # lines begin with the mode, /hostvol sits at the tail
+    assert "s|/hostvol|/data|" in script
+    assert "s|^/hostvol" not in script
+    assert "/gns3/bin/busybox chown -h" in script
+    assert helper.await_args.args[1] == [(host_dir, "/hostvol")]
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_applies_record_for_skip_init(compute_project, manager, mock_volume_seeding):
+
+    # Images that skip init.sh never restore ownership in-container: the
+    # host-side helper applies the record (mounted at the real volume path
+    # so the recorded paths resolve).
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/data"]
+    vm._gns3_init = False
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
+        f.write("# gns3: volume not provided by the image\n700:911:911:/data\n644:911:911:/data/file\n")
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._ensure_native_volume_ownership()
+    assert helper.await_count == 1
+    # comment lines (e.g. the not-in-image marker) must be skipped, not fed
+    # to chmod/chown as garbage mode/user pairs
+    assert 'case "$PERMS" in "#"*) continue ;; esac' in helper.await_args.args[0]
+    assert 'done < "/data/.gns3_perms"' in helper.await_args.args[0]
+    assert helper.await_args.args[1] == [(host_dir, "/data")]
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_failure_fails_the_start(compute_project, manager, mock_volume_seeding):
+
+    # The restore is a precondition of the start: a failing helper fails
+    # the start with the reason instead of silently booting the image
+    # against server-owned volumes. The poisoned record (all entries
+    # server-uid) routes to the repair path, which is where it fails.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/data"]
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    uid, gid = os.getuid(), os.getgid()
+    with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
+        f.write(f"700:{uid}:{gid}:/data\n")
+    with patch.object(
+        DockerVM, "_run_ownership_helper", AsyncMock(side_effect=DockerError("Ownership helper for 'test' failed"))
+    ):
+        with pytest.raises(DockerError, match="Ownership helper"):
+            await vm._ensure_native_volume_ownership()
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_skips_standard_images(compute_project, manager, mock_volume_seeding):
+
+    # Standard images restore ownership in init.sh, before the entrypoint:
+    # no helper container on the start path.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/data"]
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    with open(os.path.join(host_dir, ".gns3_perms"), "w") as f:
+        f.write("700:911:911:/data\n")
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._ensure_native_volume_ownership()
+    helper.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_ownership_respects_opt_out(compute_project, manager, mock_volume_seeding):
+
+    # Subclasses that manage ownership themselves (IOL's runner maps the
+    # server uid; the image has no shell) stay out of the machinery.
+    vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu:latest", extra_volumes=["/data"])
+    vm._volumes = ["/data"]
+    vm._MANAGES_VOLUME_OWNERSHIP = False
+    host_dir = os.path.join(vm.working_dir, "data")
+    os.makedirs(host_dir)
+    with patch.object(DockerVM, "_run_ownership_helper", AsyncMock(return_value=True)) as helper:
+        await vm._ensure_native_volume_ownership()
+    helper.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_node_creation_removes_empty_working_dir(compute_project, manager):
+
+    async def fail_create(self):
+        _ = self.working_dir  # the eager mkdir any staging step performs
+        raise DockerError("boom")
+
+    # compare against what older tests may already have left under the
+    # shared project-files directory: only new leftovers are ours
+    docker_files_dir = os.path.join(compute_project.path, "project-files", "docker")
+    before = set(os.listdir(docker_files_dir)) if os.path.isdir(docker_files_dir) else set()
+
+    with patch.object(DockerVM, "create", fail_create):
+        with pytest.raises(DockerError):
+            await manager.create_node("test", str(compute_project.id), None, image="ubuntu")
+
+    after = set(os.listdir(docker_files_dir)) if os.path.isdir(docker_files_dir) else set()
+    assert after == before
 
 
 @pytest.mark.asyncio
@@ -1166,7 +2177,11 @@ async def test_resources_installed(vm, manager, tmpdir):
                 with asyncio_patch("gns3server.compute.docker.DockerVM._get_namespace", return_value=42):
                     with asyncio_patch("gns3server.compute.docker.DockerVM._add_ubridge_connection"):
                         with asyncio_patch("gns3server.compute.docker.DockerVM._start_console"):
-                            await vm.start()
+                            with patch(
+                                "gns3server.compute.docker.Docker._extract_busybox_from_image",
+                                side_effect=lambda dst: open(dst, "wb").write(b"\x7fELF musl fake"),
+                            ):
+                                await vm.start()
 
     assert vm.status == "started"
     assert os.path.exists(os.path.join(docker_resources_path, "init.sh"))
@@ -1390,6 +2405,151 @@ async def test_start_interface_monitor_rejects_malformed_exec_response(vm):
 
 
 @pytest.mark.asyncio
+async def test_read_interface_statuses_eof_warns_when_started(vm, caplog):
+
+    reader = MagicMock()
+    reader.readline = AsyncMock(side_effect=[b"eth0=0x1003\r\n", b""])
+    vm.status = "started"
+    with caplog.at_level("WARNING"):
+        await DockerVM._read_interface_statuses(vm, reader)
+
+    assert any("interface monitor" in message and "lost" in message for message in caplog.messages)
+
+
+@pytest.mark.asyncio
+async def test_read_interface_statuses_eof_is_silent_when_not_started(vm, caplog):
+
+    reader = MagicMock()
+    reader.readline = AsyncMock(side_effect=[b"eth0=0x1003\r\n", b""])
+    vm.status = "stopped"
+    with caplog.at_level("WARNING"):
+        await DockerVM._read_interface_statuses(vm, reader)
+
+    assert not caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_read_interface_statuses_cancellation_does_not_warn(vm, caplog):
+
+    reader = MagicMock()
+    reader.readline = AsyncMock(side_effect=[b"eth0=0x1003\r\n", asyncio.CancelledError])
+    vm.status = "started"
+    with caplog.at_level("WARNING"):
+        with pytest.raises(asyncio.CancelledError):
+            await DockerVM._read_interface_statuses(vm, reader)
+
+    assert not caplog.messages
+
+
+def die_event(exit_code="7", container_id="e90e34656842", timeNano=2000):
+
+    return {
+        "Type": "container",
+        "Action": "die",
+        "Actor": {
+            "ID": container_id,
+            "Attributes": {"exitCode": exit_code, "image": "ubuntu:latest", "name": "test"},
+        },
+        "timeNano": timeNano,
+        "time": timeNano // 10**9,
+    }
+
+
+@pytest.mark.asyncio
+async def test_converge_on_die_stops_node_and_reports_exit_code(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, die_event())
+
+    vm.stop.assert_called_once()
+    emit.assert_called_once_with(
+        "log.error",
+        {"message": "Docker container 'test' has exited unexpectedly, exit code 7"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_converge_on_clean_die_stops_node_without_log_error(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, die_event(exit_code="0"))
+
+    vm.stop.assert_called_once()
+    emit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_on_destroy_stops_node(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    event = die_event()
+    event["Action"] = "destroy"
+    del event["Actor"]["Attributes"]["exitCode"]
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, event)
+
+    vm.stop.assert_called_once()
+    emit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_skips_node_already_stopped(vm):
+
+    vm.status = "stopped"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, die_event())
+
+    vm.stop.assert_not_called()
+    emit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_skips_when_closing(vm):
+
+    vm.status = "started"
+    vm._closing = True
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    await DockerVM._converge_on_container_death(vm, die_event())
+
+    vm.stop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_skips_container_of_previous_generation(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 1000
+    vm.stop = AsyncioMagicMock()
+    await DockerVM._converge_on_container_death(vm, die_event(container_id="aaaa56789012"))
+
+    vm.stop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_converge_skips_stale_die_of_previous_run(vm):
+
+    vm.status = "started"
+    vm._container_running_since_ns = 5000
+    vm.stop = AsyncioMagicMock()
+    with patch.object(vm.project, "emit") as emit:
+        await DockerVM._converge_on_container_death(vm, die_event(timeNano=4000))
+
+    vm.stop.assert_not_called()
+    emit.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_stop(vm):
 
     mock = MagicMock()
@@ -1441,16 +2601,16 @@ async def test_update(vm):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                "CapAdd": ["ALL"],
+                "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                 "Mounts": [
                     {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                     {
                         "Type": "bind",
                         "Source": os.path.join(vm.working_dir, "etc", "network"),
-                        "Target": "/gns3volumes/etc/network",
+                        "Target": "/etc/network",
                     },
                 ],
-                "Privileged": True,
+                "Privileged": False,
                 "Memory": 0,
                 "NanoCpus": 0,
                 "UsernsMode": "host",
@@ -1459,7 +2619,7 @@ async def test_update(vm):
             "NetworkDisabled": True,
             "Hostname": "test",
             "Image": "ubuntu:latest",
-            "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+            "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
             "Entrypoint": ["/gns3/init.sh"],
             "Cmd": ["/bin/sh"],
         },
@@ -1513,16 +2673,16 @@ async def test_update_running(vm):
             "OpenStdin": True,
             "StdinOnce": False,
             "HostConfig": {
-                "CapAdd": ["ALL"],
+                "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                 "Mounts": [
                     {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                     {
                         "Type": "bind",
                         "Source": os.path.join(vm.working_dir, "etc", "network"),
-                        "Target": "/gns3volumes/etc/network",
+                        "Target": "/etc/network",
                     },
                 ],
-                "Privileged": True,
+                "Privileged": False,
                 "Memory": 0,
                 "NanoCpus": 0,
                 "UsernsMode": "host",
@@ -1531,7 +2691,7 @@ async def test_update_running(vm):
             "NetworkDisabled": True,
             "Hostname": "test",
             "Image": "ubuntu:latest",
-            "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+            "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
             "Entrypoint": ["/gns3/init.sh"],
             "Cmd": ["/bin/sh"],
         },
@@ -1857,9 +3017,9 @@ async def test_mount_binds(vm):
         {
             "Type": "bind",
             "Source": os.path.join(vm.working_dir, "etc", "network"),
-            "Target": "/gns3volumes/etc/network",
+            "Target": "/etc/network",
         },
-        {"Type": "bind", "Source": dst, "Target": "/gns3volumes/test/experimental"},
+        {"Type": "bind", "Source": dst, "Target": "/test/experimental"},
     ]
 
     assert vm._volumes == ["/etc/network", "/test/experimental"]
@@ -2043,6 +3203,14 @@ async def test_fix_permission(vm):
     process.returncode = 0
     with asyncio_patch("asyncio.subprocess.create_subprocess_exec", return_value=process) as mock_exec:
         await vm._fix_permissions()
+    expected = (
+        f'([ -f "/etc/.gns3_perms" ] && /gns3/bin/busybox grep "^#" "/etc/.gns3_perms";'
+        f'/gns3/bin/busybox find "/etc" -depth -print0'
+        f" | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n'"
+        f') > "/etc/.gns3_perms"'
+        f' && /gns3/bin/busybox chmod -R u+rX "/etc"'
+        f' && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "/etc"'
+    )
     mock_exec.assert_called_with(
         "docker",
         "exec",
@@ -2050,7 +3218,7 @@ async def test_fix_permission(vm):
         "/gns3/bin/busybox",
         "sh",
         "-c",
-        f'(/gns3/bin/busybox find "/etc" -depth -print0 | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c \'%a:%u:%g:%n\' > "/etc/.gns3_perms") && /gns3/bin/busybox chmod -R u+rX "/etc" && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "/etc"',
+        expected,
         stderr=asyncio.subprocess.PIPE,
     )
     assert process.wait.called
@@ -2066,6 +3234,14 @@ async def test_fix_permission_not_running(vm):
     with asyncio_patch("gns3server.compute.docker.Docker.query") as mock_start:
         with asyncio_patch("asyncio.subprocess.create_subprocess_exec", return_value=process) as mock_exec:
             await vm._fix_permissions()
+    expected = (
+        f'([ -f "/etc/.gns3_perms" ] && /gns3/bin/busybox grep "^#" "/etc/.gns3_perms";'
+        f'/gns3/bin/busybox find "/etc" -depth -print0'
+        f" | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c '%a:%u:%g:%n'"
+        f') > "/etc/.gns3_perms"'
+        f' && /gns3/bin/busybox chmod -R u+rX "/etc"'
+        f' && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "/etc"'
+    )
     mock_exec.assert_called_with(
         "docker",
         "exec",
@@ -2073,7 +3249,7 @@ async def test_fix_permission_not_running(vm):
         "/gns3/bin/busybox",
         "sh",
         "-c",
-        f'(/gns3/bin/busybox find "/etc" -depth -print0 | /gns3/bin/busybox xargs -0 /gns3/bin/busybox stat -c \'%a:%u:%g:%n\' > "/etc/.gns3_perms") && /gns3/bin/busybox chmod -R u+rX "/etc" && /gns3/bin/busybox chown {os.getuid()}:{os.getgid()} -R "/etc"',
+        expected,
         stderr=asyncio.subprocess.PIPE,
     )
     assert mock_start.called
@@ -2120,6 +3296,37 @@ def test_directory_has_foreign_files_detects_foreign_owner(vm, tmp_path):
     # stat reports another uid (the walk only uses scandir for recursion).
     with patch("os.stat", return_value=SimpleNamespace(st_uid=os.getuid() + 1)):
         assert vm._directory_has_foreign_files(str(tmp_path)) is True
+
+
+@pytest.mark.asyncio
+async def test_volume_tree_is_foreign_checks_the_root_itself(vm, tmp_path):
+
+    # os.walk yields nothing for a directory it cannot list, and the
+    # restrictive root a start-time establish writes is exactly that: the
+    # root is checked first, or a foreign tree would look clean.
+    directory = tmp_path / "vol"
+    directory.mkdir()
+    assert await vm._volume_tree_is_foreign(str(directory)) is False
+
+    with patch("os.lstat", return_value=SimpleNamespace(st_uid=os.getuid() + 1)):
+        assert await vm._volume_tree_is_foreign(str(directory)) is True
+
+
+@pytest.mark.asyncio
+async def test_volume_tree_is_foreign_detects_foreign_entries(vm, tmp_path):
+
+    directory = tmp_path / "vol"
+    directory.mkdir()
+    (directory / "root-owned").write_text("written by the container as root")
+    with patch("os.stat", return_value=SimpleNamespace(st_uid=os.getuid() + 1)):
+        assert await vm._volume_tree_is_foreign(str(directory)) is True
+
+
+@pytest.mark.asyncio
+async def test_volume_tree_is_foreign_missing_directory(vm):
+
+    # nothing on disk to reclaim: the seed creates the tree fresh
+    assert await vm._volume_tree_is_foreign("/does/not/exist") is False
 
 
 @pytest.mark.asyncio
@@ -2250,16 +3457,16 @@ async def test_cpus(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 0,
                         "NanoCpus": 500000000,
                         "UsernsMode": "host",
@@ -2268,7 +3475,7 @@ async def test_cpus(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -2292,16 +3499,16 @@ async def test_memory(compute_project, manager):
                     "OpenStdin": True,
                     "StdinOnce": False,
                     "HostConfig": {
-                        "CapAdd": ["ALL"],
+                        "CapAdd": ["NET_ADMIN", "SYS_ADMIN"],
                         "Mounts": [
                             {"Type": "bind", "Source": Docker.resources_path(), "Target": "/gns3", "ReadOnly": True},
                             {
                                 "Type": "bind",
                                 "Source": os.path.join(vm.working_dir, "etc", "network"),
-                                "Target": "/gns3volumes/etc/network",
+                                "Target": "/etc/network",
                             },
                         ],
-                        "Privileged": True,
+                        "Privileged": False,
                         "Memory": 33554432,  # 32MB in bytes
                         "NanoCpus": 0,
                         "UsernsMode": "host",
@@ -2310,7 +3517,7 @@ async def test_memory(compute_project, manager):
                     "NetworkDisabled": True,
                     "Hostname": "test",
                     "Image": "ubuntu:latest",
-                    "Env": ["container=docker", "GNS3_MAX_ETHERNET=eth0", "GNS3_VOLUMES=/etc/network"],
+                    "Env": ["container=docker", "GNS3_VOLUMES=/etc/network", "GNS3_MAX_ETHERNET=eth0"],
                     "Entrypoint": ["/gns3/init.sh"],
                     "Cmd": ["/bin/sh"],
                 },
@@ -2360,15 +3567,28 @@ async def test_create_env_trailing_comma_still_parsed(compute_project, manager):
     """
     A trailing comma (environment composed from comma-separated lists) must
     not silently disable the knobs — the base parser strips it like the
-    vendor parser does.
+    vendor parser does. GNS3_SHM_SIZE is vendor-class-only, so the plumbing
+    runs on a vendor node.
     """
 
     environment = "GNS3_MASK_UDEV=1,\nGNS3_SHM_SIZE=256,"
-    response = {"Id": "e90e34656806", "Warnings": []}
+    response = {
+        "Id": "e90e34656806",
+        "Warnings": [],
+        "Config": {"Entrypoint": None, "Cmd": [], "Volumes": None},
+    }
 
     with asyncio_patch("gns3server.compute.docker.Docker.list_images", return_value=[{"image": "ubuntu"}]):
         with asyncio_patch("gns3server.compute.docker.Docker.query", return_value=response) as mock:
-            vm = DockerVM("test", str(uuid.uuid4()), compute_project, manager, "ubuntu", environment=environment)
+            vm = VendorDockerVM(
+                "test",
+                str(uuid.uuid4()),
+                compute_project,
+                manager,
+                "ubuntu:latest",
+                console_type="docker_exec",
+                environment=environment,
+            )
             await vm.create()
             host_config = mock.call_args[1]["data"]["HostConfig"]
             assert host_config["ShmSize"] == 256 * 1024 * 1024
@@ -2445,3 +3665,69 @@ async def test_create_warns_when_extra_config_under_volume(compute_project, mana
                 await vm.create()
 
     assert any("shadowed by persisted volume" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_aux_console_denied_on_privileged_container(vm):
+    # a privileged container is host-root equivalent and the aux shell bypasses
+    # the image's own authentication: denied unless the operator opts in
+    vm.privileged = True
+    vm.aux_type = "telnet"
+    vm.manager.install_resources = AsyncioMagicMock()
+    vm._get_container_state = AsyncioMagicMock(return_value="stopped")
+    vm._start_ubridge = AsyncioMagicMock()
+    vm._add_ubridge_connection = AsyncioMagicMock()
+    vm._start_console = AsyncioMagicMock()
+
+    with asyncio_patch("gns3server.compute.docker.Docker.query") as mock_query:
+        with pytest.raises(DockerError, match="privileged containers"):
+            await vm.start()
+
+    # denied before the container is started: nothing is left running behind
+    # the failed start, and enabling the setting afterwards makes the next
+    # start a full one (the running-state fast path never starts aux)
+    mock_query.assert_not_called()
+    assert vm.status != "started"
+
+
+@pytest.mark.asyncio
+async def test_aux_console_allowed_on_privileged_container_when_config_enabled(vm, manager, free_console_port):
+    vm.privileged = True
+    vm.aux_type = "telnet"
+    vm.adapters = 1
+    Config.instance().settings.Docker.allow_aux_console_on_privileged_containers = True
+    vm._start_aux = AsyncioMagicMock()
+    vm.manager.install_resources = AsyncioMagicMock()
+    vm._get_container_state = AsyncioMagicMock(return_value="stopped")
+    vm._start_ubridge = AsyncioMagicMock()
+    vm._get_namespace = AsyncioMagicMock(return_value=42)
+    vm._add_ubridge_connection = AsyncioMagicMock()
+    vm._start_console = AsyncioMagicMock()
+
+    nio = manager.create_nio(
+        {"type": "nio_udp", "lport": free_console_port, "rport": free_console_port, "rhost": "127.0.0.1"}
+    )
+    await vm.adapter_add_nio_binding(0, nio)
+
+    with patch("gns3server.compute.docker.Docker.install_busybox"):
+        with asyncio_patch("gns3server.compute.docker.Docker.query"):
+            await vm.start()
+
+    assert vm._start_aux.called
+    assert vm.status == "started"
+
+
+@pytest.mark.asyncio
+async def test_aux_console_allowed_on_regular_container(vm):
+    # ordinary images run on the auto tier (mount(2) blocked by seccomp): not
+    # host-root equivalent, no gate
+    assert vm.effective_privileged is False
+    vm.aux_type = "telnet"
+    process = MagicMock()
+    with (
+        patch("asyncio.subprocess.create_subprocess_exec", new=AsyncMock(return_value=process)),
+        patch("gns3server.compute.docker.docker_vm.AsyncioTelnetServer") as telnet_server_cls,
+    ):
+        telnet_server_cls.return_value.start = AsyncMock(return_value=MagicMock())
+        await vm._start_aux()
+    telnet_server_cls.return_value.start.assert_awaited_once()

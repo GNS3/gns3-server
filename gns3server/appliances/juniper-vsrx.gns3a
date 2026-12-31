@@ -16,6 +16,7 @@
     "default_username": "root",
     "default_password": "",
     "netmiko_device_type": "juniper_junos_telnet",
+    "config_platform": "juniper_junos",
     "settings": [
         {
             "name": "default",
@@ -25,7 +26,7 @@
                 "platform": "x86_64",
                 "first_port_name": "fxp0",
                 "port_name_format": "ge-0/0/{0}",
-                "adapter_type": "vmxnet3",
+                "adapter_type": "virtio-net-pci",
                 "adapters": 6,
                 "ram": 4096,
                  "cpus": 2,

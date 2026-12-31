@@ -93,7 +93,9 @@ def open_project_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> di
         return {"error": "project_id is required"}
     conn = _get_connector(gns3_ctx)
     url = f"{conn.base_url}/projects/{project_id}/open"
-    return conn.http_call("post", url).json()
+    # Lifecycle wait, no client clock — same rationale as LIFECYCLE_TIMEOUT
+    # in gns3_copilot.gns3_client.api_handlers (upstream issue #3315).
+    return conn.http_call("post", url, timeout=None).json()
 
 
 def close_project_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> dict[str, Any]:
@@ -102,7 +104,9 @@ def close_project_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> d
         return {"error": "project_id is required"}
     conn = _get_connector(gns3_ctx)
     url = f"{conn.base_url}/projects/{project_id}/close"
-    conn.http_call("post", url)
+    # Lifecycle wait, no client clock — same rationale as LIFECYCLE_TIMEOUT
+    # in gns3_copilot.gns3_client.api_handlers (upstream issue #3315).
+    conn.http_call("post", url, timeout=None)
     return {"message": f"Project '{project_id}' closed", "project_id": project_id}
 
 

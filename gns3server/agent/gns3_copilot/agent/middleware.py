@@ -146,7 +146,6 @@ LAB_AUTOMATION_ASSISTANT_MODE_TOOLS = [
             "drawing_create_ellipse",
             "device_show_run",
             "device_config_send",
-            "vpcs_config_set",
             "device_skill_get",
             "snapshot_list",
             "snapshot_create",

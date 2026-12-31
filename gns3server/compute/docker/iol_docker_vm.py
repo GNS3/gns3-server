@@ -104,6 +104,13 @@ class IOLDockerVM(VendorDockerVM):
     # The runner launches IOL with a fixed 256KB nvram (-n 256)
     _IOL_NVRAM_SIZE_KB = 256
 
+    # The generated runner config maps the runner to the server uid/gid, so
+    # no ownership churn ever happens on IOL volumes — and the image has no
+    # shell for the busybox passes. Stay out of the base .gns3_perms restore
+    # machinery (its poison-repair heuristic would misread the all-server-uid
+    # state as damaged and re-own volumes the runner must keep writable).
+    _MANAGES_VOLUME_OWNERSHIP = False
+
     # Payload-delivered state. Deliberately NOT initialized in
     # _parse_vendor_environment(): create() re-runs that parser on every
     # (re)create (a stop removes the container, so every start recreates it)

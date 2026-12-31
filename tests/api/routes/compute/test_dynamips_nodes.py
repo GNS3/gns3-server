@@ -22,6 +22,8 @@ import pytest
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
+from gns3server.api.routes.compute import dynamips_nodes
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -97,45 +99,6 @@ class TestDynamipsNodesRoutes:
     #         assert mock.called
     #         assert response.status == 204
 
-    # def test_vbox_nio_create_udp(compute_api, vm):
-    #
-    #     with asyncio_patch('gns3server.compute.virtualbox.virtualbox_vm.VirtualBoxVM.adapter_add_nio_binding') as mock:
-    #         response = compute_api.post("/projects/{project_id}/virtualbox/nodes/{node_id}/adapters/0/nio".format(project_id=vm["project_id"],
-    #                                                                                                      node_id=vm["node_id"]), {"type": "nio_udp",
-    #                                                                                                                           "lport": 4242,
-    #                                                                                                                           "rport": 4343,
-    #                                                                                                                           "rhost": "127.0.0.1"},
-    #                                example=True)
-    #
-    #         assert mock.called
-    #         args, kwgars = mock.call_args
-    #         assert args[0] == 0
-    #
-    #     assert response.status == 201
-    #     assert response.route == "/projects/{project_id}/virtualbox/nodes/{node_id}/adapters/{adapter_id:\d+}/nio"
-    #     assert response.json["type"] == "nio_udp"
-    #
-    #
-    # def test_vbox_delete_nio(compute_api, vm):
-    #
-    #     with asyncio_patch('gns3server.compute.virtualbox.virtualbox_vm.VirtualBoxVM.adapter_remove_nio_binding') as mock:
-    #         response = compute_api.delete("/projects/{project_id}/virtualbox/nodes/{node_id}/adapters/0/nio".format(project_id=vm["project_id"], node_id=vm["node_id"]), example=True)
-    #
-    #         assert mock.called
-    #         args, kwgars = mock.call_args
-    #         assert args[0] == 0
-    #
-    #     assert response.status == 204
-    #     assert response.route == "/projects/{project_id}/virtualbox/nodes/{node_id}/adapters/{adapter_id:\d+}/nio"
-    #
-    #
-    # def test_vbox_update(compute_api, vm, free_console_port):
-    #     response = compute_api.put("/projects/{project_id}/virtualbox/nodes/{node_id}".format(project_id=vm["project_id"], node_id=vm["node_id"]), {"name": "test",
-    #                                                                                                                                    "console": free_console_port})
-    #     assert response.status == 200
-    #     assert response.json["name"] == "test"
-    #     assert response.json["console"] == free_console_port
-
     @pytest.fixture
     def fake_image(self, tmpdir) -> str:
         """Create a fake Dynamips image on disk"""
@@ -155,6 +118,10 @@ class TestDynamipsNodesRoutes:
             f.write("1")
         os.chmod(path, stat.S_IREAD)
         return path
+
+    async def test_aux_console_ws_route_registered(self) -> None:
+        # the auxiliary console WebSocket route must be registered on the Dynamips router
+        assert any(getattr(route, "path", "").endswith("/aux/ws") for route in dynamips_nodes.router.routes)
 
     async def test_images(
         self, app: FastAPI, compute_client: AsyncClient, tmpdir, fake_image: str, fake_file: str

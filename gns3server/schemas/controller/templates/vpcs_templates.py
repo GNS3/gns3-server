@@ -28,7 +28,7 @@ from . import Category, TemplateBase
 class VPCSTemplate(TemplateBase):
     category: Optional[Category] = Category.guest
     default_name_format: Optional[str] = "PC{0}"
-    symbol: Optional[str] = "vpcs_guest"
+    symbol: Optional[str] = ":/symbols/client.svg"
     base_script_file: Optional[str] = Field("vpcs_base_config.txt", description="Script file")
     console_type: Optional[ConsoleType] = Field(ConsoleType.telnet, description="Console type")
     console_auto_start: Optional[bool] = Field(

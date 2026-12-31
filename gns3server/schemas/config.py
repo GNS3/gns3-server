@@ -166,25 +166,6 @@ class QemuSettings(BaseModel):
     model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
 
 
-class VirtualBoxSettings(BaseModel):
-    vboxmanage_path: Optional[str] = None
-    model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
-
-
-class VMwareSettings(BaseModel):
-    vmrun_path: Optional[str] = None
-    vmnet_start_range: int = Field(2, ge=1, le=255)
-    vmnet_end_range: int = Field(255, ge=1, le=255)
-    block_host_traffic: bool = False  # deprecated, will be removed in a future version
-    model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
-
-    @model_validator(mode="after")
-    def check_vmnet_port_range(self) -> "VMwareSettings":
-        if self.vmnet_end_range <= self.vmnet_start_range:
-            raise ValueError("vmnet_end_range must be > vmnet_start_range")
-        return self
-
-
 class WebWiresharkSettings(BaseModel):
     enabled: bool = Field(
         True, description="Enable the Web Wireshark feature (container-based Wireshark in the browser)"
@@ -223,6 +204,53 @@ class BuiltinSymbolTheme(StrEnum):
     affinity_circle_blue = "Affinity-circle-blue"
     affinity_circle_red = "Affinity-circle-red"
     affinity_circle_gray = "Affinity-circle-gray"
+
+
+class DockerSettings(BaseModel):
+    allow_host_binds: bool = Field(
+        False,
+        description="Allow extra_volumes entries of the form host:container:rw or host:container:ro to bind host paths into Docker containers",
+    )
+    host_bind_roots: List[str] = Field(
+        default_factory=list,
+        description="When allow_host_binds is enabled, restrict host bind sources to these directories "
+        "(empty means any host path may be bound); semicolon-separated in the configuration file",
+    )
+    allow_aux_console_on_privileged_containers: bool = Field(
+        False,
+        description="Allow the auxiliary console on privileged containers. A privileged container is "
+        "host-root equivalent and the aux shell bypasses the image's own authentication: any user with "
+        "the Node.Console privilege on that node reaches the compute host with root-equivalent "
+        "permissions without authenticating to the image. Intended for single-administrator "
+        "installations only; on shared servers this is a cross-user privilege escalation path. "
+        "Denied by default; changing it takes effect at the next node start, an already-running "
+        "auxiliary console is not stopped",
+    )
+
+    @field_validator("host_bind_roots", mode="before")
+    @classmethod
+    def split_host_bind_roots(cls, v):
+        if v and isinstance(v, str):
+            return v.split(";")
+        if not v:
+            return list()
+        return v
+
+    @field_validator("host_bind_roots")
+    @classmethod
+    def validate_host_bind_roots(cls, roots: List[str]) -> List[str]:
+        """
+        Roots must be absolute paths without '..' segments; trailing slashes
+        are normalized away ('/' stays '/').
+        """
+        normalized = []
+        for root in roots:
+            if not root.startswith("/") or ".." in root.split("/"):
+                raise ValueError(f"Host bind root '{root}' must be an absolute path and not contain '..'")
+            normalized.append(root.rstrip("/") or "/")
+        return normalized
+
+    model_config = ConfigDict(validate_assignment=True, str_strip_whitespace=True)
 
 
 class ServerSettings(BaseModel):
@@ -439,6 +467,5 @@ class ServerConfig(BaseModel):
     Dynamips: DynamipsSettings = DynamipsSettings()
     IOU: IOUSettings = IOUSettings()
     Qemu: QemuSettings = QemuSettings()
-    VirtualBox: VirtualBoxSettings = VirtualBoxSettings()
-    VMware: VMwareSettings = VMwareSettings()
+    Docker: DockerSettings = DockerSettings()
     WebWireshark: WebWiresharkSettings = WebWiresharkSettings()

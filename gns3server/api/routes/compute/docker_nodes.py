@@ -88,6 +88,7 @@ async def create_docker_node(project_id: UUID, node_create: schemas.DockerCreate
         extra_configs=node_data.get("extra_configs"),
         memory=node_data.get("memory", 0),
         cpus=node_data.get("cpus", 0),
+        privileged=node_data.get("privileged"),
         image_digest=node_data.get("image_digest"),
     )
     # Pop keys already consumed by create_node above so the setattr
@@ -110,6 +111,7 @@ async def create_docker_node(project_id: UUID, node_create: schemas.DockerCreate
         "extra_configs",
         "memory",
         "cpus",
+        "privileged",
         "image_digest",
     ):
         node_data.pop(key, None)
@@ -164,9 +166,17 @@ async def _update_docker_node(node_update, node):
         "startup_config_content",
         "memory",
         "cpus",
+        "privileged",
     ]
 
     node_data = jsonable_encoder(node_update, exclude_unset=True)
+    new_image = node_data.get("image")
+    if new_image is not None:
+        if ":" not in new_image:
+            new_image = f"{new_image}:latest"
+        if new_image != node._image:
+            raise DockerError(f'The image of "{node.name}" cannot be changed after the node is created')
+
     # hasattr: startup_config_content only exists on IOLDockerVM
     changed_props = [
         prop for prop in props if prop in node_data and hasattr(node, prop) and node_data[prop] != getattr(node, prop)
@@ -174,7 +184,7 @@ async def _update_docker_node(node_update, node):
 
     # A property change is applied by destroying and recreating the container,
     # so it discards whatever was written inside it. Refuse that while the
-    # container is up (like QEMU, IOU, Dynamips, VPCS, VirtualBox and VMware do
+    # container is up (like QEMU, IOU, Dynamips and VPCS do
     # for their own restart-requiring settings) instead of resetting a running
     # node behind the user's back. Nothing is applied before this check: a
     # refused update must leave the node exactly as it was.
@@ -408,6 +418,18 @@ async def console_ws(
         await node.start_websocket_console(websocket)
 
 
+@router.websocket("/{node_id}/aux/ws")
+async def aux_console_ws(
+    websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: DockerVM = Depends(dep_node)
+) -> None:
+    """
+    Auxiliary console WebSocket.
+    """
+
+    if websocket:
+        await node.start_websocket_console(websocket, aux=True)
+
+
 @router.websocket("/{node_id}/console/vnc")
 async def vnc_console_ws(
     websocket: Union[None, WebSocket] = Depends(ws_compute_authentication), node: DockerVM = Depends(dep_node)
@@ -436,12 +458,11 @@ async def toggle_docker_marker(
     Toggle a marker filter on/off without an NIO rebuild (ubridge contract §3.2).
     """
 
-    if not any(n == marker_name for (n, lid) in node._marker_filter_bridges):
+    if not await node.set_marker_filter_state(marker_name, toggle_data.enabled):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Marker '{marker_name}' is not installed on this node",
         )
-    await node._ubridge_set_marker_filter_state(marker_name, toggle_data.enabled)
     return {"marker_name": marker_name, "enabled": toggle_data.enabled}
 
 

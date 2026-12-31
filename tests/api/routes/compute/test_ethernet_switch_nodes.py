@@ -15,12 +15,14 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import os
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI, status
 from httpx import AsyncClient
+from httpx_ws import aconnect_ws
+from httpx_ws.transport import ASGIWebSocketTransport
 
 from gns3server.compute.error import NodeError
 from gns3server.compute.project import Project
@@ -91,6 +93,30 @@ class TestEthernetSwitchNodesRoutes:
                 call(f'brctl vlanfiltering "{br}" on'),
             ]
         )
+
+    async def test_ethernet_switch_stp(
+        self, app: FastAPI, compute_client: AsyncClient, compute_project: Project
+    ) -> None:
+
+        response = await compute_client.post(
+            app.url_path_for("compute:create_ethernet_switch", project_id=compute_project.id),
+            json={"name": "Switch STP", "stp": True},
+        )
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["stp"] is True
+        node = compute_project.get_node(response.json()["node_id"])
+        node._ubridge_send.assert_any_call(f'brctl stp "{node._bridge_name}" on')
+
+        # it can be turned off on the running switch
+        response = await compute_client.put(
+            app.url_path_for(
+                "compute:update_ethernet_switch", project_id=compute_project.id, node_id=response.json()["node_id"]
+            ),
+            json={"stp": False},
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["stp"] is False
+        node._ubridge_send.assert_called_with(f'brctl stp "{node._bridge_name}" off')
 
     async def test_ethernet_switch_create_releases_a_leftover_bridge(
         self, app: FastAPI, compute_client: AsyncClient, compute_project: Project
@@ -192,6 +218,48 @@ class TestEthernetSwitchNodesRoutes:
             json=params,
         )
         assert response.status_code == status.HTTP_201_CREATED
+
+    async def test_ethernet_switch_console_type_gets_a_console_port(
+        self, app: FastAPI, compute_client: AsyncClient, compute_project: Project, ethernet_switch: dict
+    ) -> None:
+
+        assert ethernet_switch["console_type"] == "none"
+        assert ethernet_switch["console"] is None
+
+        with patch(f"{_NODE.rsplit('.', 1)[0]}.EmbedShellServer") as server_class:
+            server_class.return_value.start = AsyncMock()
+            server_class.return_value.stop = AsyncMock()
+            response = await compute_client.put(
+                app.url_path_for(
+                    "compute:update_ethernet_switch",
+                    project_id=ethernet_switch["project_id"],
+                    node_id=ethernet_switch["node_id"],
+                ),
+                json={"console_type": "telnet"},
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["console_type"] == "telnet"
+        console = response.json()["console"]
+        assert console is not None
+        server_class.return_value.start.assert_awaited_once_with(
+            compute_project.get_node(ethernet_switch["node_id"]).manager.port_manager.console_host, console
+        )
+
+    async def test_ethernet_switch_console_ws_rejects_invalid_credentials(
+        self, app: FastAPI, compute_client: AsyncClient, ethernet_switch: dict
+    ) -> None:
+
+        ws_path = (
+            f"/v3/compute/projects/{ethernet_switch['project_id']}/ethernet_switch/nodes/"
+            f"{ethernet_switch['node_id']}/console/ws"
+        )
+        with patch(f"{_NODE}.start_websocket_console", new_callable=AsyncMock) as mock:
+            async with AsyncClient(base_url="http://test-api", transport=ASGIWebSocketTransport(app=app)) as ws_client:
+                async with aconnect_ws(ws_path, ws_client, auth=("wrong_user", "wrong_password")) as ws:
+                    json_error = await ws.receive_json()
+                    assert "Could not authenticate" in json_error["event"]["message"]
+            assert not mock.called
 
     async def test_ethernet_switch_update(
         self, app: FastAPI, compute_client: AsyncClient, compute_project: Project, ethernet_switch: dict

@@ -14,7 +14,6 @@
     "maintainer": "Community",
     "maintainer_email": "",
     "usage": "Default username/password: admin/Admin123.",
-    "symbol": ":/symbols/asa.svg",
     "first_port_name": "Gigabit0/0 (Mgmt)",
     "port_name_format": "Gigabit0/{port1}",
     "qemu": {

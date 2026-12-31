@@ -28,7 +28,7 @@ be charged for their projects. A project without an owner can only
 be used by superadmins, who are never limited.
 
 Only the node types that consume resources are counted (a QEMU, Docker,
-Dynamips, IOU, VPCS, VirtualBox or VMware node); always-running node
+Dynamips, IOU or VPCS node); always-running node
 types (Ethernet switch, hub, cloud, NAT) are free.
 Usage covers every project known to the controller, opened or closed:
 opened projects are counted from memory, closed projects from their
@@ -60,7 +60,7 @@ log = logging.getLogger(__name__)
 
 # The node types that count against a quota. Keep in sync with the
 # complement of Node.is_always_running().
-QUOTA_COUNTED_TYPES = frozenset({"qemu", "docker", "dynamips", "vpcs", "vmware", "virtualbox", "iou"})
+QUOTA_COUNTED_TYPES = frozenset({"qemu", "docker", "dynamips", "vpcs", "iou"})
 
 # In-flight reservations, keyed by owner username. The plain dict/Counter
 # operations here never await, so they are atomic on the event loop.

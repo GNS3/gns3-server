@@ -609,6 +609,21 @@ class TestLogout:
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
         assert response.json()["message"] == f"Token has been revoked for '{test_user.username}'"
 
+    async def test_token_is_rejected_after_password_change(
+        self, app: FastAPI, unauthorized_client: AsyncClient, test_user: User
+    ) -> None:
+
+        credentials = {"username": test_user.username, "password": "user1_password"}
+        response = await unauthorized_client.post(app.url_path_for("authenticate"), json=credentials)
+        headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+        # same password again so the other tests can still log in
+        await unauthorized_client.put(
+            app.url_path_for("update_logged_in_user"), json={"password": "user1_password"}, headers=headers
+        )
+        response = await unauthorized_client.get(app.url_path_for("get_logged_in_user"), headers=headers)
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
     async def test_new_token_works_after_logout_and_relogin(
         self,
         app: FastAPI,

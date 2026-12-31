@@ -42,6 +42,8 @@ from .dependencies.rbac import has_privilege, has_privilege_on_websocket
 
 log = logging.getLogger(__name__)
 
+COMPUTE_STATISTICS_TIMEOUT = 5
+
 router = APIRouter()
 
 NOTIFICATION_PRIVILEGE = "Notification.Audit"
@@ -216,14 +218,17 @@ async def statistics() -> dict:
 
     controller = Controller.instance()
 
-    # Compute statistics (existing behavior)
-    compute_statistics = []
-    for compute in list(controller.computes.values()):
+    async def compute_statistic(compute):
         try:
-            r = await compute.get("/statistics")
-            compute_statistics.append({"compute_id": compute.id, "compute_name": compute.name, "statistics": r.json})
-        except ControllerError as e:
-            log.error(f"Could not retrieve statistics on compute {compute.name}: {e}")
+            async with asyncio.timeout(COMPUTE_STATISTICS_TIMEOUT):
+                r = await compute.get("/statistics")
+            return {"compute_id": compute.id, "compute_name": compute.name, "statistics": r.json}
+        except (ControllerError, TimeoutError) as e:
+            log.error(f"Could not retrieve statistics on compute {compute.name}: {e or 'timeout'}")
+
+    # Query the computes in parallel so an unreachable one cannot hold up the whole page
+    results = await asyncio.gather(*(compute_statistic(compute) for compute in list(controller.computes.values())))
+    compute_statistics = [result for result in results if result]
 
     # Project statistics
     projects = list(controller.projects.values())

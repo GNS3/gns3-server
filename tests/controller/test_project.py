@@ -29,6 +29,7 @@ import pytest_asyncio
 from gns3server.controller import qemu_overlay
 from gns3server.controller.controller_error import (
     ComputeConflictError,
+    ControllerBadRequestError,
     ControllerError,
     ControllerForbiddenError,
     ControllerNotFoundError,
@@ -953,10 +954,7 @@ async def test_duplicate(project, controller):
         compute, "test", None, node_type="vpcs", properties={"startup_config": "test.cfg"}
     )
 
-    # We allow node not allowed for standard import / export
-    remote_virtualbox = await project.add_node(
-        compute, "test", None, node_type="vmware", properties={"startup_config": "test.cfg"}
-    )
+    remote_qemu = await project.add_node(compute, "test", None, node_type="qemu", properties={"ram": 256})
 
     new_project = await project.duplicate(name="Hello", user="user1")
     assert new_project.id != project.id
@@ -1153,6 +1151,18 @@ async def test_console_reset_all_skips_nodes_with_missing_images(project):
     await project.reset_console_all()
 
     node.reset_console.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_project_name_cannot_be_a_path(controller, project):
+
+    for action in (controller.add_project, project.update, project.duplicate):
+        with pytest.raises(ControllerBadRequestError):
+            await action(name="../x")
+    with pytest.raises(ControllerBadRequestError):
+        controller.get_free_project_name("../x")  # used by the import
+    assert os.listdir(controller.projects_directory()) == [project.id]
+    assert os.listdir(project.path) == ["Test.gns3"]
 
 
 @pytest.mark.asyncio

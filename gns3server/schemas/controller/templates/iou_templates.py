@@ -28,7 +28,7 @@ from . import Category, TemplateBase
 class IOUTemplateBase(TemplateBase):
     category: Optional[Category] = Category.router
     default_name_format: Optional[str] = "IOU{0}"
-    symbol: Optional[str] = "multilayer_switch"
+    symbol: Optional[str] = ":/symbols/multilayer_switch.svg"
     path: Optional[str] = Field(None, description="Path of IOU executable")
     ethernet_adapters: Optional[int] = Field(2, ge=0, description="Number of ethernet adapters")
     serial_adapters: Optional[int] = Field(2, ge=0, description="Number of serial adapters")

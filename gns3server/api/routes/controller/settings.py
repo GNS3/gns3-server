@@ -77,11 +77,9 @@ RESTART_REQUIRED = frozenset(
     }
 )
 
-# never expose these sections (deprecated) nor the secret managed outside
-# the configuration file; must match the response model in schemas.controller.settings
+# never expose the secret managed outside the configuration file;
+# must match the response model in schemas.controller.settings
 _DUMP_EXCLUDE = {
-    "VirtualBox": True,
-    "VMware": True,
     "Controller": {"jwt_secret_key": True},
 }
 

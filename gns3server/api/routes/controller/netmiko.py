@@ -25,7 +25,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from gns3server import schemas
-from gns3server.agent.gns3_copilot.utils.netmiko_device_types import NETMIKO_DEVICE_TYPE_ALLOWLIST
+from gns3server.agent.gns3_copilot.executors.registry import get_default_registry
 
 from .dependencies.authentication import get_current_active_user
 
@@ -42,51 +42,28 @@ _device_types_cache: Optional[schemas.NetmikoDeviceTypeList] = None
 def _load_netmiko_device_types() -> schemas.NetmikoDeviceTypeList:
     """
     Build the list of device types usable over GNS3 console paths, from the
-    curated allowlist (see gns3server.agent.gns3_copilot.utils.netmiko_device_types).
+    executor-module registry — the single admission source for execution:
+    a device type is listed only when a module backs it.
 
-    The raw Netmiko CLASS_MAPPER is not exposed: most of its platform types
-    connect over SSH and can never work against the Telnet serial console
-    that GNS3 device command runners target.
-
-    Imports Netmiko and the GNS3-copilot custom drivers (which register
-    additional 'gns3_*' device types into Netmiko's CLASS_MAPPER on import),
-    then intersects the allowlist with the installed CLASS_MAPPER: entries
-    dropped by a Netmiko upgrade disappear until the allowlist is updated.
-
-    Raises:
-        ImportError: If Netmiko is not installed (ai-features extra).
+    Imports Netmiko transitively (the builtin executor modules import the
+    executors base, which pulls Netmiko in); raises ImportError when
+    Netmiko is not installed (ai-features extra).
     """
-
-    import importlib
 
     import netmiko
 
-    # "from netmiko import ssh_dispatcher" is shadowed by a function of the same
-    # name in netmiko's __init__, so import the module through importlib
-    sd = importlib.import_module("netmiko.ssh_dispatcher")
-
-    # Importing the package auto-registers all custom drivers (in case nothing
-    # imported them yet); failures are logged by the package itself, do not
-    # fail the whole endpoint.
-    try:
-        importlib.import_module("gns3server.agent.gns3_copilot.utils.custom_netmiko")
-    except Exception as e:
-        log.warning(f"Could not register GNS3-copilot custom Netmiko drivers: {e}")
-
+    registry = get_default_registry()
     device_types = []
-    for entry in NETMIKO_DEVICE_TYPE_ALLOWLIST:
-        if entry.name not in sd.CLASS_MAPPER:
-            log.warning(
-                f"Allowlisted Netmiko device type '{entry.name}' is not provided by the installed "
-                f"Netmiko version; skipping it"
-            )
-            continue
+    for name in registry.supported_device_types():
+        module = registry.module_for(name)
         device_types.append(
             schemas.NetmikoDeviceType(
-                name=entry.name, telnet="_telnet" in entry.name, custom=entry.custom, note=entry.note
+                name=name,
+                telnet=name.endswith("_telnet"),
+                custom=name.startswith("gns3_"),
+                note=module.DESCRIPTION,
             )
         )
-    device_types.sort(key=lambda device_type: device_type.name)
     return schemas.NetmikoDeviceTypeList(netmiko_version=netmiko.__version__, device_types=device_types)
 
 

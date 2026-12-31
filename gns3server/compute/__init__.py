@@ -20,11 +20,9 @@ import sys
 from .builtin import Builtin
 from .dynamips import Dynamips
 from .qemu import Qemu
-from .virtualbox import VirtualBox
-from .vmware import VMware
 from .vpcs import VPCS
 
-MODULES = [Builtin, VPCS, VirtualBox, Dynamips, Qemu, VMware]
+MODULES = [Builtin, VPCS, Dynamips, Qemu]
 
 if (
     sys.platform.startswith("linux")

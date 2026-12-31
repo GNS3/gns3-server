@@ -43,7 +43,6 @@ async def export_project(
     include_images=False,
     include_snapshots=False,
     keep_compute_ids=False,
-    allow_all_nodes=False,
     reset_mac_addresses=False,
 ):
     """
@@ -58,7 +57,6 @@ async def export_project(
     :param include_images: save OS images to the zip file
     :param include_snapshots: save snapshots to the zip file
     :param keep_compute_ids: If false replace all compute IDs by local (standard behavior for .gns3project to make it portable)
-    :param allow_all_nodes: Allow all nodes type to be included in the zip even if not portable
     :param reset_mac_addresses: Reset MAC addresses for each node.
     """
 
@@ -81,7 +79,6 @@ async def export_project(
                 zstream,
                 include_images,
                 keep_compute_ids,
-                allow_all_nodes,
                 temporary_dir,
                 reset_mac_addresses,
             )
@@ -105,6 +102,10 @@ async def export_project(
         zstream.writestr(name, content)
 
     # Export the local files
+    # Symbolic links are not exported: an archive link entry carries only the
+    # target path, which is meaningless on another machine, and restoring links
+    # from an archive is a path traversal risk on import.
+    symlink_count = 0
     for root, dirs, files in os.walk(project._path, topdown=True, followlinks=False):
         try:
             files = [f for f in files if _is_exportable(os.path.join(root, f), include_snapshots)]
@@ -112,15 +113,17 @@ async def export_project(
                 path = os.path.join(root, file)
                 if os.path.relpath(path, project._path) in startup_names:
                     continue
-                if not os.path.islink(path):
-                    try:
-                        # check if we can export the file
-                        open(path).close()
-                    except OSError as e:
-                        msg = f"Could not export file {path}: {e}"
-                        log.warning(msg)
-                        project.emit_notification("log.warning", {"message": msg})
-                        continue
+                if os.path.islink(path):
+                    symlink_count += 1
+                    continue
+                try:
+                    # check if we can export the file
+                    open(path).close()
+                except OSError as e:
+                    msg = f"Could not export file {path}: {e}"
+                    log.warning(msg)
+                    project.emit_notification("log.warning", {"message": msg})
+                    continue
                 # ignore the .gns3 file
                 if file.endswith(".gns3"):
                     continue
@@ -129,6 +132,9 @@ async def export_project(
             # save empty directories
             for directory in dirs:
                 path = os.path.join(root, directory)
+                if os.path.islink(path):
+                    symlink_count += 1
+                    continue
                 if path == temporary_dir:
                     continue
                 if include_snapshots is False and path.endswith("snapshots"):
@@ -138,6 +144,14 @@ async def export_project(
         except FileNotFoundError as e:
             log.warning(f"Cannot export local file: {e}")
             continue
+    if symlink_count:
+        msg = (
+            f"{symlink_count} symbolic link(s) in the project directory were not exported: "
+            "links are no longer included in project archives. "
+            "Copy the target file into the project if you need it."
+        )
+        log.warning(msg)
+        project.emit_notification("log.warning", {"message": msg})
 
     # Export files from remote computes
     for compute in project.computes:
@@ -227,7 +241,7 @@ def _is_exportable(path, include_snapshots=False):
 
 
 async def _patch_project_file(
-    project, path, zstream, include_images, keep_compute_ids, allow_all_nodes, temporary_dir, reset_mac_addresses
+    project, path, zstream, include_images, keep_compute_ids, temporary_dir, reset_mac_addresses
 ):
     """
     Patch a project file (.gns3) to export a project.
@@ -256,15 +270,6 @@ async def _patch_project_file(
         if "nodes" in topology["topology"]:
             for node in topology["topology"]["nodes"]:
                 compute_id = node.get("compute_id", "local")
-
-                if node["node_type"] == "virtualbox" and node.get("properties", {}).get("linked_clone"):
-                    raise ControllerError(
-                        "Projects with a linked {} clone node cannot not be exported. Please use Qemu instead.".format(
-                            node["node_type"]
-                        )
-                    )
-                if not allow_all_nodes and node["node_type"] in ["virtualbox", "vmware"]:
-                    raise ControllerError("Projects with a {} node cannot be exported".format(node["node_type"]))
 
                 if not keep_compute_ids:
                     node["compute_id"] = "local"  # To make project portable all node by default run on local
@@ -342,6 +347,8 @@ def _export_local_image(image, zstream, export_name=None, image_type=None):
     """
 
     from ..compute import MODULES
+    from ..utils.images import images_directories
+    from ..utils.path import is_safe_path
 
     for module in MODULES:
         if image_type and getattr(module, "_NODE_TYPE", None) != image_type:
@@ -357,6 +364,20 @@ def _export_local_image(image, zstream, export_name=None, image_type=None):
             path = image
         else:
             path = os.path.join(images_directory, image)
+
+        # only export files from the image directories, never another file of the server
+        path = os.path.abspath(path)
+        allowed_directories = [images_directory, *images_directories(module._NODE_TYPE)]
+        if not any(is_safe_path(path, d) for d in allowed_directories):
+            log.warning(f"Image '{image}' is not in an image directory and is not exported")
+            continue
+
+        if os.path.islink(path):
+            # A symlinked image is not exported: the archive would carry only the target
+            # path, and the image content must be provided by the importing side through
+            # its own channels (image directories, etc).
+            log.warning(f"Image '{image}' is a symbolic link and is not exported")
+            continue
 
         if os.path.exists(path):
             arcname = os.path.join("images", directory, export_name or os.path.basename(image))

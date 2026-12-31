@@ -18,8 +18,7 @@
 """
 Schemas for the server settings endpoints (GET/PUT /v3/settings).
 
-The VirtualBox and VMware sections are deprecated and intentionally not
-exposed. Controller.jwt_secret_key is excluded everywhere: it is loaded
+Controller.jwt_secret_key is excluded everywhere: it is loaded
 from the secrets directory and overrides whatever the configuration file
 says, so exposing or writing it via the API would be useless at best and
 a secret leak at worst.
@@ -28,11 +27,12 @@ a secret leak at worst.
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..config import (
     BuiltinSymbolTheme,
     ControllerSettings,
+    DockerSettings,
     DynamipsSettings,
     IOUSettings,
     LDAPSettings,
@@ -97,6 +97,7 @@ class SettingsResponse(BaseModel):
     Dynamips: DynamipsSettings
     IOU: IOUSettingsResponse
     Qemu: QemuSettings
+    Docker: DockerSettings
     WebWireshark: WebWiresharkSettings
 
 
@@ -127,6 +128,10 @@ class ServerSettingsUpdate(BaseModel):
     resources_path: Optional[str] = None
     default_symbol_theme: Optional[BuiltinSymbolTheme] = None
     allow_raw_images: Optional[bool] = None
+    # read per-link at wiring time (udp_link): hot-apply, no restart required
+    enable_kernel_datapath: Optional[bool] = None
+    enable_vxlan_cross_compute: Optional[bool] = None
+    vxlan_dstport: Optional[int] = Field(None, ge=1, le=65535)
     auto_discover_images: Optional[bool] = None
     image_sync_interval: Optional[int] = Field(None, ge=10)
     report_errors: Optional[bool] = None
@@ -207,6 +212,25 @@ class QemuSettingsUpdate(BaseModel):
     aavmf_firmware_dir: Optional[str] = None
 
 
+class DockerSettingsUpdate(BaseModel):
+    # root paths are validated when the merged settings are checked against
+    # DockerSettings in update_config (absolute paths, no ".." segments)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    allow_host_binds: Optional[bool] = None
+    host_bind_roots: Optional[List[str]] = None
+    allow_aux_console_on_privileged_containers: Optional[bool] = None
+
+    @field_validator("host_bind_roots", mode="before")
+    @classmethod
+    def split_host_bind_roots(cls, v):
+        # the configuration file (and API consumers) use the semicolon-
+        # separated form; DockerSettings applies the same convention
+        if v and isinstance(v, str):
+            return v.split(";")
+        return v
+
+
 class WebWiresharkSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -251,6 +275,7 @@ class SettingsUpdate(BaseModel):
     Dynamips: Optional[DynamipsSettingsUpdate] = None
     IOU: Optional[IOUSettingsUpdate] = None
     Qemu: Optional[QemuSettingsUpdate] = None
+    Docker: Optional[DockerSettingsUpdate] = None
     WebWireshark: Optional[WebWiresharkSettingsUpdate] = None
 
 

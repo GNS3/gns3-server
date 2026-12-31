@@ -145,7 +145,7 @@ async def _add_nio_binding(node, adapter_number, port_number, nio):
     """
 
     manager_name = type(node.manager).__name__
-    # Adapter-based nodes: docker / qemu / vmware / virtualbox take
+    # Adapter-based nodes: docker / qemu take
     # (adapter_number, nio); iou additionally takes port_number. Docker
     # adapters can be multi-port (e.g. iol-runner nodes model 4 ports per
     # adapter): dropping port_number would bind every NIO to port 0, where
@@ -153,7 +153,7 @@ async def _add_nio_binding(node, adapter_number, port_number, nio):
     # end up cross-wired (observed as dead direct links after reopen).
     if manager_name == "Docker":
         await node.adapter_add_nio_binding(adapter_number, nio, port_number)
-    elif manager_name in ("Qemu", "VMware", "VirtualBox"):
+    elif manager_name == "Qemu":
         await node.adapter_add_nio_binding(adapter_number, nio)
     elif manager_name == "IOU":
         await node.adapter_add_nio_binding(adapter_number, port_number, nio)
@@ -186,7 +186,7 @@ def _get_existing_nio(node, adapter_number, port_number):
     manager_name = type(node.manager).__name__
     if manager_name == "Docker":
         return node.get_nio(adapter_number, port_number)
-    elif manager_name in ("Qemu", "VMware", "VirtualBox"):
+    elif manager_name == "Qemu":
         return node.get_nio(adapter_number)
     elif manager_name == "IOU":
         return node.get_nio(adapter_number, port_number)
@@ -220,7 +220,7 @@ async def _update_nio_binding(node, adapter_number, port_number, nio):
     manager_name = type(node.manager).__name__
     if manager_name == "Docker":
         await node.adapter_update_nio_binding(adapter_number, nio, port_number)
-    elif manager_name in ("Qemu", "VMware", "VirtualBox"):
+    elif manager_name == "Qemu":
         await node.adapter_update_nio_binding(adapter_number, nio)
     elif manager_name == "IOU":
         await node.adapter_update_nio_binding(adapter_number, port_number, nio)
@@ -443,22 +443,42 @@ async def delete_compute_project_file(file_path: str, project: Project = Depends
 
     file_path = urllib.parse.unquote(file_path)
     path = os.path.normpath(file_path)
+    path_abs = os.path.abspath(os.path.join(project.path, path))
+    project_abs = os.path.abspath(project.path)
 
-    if not is_safe_path(path, project.path):
+    # Lexical containment for the target entry itself: deleting a leaf symlink
+    # removes the link and never touches its target, so links planted inside a
+    # container persistent volume (their targets resolve outside the project)
+    # can still be cleaned up from the file manager.
+    rel = os.path.relpath(path_abs, project_abs)
+    if rel == os.path.curdir or rel == os.path.pardir or rel.startswith(f"{os.path.pardir}{os.sep}"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Path is outside the project directory")
 
-    path = os.path.join(project.path, path)
-    if not os.path.exists(path):
+    target = os.path.join(project.path, path)
+    if os.path.islink(target):
+        try:
+            os.remove(target)
+        except FileNotFoundError:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        except PermissionError:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permission denied deleting '{target}'")
+        return
+
+    # For real files and directories, containment holds on real paths: a link
+    # in a parent component would otherwise delete host files through it.
+    if not is_safe_path(path, project.path):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Path is outside the project directory")
+    if not os.path.exists(target):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
 
     try:
-        if os.path.isdir(path):
-            shutil.rmtree(path)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
         else:
-            os.remove(path)
+            os.remove(target)
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     except PermissionError:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permission denied deleting '{path}'")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permission denied deleting '{target}'")
     except OSError as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))

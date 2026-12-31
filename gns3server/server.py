@@ -148,16 +148,19 @@ class Server:
     @staticmethod
     def _set_config_defaults_from_command_line(args):
 
-        config = Config.instance().settings
-        config.Server.local = args.local
-        config.Server.allow_remote_console = args.allow
-        config.Server.host = args.host
-        config.Server.port = args.port
+        overrides = {
+            "local": args.local,
+            "allow_remote_console": args.allow,
+            "host": args.host,
+            "port": args.port,
+        }
         if args.certfile:
-            config.Server.certfile = args.certfile
+            overrides["certfile"] = args.certfile
         if args.certkey:
-            config.Server.certkey = args.certkey
-        config.Server.enable_ssl = args.ssl
+            overrides["certkey"] = args.certkey
+        # last: enabling SSL is validated against the certificate files
+        overrides["enable_ssl"] = args.ssl
+        Config.instance().override_server_settings(**overrides)
 
     def _signal_handling(self):
 
@@ -283,7 +286,7 @@ class Server:
         elif not config.Server.compute_password.get_secret_value():
             alphabet = string.ascii_letters + string.digits + string.punctuation
             generated_password = "".join(secrets.choice(alphabet) for _ in range(16))
-            config.Server.compute_password = SecretStr(generated_password)
+            Config.instance().override_server_settings(compute_password=SecretStr(generated_password))
             log.warning(
                 f"Compute authentication is enabled with username '{config.Server.compute_username}' and "
                 f"a randomly generated password. Please set a password in the config file if this compute "

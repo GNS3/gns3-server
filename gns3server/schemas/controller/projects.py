@@ -281,6 +281,11 @@ class NodeFile(BaseModel):
     created_at: Optional[datetime] = Field(None, description="File creation time (ISO 8601)")
     modified_at: Optional[datetime] = Field(None, description="File modification time (ISO 8601)")
     file_type: str = Field(..., description="File type determined by the file command")
+    is_symlink: bool = Field(
+        False,
+        description="Whether the entry is a symbolic link. Links are never followed: "
+        "their content cannot be read or browsed through the API.",
+    )
 
 
 class ProjectCompression(StrEnum):

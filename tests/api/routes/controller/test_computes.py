@@ -16,6 +16,8 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import asyncio
+import json
+import os
 import uuid
 from unittest.mock import MagicMock, patch
 
@@ -25,6 +27,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gns3server.controller import Controller
+from gns3server.controller.controller_error import ComputeConflictError, ComputeError
 from gns3server.db.models import User
 from gns3server.db.repositories.rbac import RbacRepository
 from gns3server.db.repositories.users import UsersRepository
@@ -190,10 +193,104 @@ class TestComputeFeatures:
         ) as mock:
             response = await client.get(app.url_path_for("docker_get_images", compute_id=compute_id))
             mock.assert_called_with("GET", "docker", "images")
+            # containers_count is null: this compute did not report it
             assert response.json() == [
-                {"image": "docker1", "id": None, "size": None, "created": None},
-                {"image": "docker2", "id": None, "size": None, "created": None},
+                {
+                    "image": "docker1",
+                    "id": None,
+                    "size": None,
+                    "created": None,
+                    "templates_count": 0,
+                    "containers_count": None,
+                    "projects_count": 0,
+                },
+                {
+                    "image": "docker2",
+                    "id": None,
+                    "size": None,
+                    "created": None,
+                    "templates_count": 0,
+                    "containers_count": None,
+                    "projects_count": 0,
+                },
             ]
+
+    async def test_compute_list_network_interfaces(self, app: FastAPI, client: AsyncClient) -> None:
+
+        params = {"protocol": "http", "host": "localhost", "port": 4242, "user": "julien", "password": "secure"}
+
+        response = await client.post(app.url_path_for("create_compute"), json=params)
+        compute_id = response.json()["compute_id"]
+
+        interfaces = [
+            {"name": "eth0", "type": "ethernet", "special": False},
+            {"name": "tap0", "type": "tap", "special": False},
+        ]
+        with asyncio_patch("gns3server.controller.compute.Compute.forward", return_value=interfaces) as mock:
+            response = await client.get(f"/v3/computes/{compute_id}/network/interfaces")
+            assert response.status_code == status.HTTP_200_OK
+            mock.assert_called_with("GET", "network", "interfaces")
+            assert [(i["name"], i["type"]) for i in response.json()] == [("eth0", "ethernet"), ("tap0", "tap")]
+
+    async def test_compute_list_docker_images_reports_template_usage(self, app: FastAPI, client: AsyncClient) -> None:
+        """
+        The docker image list reports how many Docker templates reference
+        each image, matched through the canonical name spelling. Unpinned
+        templates count for every compute; a template pinned to another
+        compute counts only there.
+        """
+
+        params = {"protocol": "http", "host": "localhost", "port": 85, "user": "julien", "password": "secure"}
+        response = await client.post(app.url_path_for("create_compute"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        compute_id = response.json()["compute_id"]
+
+        unpinned_template = {
+            "name": "Usage count template",
+            # a different spelling of the listed image
+            "image": "docker.io/library/usage-count:1",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=unpinned_template)
+        assert response.status_code == status.HTTP_201_CREATED
+        template_id = response.json()["template_id"]
+
+        pinned_elsewhere_template = {
+            "name": "Pinned elsewhere template",
+            "compute_id": "local",
+            "image": "usage-count:1",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=pinned_elsewhere_template)
+        assert response.status_code == status.HTTP_201_CREATED
+        pinned_elsewhere_template_id = response.json()["template_id"]
+
+        pinned_here_template = {
+            "name": "Pinned here template",
+            "compute_id": compute_id,
+            "image": "usage-count:1",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=pinned_here_template)
+        assert response.status_code == status.HTTP_201_CREATED
+        pinned_here_template_id = response.json()["template_id"]
+
+        with asyncio_patch(
+            "gns3server.controller.compute.Compute.forward",
+            return_value=[{"image": "usage-count:1", "id": "aaa", "size": 1, "created": 1, "containers_count": 2}],
+        ):
+            response = await client.get(app.url_path_for("docker_get_images", compute_id=compute_id))
+            assert response.status_code == status.HTTP_200_OK
+            body = response.json()
+            # the unpinned template and the one pinned to this compute
+            # count; the one pinned to another compute does not
+            assert body[0]["templates_count"] == 2
+            assert body[0]["containers_count"] == 2
+
+        # clean up so later tests counting templates are not affected
+        await client.delete(app.url_path_for("delete_template", template_id=template_id))
+        await client.delete(app.url_path_for("delete_template", template_id=pinned_elsewhere_template_id))
+        await client.delete(app.url_path_for("delete_template", template_id=pinned_here_template_id))
 
     async def test_compute_pull_docker_image(self, app: FastAPI, client: AsyncClient, test_compute: Compute) -> None:
 
@@ -272,13 +369,14 @@ class TestComputeFeatures:
         self, app: FastAPI, client: AsyncClient, test_compute: Compute
     ) -> None:
         """
-        A deletion is refused while a template references the image, matched
-        through the image reference spelling, and the compute is not touched.
+        A deletion is refused while a template that can run on this compute
+        references the image, matched through the image reference spelling,
+        and the compute is not touched.
         """
 
         new_template = {
             "name": "Alpine conflict test",
-            "compute_id": "local",
+            "compute_id": str(test_compute.compute_id),
             # a different spelling of the deleted 'alpine:3'
             "image": "docker.io/library/alpine:3",
             "template_type": "docker",
@@ -300,6 +398,56 @@ class TestComputeFeatures:
             assert "referenced by template(s): Alpine conflict test" in body["message"]
             compute.http_query.assert_not_called()
 
+    async def test_compute_delete_docker_image_ignores_templates_pinned_elsewhere(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        A template pinned to another compute cannot run this compute's copy
+        of the image, so it does not block the deletion and is absent from
+        the deletion notification.
+        """
+
+        new_template = {
+            "name": "Pinned elsewhere conflict test",
+            "compute_id": "local",
+            # an image no other test in this class references: the assertions
+            # below are exact and the class shares one database
+            "image": "gns3/pinned-elsewhere:1",
+            "template_type": "docker",
+        }
+        response = await client.post(app.url_path_for("create_template"), json=new_template)
+        assert response.status_code == status.HTTP_201_CREATED
+        template_id = response.json()["template_id"]
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
+            response = await client.delete(
+                app.url_path_for(
+                    "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/pinned-elsewhere:1"
+                )
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            compute.http_query.assert_called_once_with(
+                "DELETE", "/docker/images/gns3/pinned-elsewhere:1", params={"force": "false"}
+            )
+            controller.return_value.notification.controller_emit.assert_called_once_with(
+                "docker.image.deleted",
+                {
+                    "compute_id": str(test_compute.compute_id),
+                    "image": "gns3/pinned-elsewhere:1",
+                    "referenced_by_templates": [],
+                    "referenced_by_projects": [],
+                    "computes": [],
+                },
+            )
+
+        # clean up: the class shares one database and counts templates
+        await client.delete(app.url_path_for("delete_template", template_id=template_id))
+
     async def test_compute_delete_docker_image_force_overrides_template_reference(
         self, app: FastAPI, client: AsyncClient, test_compute: Compute
     ) -> None:
@@ -310,7 +458,7 @@ class TestComputeFeatures:
 
         new_template = {
             "name": "Alpine force test",
-            "compute_id": "local",
+            "compute_id": str(test_compute.compute_id),
             # an image no other test in this class references: the assertions
             # below are exact and the class shares one database
             "image": "gns3/force-delete-test:2",
@@ -323,6 +471,8 @@ class TestComputeFeatures:
         compute.http_query = AsyncioMagicMock(return_value={})
         with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
             controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
             response = await client.delete(
                 app.url_path_for(
                     "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/force-delete-test:2"
@@ -339,6 +489,8 @@ class TestComputeFeatures:
                     "compute_id": str(test_compute.compute_id),
                     "image": "gns3/force-delete-test:2",
                     "referenced_by_templates": ["Alpine force test"],
+                    "referenced_by_projects": [],
+                    "computes": [],
                 },
             )
 
@@ -354,6 +506,8 @@ class TestComputeFeatures:
         compute.http_query = AsyncioMagicMock(return_value={})
         with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
             controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
             response = await client.delete(
                 app.url_path_for(
                     "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/delete-event-test:1"
@@ -366,8 +520,269 @@ class TestComputeFeatures:
                     "compute_id": str(test_compute.compute_id),
                     "image": "gns3/delete-event-test:1",
                     "referenced_by_templates": [],
+                    "referenced_by_projects": [],
+                    "computes": [],
                 },
             )
+
+    @staticmethod
+    async def _add_closed_project_with_docker_node(controller: Controller, name: str, compute_id: str, image: str):
+        """
+        Register a closed project whose .gns3 contains a single Docker node,
+        mirroring how the controller picks up existing projects from disk.
+        """
+
+        project_dir = os.path.join(controller.projects_directory(), name)
+        os.makedirs(project_dir)
+        project_id = str(uuid.uuid4())
+        topology = {
+            "name": name,
+            "project_id": project_id,
+            "topology": {
+                "computes": [],
+                "links": [],
+                "drawings": [],
+                "nodes": [
+                    {
+                        "node_id": str(uuid.uuid4()),
+                        "node_type": "docker",
+                        "compute_id": compute_id,
+                        "name": "docker-node",
+                        "properties": {"image": image},
+                    }
+                ],
+            },
+        }
+        with open(os.path.join(project_dir, f"{name}.gns3"), "w+") as f:
+            json.dump(topology, f)
+        return await controller.add_project(
+            project_id=project_id, name=name, path=project_dir, filename=f"{name}.gns3", status="closed"
+        )
+
+    async def test_compute_delete_docker_image_refused_while_used_by_project(
+        self, app: FastAPI, client: AsyncClient, controller: Controller
+    ) -> None:
+        """
+        A deletion is refused while a node in a project (opened or closed)
+        on this compute uses the image: closed projects leave no container
+        behind, so only the topology can tell. The scan matches the
+        canonical image name spelling and only protects the compute the
+        node runs on.
+        """
+
+        params = {"protocol": "http", "host": "localhost", "port": 87, "user": "julien", "password": "secure"}
+        response = await client.post(app.url_path_for("create_compute"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        compute_id = response.json()["compute_id"]
+
+        project = await self._add_closed_project_with_docker_node(
+            controller, "Docker image guard", compute_id, "docker.io/gns3/project-guard:1"
+        )
+        try:
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=compute_id, image="gns3/project-guard:1")
+            )
+            assert response.status_code == status.HTTP_409_CONFLICT
+            body = response.json()
+            assert body["code"] == "image_referenced_by_projects"
+            assert body["details"]["referenced_by_projects"] == ["Docker image guard"]
+            assert "referenced by node(s) in project(s): Docker image guard" in body["message"]
+
+            # the same image on another compute is not protected by this node
+            assert controller.find_projects_using_docker_image("local", "gns3/project-guard:1") == []
+            assert controller.find_projects_using_docker_image(compute_id, "gns3/project-guard:1") == [
+                "Docker image guard"
+            ]
+        finally:
+            controller.remove_project(project)
+
+    async def test_compute_delete_docker_image_force_overrides_project_reference(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        force=true deletes an image referenced by project nodes and the
+        deletion notification reports the projects.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=["Guarded project"])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
+            response = await client.delete(
+                app.url_path_for(
+                    "docker_delete_image", compute_id=test_compute.compute_id, image="gns3/project-force:1"
+                ),
+                params={"force": True},
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            compute.http_query.assert_called_once_with(
+                "DELETE", "/docker/images/gns3/project-force:1", params={"force": "true"}
+            )
+            controller.return_value.notification.controller_emit.assert_called_once_with(
+                "docker.image.deleted",
+                {
+                    "compute_id": str(test_compute.compute_id),
+                    "image": "gns3/project-force:1",
+                    "referenced_by_templates": [],
+                    "referenced_by_projects": ["Guarded project"],
+                    "computes": [],
+                },
+            )
+
+    async def test_compute_delete_docker_image_queued_while_compute_offline(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        An unreachable compute does not fail the deletion: the request is
+        queued and delivered when the compute connects again.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(side_effect=ComputeError("Cannot connect to compute"))
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/offline:1")
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            controller.return_value.queue_docker_image_deletion.assert_called_once_with(
+                str(test_compute.compute_id), "gns3/offline:1", False
+            )
+            queued_calls = [
+                c
+                for c in controller.return_value.notification.controller_emit.call_args_list
+                if c.args[0] == "docker.image.delete.queued"
+            ]
+            assert queued_calls == [
+                (
+                    (
+                        "docker.image.delete.queued",
+                        {"compute_id": str(test_compute.compute_id), "image": "gns3/offline:1"},
+                    ),
+                    {},
+                )
+            ]
+
+    async def test_compute_delete_docker_image_propagates_to_other_computes(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        A Docker image deletion is a named action: after the addressed
+        compute, the same image is deleted on the other computes and the
+        per-compute outcome lands in the notification.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(
+                return_value=[
+                    {"compute_id": "other", "image": "gns3/fanout:1", "status": "deleted"},
+                ]
+            )
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/fanout:1")
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            controller.return_value.propagate_docker_image_deletion.assert_called_once_with(
+                str(test_compute.compute_id), "gns3/fanout:1", False
+            )
+            controller.return_value.notification.controller_emit.assert_called_once_with(
+                "docker.image.deleted",
+                {
+                    "compute_id": str(test_compute.compute_id),
+                    "image": "gns3/fanout:1",
+                    "referenced_by_templates": [],
+                    "referenced_by_projects": [],
+                    "computes": [{"compute_id": "other", "image": "gns3/fanout:1", "status": "deleted"}],
+                },
+            )
+
+    async def test_compute_delete_docker_image_without_propagation(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        propagate=false restricts the deletion to the addressed compute.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/local-only:1"),
+                params={"propagate": False},
+            )
+            assert response.status_code == status.HTTP_204_NO_CONTENT
+            controller.return_value.propagate_docker_image_deletion.assert_not_called()
+            controller.return_value.notification.controller_emit.assert_called_once_with(
+                "docker.image.deleted",
+                {
+                    "compute_id": str(test_compute.compute_id),
+                    "image": "gns3/local-only:1",
+                    "referenced_by_templates": [],
+                    "referenced_by_projects": [],
+                    "computes": [],
+                },
+            )
+
+    async def test_compute_delete_docker_image_surfaces_daemon_conflict(
+        self, app: FastAPI, client: AsyncClient, test_compute: Compute
+    ) -> None:
+        """
+        A 409 from the Docker daemon (image used by a container) is a real
+        refusal, not a connection problem: it is not queued.
+        """
+
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(side_effect=ComputeConflictError("url", {"message": "in use"}))
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            controller.return_value.find_projects_using_docker_image = MagicMock(return_value=[])
+            controller.return_value.propagate_docker_image_deletion = AsyncioMagicMock(return_value=[])
+            response = await client.delete(
+                app.url_path_for("docker_delete_image", compute_id=test_compute.compute_id, image="gns3/busy:1")
+            )
+            assert response.status_code == status.HTTP_409_CONFLICT
+            controller.return_value.queue_docker_image_deletion.assert_not_called()
+
+    async def test_compute_list_docker_images_reports_project_usage(
+        self, app: FastAPI, client: AsyncClient, controller: Controller
+    ) -> None:
+        """
+        The docker image list reports how many projects (opened or closed)
+        use each image on this compute, matched through the canonical image
+        name spelling.
+        """
+
+        params = {"protocol": "http", "host": "localhost", "port": 89, "user": "julien", "password": "secure"}
+        response = await client.post(app.url_path_for("create_compute"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        compute_id = response.json()["compute_id"]
+
+        project = await self._add_closed_project_with_docker_node(
+            controller, "Docker image usage", compute_id, "docker.io/gns3/project-usage:1"
+        )
+        try:
+            with asyncio_patch(
+                "gns3server.controller.compute.Compute.forward",
+                return_value=[{"image": "gns3/project-usage:1"}, {"image": "unused:latest"}],
+            ):
+                response = await client.get(app.url_path_for("docker_get_images", compute_id=compute_id))
+            assert response.status_code == status.HTTP_200_OK
+            body = response.json()
+            assert body[0]["projects_count"] == 1
+            assert body[1]["projects_count"] == 0
+        finally:
+            controller.remove_project(project)
 
     async def test_compute_load_docker_image(self, app: FastAPI, client: AsyncClient, test_compute: Compute) -> None:
 
@@ -389,29 +804,34 @@ class TestComputeFeatures:
             assert hasattr(kwargs["data"], "__aiter__")
             assert response.status_code == status.HTTP_204_NO_CONTENT
 
-    async def test_compute_list_virtualbox_vms(self, app: FastAPI, client: AsyncClient) -> None:
+    async def test_compute_import_docker_image(self, app: FastAPI, client: AsyncClient, test_compute: Compute) -> None:
+        # the rootfs sibling of the load forward: the required image name and
+        # the optional digest ride along as query parameters
+        compute = MagicMock()
+        compute.http_query = AsyncioMagicMock(return_value={})
+        with patch("gns3server.api.routes.controller.computes.Controller.instance") as controller:
+            controller.return_value.get_compute.return_value = compute
+            response = await client.post(
+                app.url_path_for("docker_import_image", compute_id=test_compute.compute_id),
+                params={"image": "ceos:4.25.1F", "digest": "sha256:" + "a" * 64},
+                content=b"rootfs tar data",
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            compute.http_query.assert_called_once()
+            args, kwargs = compute.http_query.call_args
+            assert args[0] == "POST"
+            assert args[1] == "/docker/images/import"
+            assert kwargs["params"] == {"image": "ceos:4.25.1F", "digest": "sha256:" + "a" * 64}
+            assert kwargs["timeout"] is None
+            # the request body must be streamed, not buffered
+            assert hasattr(kwargs["data"], "__aiter__")
+            assert response.status_code == status.HTTP_204_NO_CONTENT
 
-        params = {"protocol": "http", "host": "localhost", "port": 4242, "user": "julien", "password": "secure"}
-        response = await client.post(app.url_path_for("get_computes"), json=params)
-        assert response.status_code == status.HTTP_201_CREATED
-        compute_id = response.json()["compute_id"]
+    def test_vm_inventory_routes_are_removed(self, app: FastAPI) -> None:
 
-        with asyncio_patch("gns3server.controller.compute.Compute.forward", return_value=[]) as mock:
-            response = await client.get(app.url_path_for("virtualbox_vms", compute_id=compute_id))
-            mock.assert_called_with("GET", "virtualbox", "vms")
-            assert response.json() == []
-
-    async def test_compute_list_vmware_vms(self, app: FastAPI, client: AsyncClient) -> None:
-
-        params = {"protocol": "http", "host": "localhost", "port": 4243, "user": "julien", "password": "secure"}
-        response = await client.post(app.url_path_for("get_computes"), json=params)
-        assert response.status_code == status.HTTP_201_CREATED
-        compute_id = response.json()["compute_id"]
-
-        with asyncio_patch("gns3server.controller.compute.Compute.forward", return_value=[]) as mock:
-            response = await client.get(app.url_path_for("vmware_vms", compute_id=compute_id))
-            mock.assert_called_with("GET", "vmware", "vms")
-            assert response.json() == []
+        paths = app.openapi()["paths"]
+        assert any(path.endswith("/auto_idlepc") for path in paths)  # the paths of this application are listed
+        assert not any(path.endswith(("/virtualbox/vms", "/vmware/vms")) for path in paths)
 
     # async def test_compute_create_img(self, app: FastAPI, client: AsyncClient) -> None:
     #
@@ -718,6 +1138,8 @@ class TestComputePrivilegeEnforcement:
         assert response.status_code == status.HTTP_403_FORBIDDEN
         response = await client.get(app.url_path_for("get_compute", compute_id="local"), headers=headers)
         assert response.status_code == status.HTTP_403_FORBIDDEN
+        response = await client.get(app.url_path_for("docker_get_images", compute_id="local"), headers=headers)
+        assert response.status_code == status.HTTP_403_FORBIDDEN
         response = await client.post(app.url_path_for("connect_compute", compute_id="local"), headers=headers)
         assert response.status_code == status.HTTP_403_FORBIDDEN
         response = await client.post(app.url_path_for("disconnect_compute", compute_id="local"), headers=headers)
@@ -740,6 +1162,15 @@ class TestComputePrivilegeEnforcement:
 
         response = await client.get(app.url_path_for("get_computes"), headers=headers)
         assert response.status_code == status.HTTP_200_OK
+        # the docker image list is also a Compute.Audit read route: the admin
+        # creates a compute, the Compute.Audit-only user lists its images
+        params = {"protocol": "http", "host": "localhost", "port": 84, "user": "julien", "password": "secure"}
+        response = await client.post(app.url_path_for("create_compute"), json=params)
+        assert response.status_code == status.HTTP_201_CREATED
+        compute_id = response.json()["compute_id"]
+        with asyncio_patch("gns3server.controller.compute.Compute.forward", return_value=[]):
+            response = await client.get(app.url_path_for("docker_get_images", compute_id=compute_id), headers=headers)
+            assert response.status_code == status.HTTP_200_OK
         response = await client.post(app.url_path_for("connect_compute", compute_id="local"), headers=headers)
         assert response.status_code == status.HTTP_403_FORBIDDEN
         response = await client.post(app.url_path_for("disconnect_compute", compute_id="local"), headers=headers)

@@ -19,7 +19,7 @@ import pytest
 from fastapi import FastAPI, status
 from httpx import AsyncClient
 
-from gns3server.agent.gns3_copilot.utils.netmiko_device_types import SUPPORTED_NETMIKO_DEVICE_TYPES
+from gns3server.agent.gns3_copilot.executors.registry import load_builtins
 
 pytestmark = pytest.mark.asyncio
 
@@ -28,7 +28,7 @@ class TestNetmikoRoutes:
     async def test_device_types(self, app: FastAPI, client: AsyncClient) -> None:
         """
         Test listing the device types usable over GNS3 console paths: the
-        curated allowlist intersected with the installed Netmiko library.
+        executor-module registry (only module-backed types are exposed).
         """
 
         pytest.importorskip("netmiko", reason="netmiko is not installed")
@@ -46,8 +46,9 @@ class TestNetmikoRoutes:
         names = [entry["name"] for entry in device_types]
         assert names == sorted(names)
 
-        # only allowlisted types are exposed, each with a validation note
-        assert set(names) <= SUPPORTED_NETMIKO_DEVICE_TYPES
+        # the endpoint lists exactly the registry's module-backed types,
+        # each with the module's description
+        assert set(names) == set(load_builtins().supported_device_types())
         assert all(entry["note"] for entry in device_types)
 
         by_name = {entry["name"]: entry for entry in device_types}

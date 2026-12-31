@@ -198,10 +198,21 @@ class BaseManager:
             node_id = str(uuid4())
 
         node = self._NODE_CLASS(name, node_id, project, self, *args, **kwargs)
-        if inspect.iscoroutinefunction(node.create):
-            await node.create()
-        else:
-            node.create()
+        try:
+            if inspect.iscoroutinefunction(node.create):
+                await node.create()
+            else:
+                node.create()
+        except Exception:
+            # A failed creation must not litter the project with an orphan
+            # node directory (seeded volumes etc. create it eagerly, before
+            # the failure can happen). Only an empty directory is removed:
+            # whatever the failed attempt wrote is left for inspection.
+            try:
+                os.rmdir(os.path.join(project.path, "project-files", self.module_name.lower(), node_id))
+            except OSError:
+                pass
+            raise
         self._nodes[node.id] = node
         project.add_node(node)
         return node
@@ -254,6 +265,8 @@ class BaseManager:
             await node.close()
         else:
             node.close()
+        if isinstance(node, BaseNode):
+            await node.cleanup_temporary_directory()
         return node
 
     async def project_closing(self, project):
@@ -574,6 +587,21 @@ class BaseManager:
             await cancellable_wait_run_in_executor(md5sum, path)
         except OSError as e:
             raise ComputeError(f"Could not write image '{filename}': {e}")
+
+    async def delete_image(self, filename):
+
+        directory = self.get_images_directory()
+        path = os.path.abspath(os.path.join(directory, *os.path.split(filename)))
+        if commonpath([directory, path]) != directory:
+            raise ComputeForbiddenError(f"Could not delete image: {filename}, '{path}' is forbidden")
+        if not os.path.isfile(path):
+            raise ComputeNotFoundError(f"Image '{filename}' not found")
+        log.info(f"Deleting image file '{path}'")
+        try:
+            os.remove(path)
+            remove_checksum(path)
+        except OSError as e:
+            raise ComputeError(f"Could not delete image '{filename}': {e}")
 
     def reset(self):
         """

@@ -225,3 +225,33 @@ class TestResourcesPoolRoutes:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         resources = await pools_repo.get_pool_resources(pool_in_db.resource_pool_id)
         assert len(resources) == 2
+
+
+async def test_project_in_several_pools_keeps_other_memberships(
+    app: FastAPI, client: AsyncClient, db_session: AsyncSession, project: Project
+) -> None:
+
+    pools_repo = ResourcePoolsRepository(db_session)
+    pools = [
+        await pools_repo.create_resource_pool(ResourcePoolCreate(name=f"several-{i}-{uuid.uuid4()}")) for i in range(3)
+    ]
+    for pool in pools:
+        response = await client.put(
+            app.url_path_for("add_resource_to_pool", resource_pool_id=pool.resource_pool_id, resource_id=project.id)
+        )
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+
+    async def pool_ids_of_project():
+        return {p.resource_pool_id for p in await pools_repo.get_resource_memberships(uuid.UUID(project.id))}
+
+    # removing the project from one pool keeps its other memberships
+    await client.delete(
+        app.url_path_for(
+            "remove_resource_from_pool", resource_pool_id=pools[0].resource_pool_id, resource_id=project.id
+        )
+    )
+    assert await pool_ids_of_project() == {pools[1].resource_pool_id, pools[2].resource_pool_id}
+
+    # so does deleting one of the pools
+    await client.delete(app.url_path_for("delete_resource_pool", resource_pool_id=pools[1].resource_pool_id))
+    assert await pool_ids_of_project() == {pools[2].resource_pool_id}

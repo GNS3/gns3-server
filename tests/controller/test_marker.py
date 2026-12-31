@@ -722,6 +722,34 @@ async def test_update_marker_preserves_direction_when_omitted(project):
 
 
 @pytest.mark.asyncio
+async def test_update_marker_clears_tag(project):
+    # Explicit tag=None removes the tag; omitting it keeps the stored value.
+    with _valid_bpf():
+        link = await _make_link(project)
+        await link.start_marker("m", "icmp", tag=9)
+        await link.update_marker("m", bpf="icmp")
+        assert link.markers["m"]["tag"] == 9
+        await link.update_marker("m", tag=None)
+    assert link.markers["m"]["tag"] is None
+
+
+@pytest.mark.asyncio
+async def test_update_marker_definition_clears_tag(project):
+    # Clearing a definition's tag must propagate to every inherited copy.
+    with _valid_bpf():
+        link1 = await _make_link(project)
+        link2 = await _make_link(project)
+        await project.create_marker_definition("arp", "arp", tag=7)
+        for link in (link1, link2):
+            assert link.markers["global-arp"]["tag"] == 7
+        await project.update_marker_definition("arp", tag=None)
+
+    assert project.marker_definitions["arp"]["tag"] is None
+    for link in (link1, link2):
+        assert link.markers["global-arp"]["tag"] is None
+
+
+@pytest.mark.asyncio
 async def test_update_marker_definition_clears_direction(project):
     # Clearing a definition's direction must propagate to every inherited copy.
     # New defs can't carry tx/rx, but a legacy def loaded from an old topology

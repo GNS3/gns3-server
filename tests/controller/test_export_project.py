@@ -17,8 +17,8 @@
 
 
 import json
+import logging
 import os
-import stat
 import tempfile
 import zipfile
 from pathlib import Path
@@ -30,7 +30,7 @@ import pytest
 import pytest_asyncio
 
 from gns3server.controller.controller_error import ControllerError
-from gns3server.controller.export_project import _is_exportable, export_project
+from gns3server.controller.export_project import _export_local_image, _is_exportable, export_project
 from gns3server.controller.import_project import import_project
 from gns3server.controller.project import Project
 from gns3server.schemas.configurations import Selection
@@ -170,9 +170,7 @@ async def test_export(tmpdir, project):
         assert "vm-1/dynamips/test_log.txt" not in myzip.namelist()
         assert "images/IOS/test.image" not in myzip.namelist()
 
-        assert "vm-1/dynamips/symlink" in myzip.namelist()
-        zip_info = myzip.getinfo("vm-1/dynamips/symlink")
-        assert stat.S_ISLNK(zip_info.external_attr >> 16)
+        assert "vm-1/dynamips/symlink" not in myzip.namelist()
 
         with myzip.open("project.gns3") as myfile:
             topo = json.loads(myfile.read().decode())["topology"]
@@ -235,34 +233,6 @@ async def test_export_disallow_running(tmpdir, project, node):
     with pytest.raises(ControllerError):
         with aiozipstream.ZipFile() as z:
             await export_project(z, project, str(tmpdir))
-
-
-@pytest.mark.asyncio
-async def test_export_disallow_some_type(tmpdir, project):
-    """
-    Disallow export for some node type
-    """
-
-    path = project.path
-
-    topology = {"topology": {"nodes": [{"node_type": "vmware"}]}}
-
-    with open(os.path.join(path, "test.gns3"), "w+") as f:
-        json.dump(topology, f)
-
-    with pytest.raises(ControllerError):
-        with aiozipstream.ZipFile() as z:
-            await export_project(z, project, str(tmpdir))
-    with aiozipstream.ZipFile() as z:
-        await export_project(z, project, str(tmpdir), allow_all_nodes=True)
-
-    # VirtualBox is always disallowed
-    topology = {"topology": {"nodes": [{"node_type": "virtualbox", "properties": {"linked_clone": True}}]}}
-    with open(os.path.join(path, "test.gns3"), "w+") as f:
-        json.dump(topology, f)
-    with pytest.raises(ControllerError):
-        with aiozipstream.ZipFile() as z:
-            await export_project(z, project, str(tmpdir), allow_all_nodes=True)
 
 
 @pytest.mark.asyncio
@@ -345,6 +315,48 @@ async def test_export_with_images(tmpdir, project):
 
     with zipfile.ZipFile(str(tmpdir / "zipfile.zip")) as myzip:
         myzip.getinfo("images/IOS/test.image")
+
+
+@pytest.mark.asyncio
+async def test_export_images_outside_images_directory(tmpdir, project):
+    """
+    An image path that points outside the image directories is not exported
+    """
+    from gns3server.compute.qemu import Qemu
+
+    images_dir = tmpdir / "QEMU"
+    os.makedirs(str(images_dir))
+    with open(str(images_dir / "linux.qcow2"), "w+") as f:
+        f.write("IMAGE")
+    with open(str(tmpdir / "secret.txt"), "w+") as f:
+        f.write("SECRET")
+
+    topology = {
+        "topology": {
+            "nodes": [
+                {
+                    "properties": {
+                        "hda_disk_image": str(images_dir / "linux.qcow2"),
+                        "cdrom_image": str(tmpdir / "secret.txt"),
+                        "hdb_disk_image": "../secret.txt",
+                    },
+                    "node_type": "qemu",
+                }
+            ]
+        }
+    }
+    with open(os.path.join(project.path, "test.gns3"), "w+") as f:
+        json.dump(topology, f)
+
+    with aiozipstream.ZipFile() as z:
+        with patch.object(Qemu, "get_images_directory", return_value=str(images_dir)):
+            await export_project(z, project, str(tmpdir), include_images=True)
+            await write_file(str(tmpdir / "zipfile.zip"), z)
+
+    with zipfile.ZipFile(str(tmpdir / "zipfile.zip")) as myzip:
+        assert myzip.read("images/QEMU/linux.qcow2") == b"IMAGE"
+        assert not [n for n in myzip.namelist() if n.startswith("images/") and n != "images/QEMU/linux.qcow2"]
+        assert b"SECRET" not in b"".join(myzip.read(n) for n in myzip.namelist())
 
 
 @pytest.mark.asyncio
@@ -532,7 +544,7 @@ async def _seed_startup_project(project, controller):
     node = await project.add_node(compute, "Router", str(uuid4()), node_type="iou", properties={})
     assignments = SelectionStore(project)
     store = StartupStore(project)
-    save_startup(store, node.id, "cisco_ios_telnet", "hostname SavedRouter\r\n")
+    save_startup(store, node.id, "cisco_ios", "hostname SavedRouter\r\n")
     assignments.assign(node.id, Selection(kind="set", set_id=store.read().selected), 0)
     write_json(assignments.root / "managed" / f"{node.id}.json", {"managed": True})
     journal = Path(project.path) / "project-files" / "iou" / node.id / ".startup-runtime.json"
@@ -587,10 +599,35 @@ async def test_actual_snapshot_restore_restores_assignment_and_runtime_without_s
     assignments.assign(node.id, Selection(kind="none"), 1)
     write_json(journal, {"version": 1, "generation": 9, "state": "clean"})
     store = StartupStore(project)
-    save_startup(store, node.id, "cisco_ios_telnet", "hostname Changed\n", enabled=False)
+    save_startup(store, node.id, "cisco_ios", "hostname Changed\n", enabled=False)
     controller._notification = MagicMock()
     restored = await snapshot.restore()
     assert restored.id == project.id and list(restored.nodes) == [node.id]
     _assert_startup_project_saved(restored, node.id)
     compute = controller._computes["local"]
     assert all(not call.args[0].endswith("/start") for call in compute.post.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_export_local_symlink_image_is_not_exported(tmpdir, caplog):
+    """
+    A symlinked image in the images directory is not exported: the archive would
+    carry only the target path, never the content.
+    """
+
+    os.makedirs(str(tmpdir / "IOS"))
+    with open(str(tmpdir / "IOS" / "real.image"), "w+") as f:
+        f.write("AAA")
+    os.symlink(str(tmpdir / "IOS" / "real.image"), str(tmpdir / "IOS" / "linked.image"))
+
+    z = aiozipstream.ZipFile()
+    with patch("gns3server.compute.Dynamips.get_images_directory", return_value=str(tmpdir / "IOS")):
+        with caplog.at_level(logging.WARNING):
+            _export_local_image("linked.image", z, image_type="dynamips")
+            _export_local_image("real.image", z, image_type="dynamips")
+        await write_file(str(tmpdir / "zipfile.zip"), z)
+
+    with zipfile.ZipFile(str(tmpdir / "zipfile.zip")) as myzip:
+        assert "images/IOS/linked.image" not in myzip.namelist()
+        assert "images/IOS/real.image" in myzip.namelist()
+    assert "is a symbolic link and is not exported" in caplog.text

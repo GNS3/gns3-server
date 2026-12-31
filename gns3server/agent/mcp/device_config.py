@@ -16,7 +16,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 """
-MCP tool handlers for device configuration via Nornir + Netmiko.
+MCP tool handlers for device configuration via Netmiko (executor modules).
 
 These tools connect to network device consoles via telnet/SSH and execute
 configuration or diagnostic commands. Device connection info is automatically
@@ -38,7 +38,6 @@ from typing import Any
 
 from gns3server.agent.gns3_copilot.gns3_client.device_config_commands import DeviceConfigCommandRunner
 from gns3server.agent.gns3_copilot.gns3_client.device_show_commands import DeviceShowCommandRunner
-from gns3server.agent.gns3_copilot.gns3_client.vpcs_commands import VpcsCommandRunner
 
 
 def device_config_send_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> list[dict[str, Any]]:
@@ -49,8 +48,3 @@ def device_config_send_handler(params: dict[str, Any], gns3_ctx: dict[str, Any])
 def device_show_run_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> list[dict[str, Any]]:
     """Run read-only diagnostic (show) commands on network devices."""
     return DeviceShowCommandRunner().run(params, gns3_ctx)
-
-
-def vpcs_config_set_handler(params: dict[str, Any], gns3_ctx: dict[str, Any]) -> list[dict[str, Any]]:
-    """Configure VPCS devices (set IP, gateway, etc.)."""
-    return VpcsCommandRunner().run(params, gns3_ctx)

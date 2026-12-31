@@ -182,8 +182,8 @@ class Drawing:
         # Update node properties with additional elements
         svg_changed = False
         for prop in kwargs:
-            if prop == "drawing_id":
-                pass  # No good reason to change a drawing_id
+            if prop in ("drawing_id", "project_id"):
+                pass  # Read-only identifiers, ignored so a full GET response can be sent back
             elif getattr(self, prop) != kwargs[prop]:
                 if prop == "svg":
                     # To avoid spamming client with large data we don't send the svg if the SVG didn't change

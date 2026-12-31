@@ -54,6 +54,15 @@ class EthernetSwitchPort(BaseModel):
         return self
 
 
+class EthernetSwitchNodePort(EthernetSwitchPort):
+    """
+    A port of an Ethernet switch node, which has settings a template has not (the console of the switch sets them).
+    """
+
+    shutdown: Optional[bool] = Field(False, description="The port is administratively down")
+    description: Optional[str] = Field(None, max_length=200, description="Description of the port")
+
+
 class TelnetConsoleType(StrEnum):
     """
     Supported console types.
@@ -71,9 +80,10 @@ class EthernetSwitchBase(BaseModel):
     name: Optional[str] = None
     node_id: Optional[UUID] = None
     usage: Optional[str] = None
-    ports_mapping: Optional[List[EthernetSwitchPort]] = None
+    ports_mapping: Optional[List[EthernetSwitchNodePort]] = None
     console: Optional[int] = Field(None, gt=0, le=65535, description="Console TCP port")
     console_type: Optional[TelnetConsoleType] = Field(None, description="Console type")
+    stp: Optional[bool] = Field(None, description="Enable the spanning tree protocol (STP), to block loops")
 
 
 class EthernetSwitchCreate(EthernetSwitchBase):
@@ -96,5 +106,5 @@ class EthernetSwitch(EthernetSwitchBase):
     name: str
     node_id: UUID
     project_id: UUID
-    ports_mapping: List[EthernetSwitchPort]
+    ports_mapping: List[EthernetSwitchNodePort]
     status: NodeStatus

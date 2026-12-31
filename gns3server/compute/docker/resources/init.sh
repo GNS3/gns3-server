@@ -31,35 +31,22 @@ if [ ! -d /tmp/gns3/bin ]; then
 	done
 fi
 
-#  Restore file permission and mount volumes
+# Persistent volumes are bound directly at their real in-container paths by
+# the server (seeded host-side before the container is created), so there is
+# no volume mount pass here anymore. What remains is ownership: the server's
+# runtime pass leaves the volumes owned by the server user (for the file
+# browser), and images that run their services as a non-root USER (e.g.
+# osixia/openldap's slapadd) must not meet that state. Apply each volume's
+# recorded native ownership (.gns3_perms, written at seed time from the
+# image's original content) before handing over to the image entrypoint.
 echo "$GNS3_VOLUMES" | tr ":" "\n" | while read i
 do
-    # ensure, that the mount directory exists
-    mkdir -p "$i"
-
-    # Copy original files if destination is empty (first start)
-    if [ ! -f "/gns3volumes$i/.gns3_perms" ]; then
-        cp -a "$i/." "/gns3volumes$i"
-    fi
-    if [ ! -s "/gns3volumes$i/.gns3_perms" ]; then
-        # Record the image-side ownership of the whole tree; the bind
-        # mount below is not in place yet, so "$i" still shows the
-        # image's own directory. This is the first-start counterpart of
-        # the stop-time record: without it a brand-new node has no
-        # record at all and images running as a non-root USER find
-        # their volumes owned by the server user inside the container.
-        # A file that exists but is empty (e.g. a failed stop-time
-        # record) is refreshed the same way; existing data is never
-        # re-copied over.
-        find "$i" -depth -print0 | xargs -0 stat -c '%a:%u:%g:%n' \
-            > "/gns3volumes$i/.gns3_perms"
-    fi
-
-    mount --bind "/gns3volumes$i" "$i"
+    [ -n "$i" ] && [ -d "$i" ] && [ -s "$i/.gns3_perms" ] || continue
     while IFS=: read PERMS OWNER GROUP FILE
     do
+        case "$PERMS" in "#"*) continue ;; esac
         [ -L "$FILE" ] || chmod "$PERMS" "$FILE"
-        chown -h "${OWNER}:${GROUP}" "$FILE"
+        /gns3/bin/busybox chown -h "${OWNER}:${GROUP}" "$FILE"
     done < "$i/.gns3_perms"
 done
 
@@ -158,4 +145,8 @@ if [ -n "${GNS3_USER:-}" ]; then
             ;;
     esac
 fi
-exec su ${GNS3_USER-root} ${SU_SHELL_ARG} -p -- /gns3/run-cmd.sh "$OLD_PATH" "$@"
+
+# The deployed busybox is a static musl build (see install_busybox): its
+# su works on any container regardless of the container's libc, so a
+# single invocation path serves every image.
+exec /gns3/bin/busybox su ${GNS3_USER-root} ${SU_SHELL_ARG} -p -- /gns3/run-cmd.sh "$OLD_PATH" "$@"

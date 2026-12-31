@@ -250,7 +250,7 @@ async def test_junos_export_gives_up_when_cli_does_not_leave_the_shell(appliance
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("driver", ["cisco_ios_telnet", "cisco_viptela"])
+@pytest.mark.parametrize("driver", ["cisco_ios", "cisco_viptela"])
 async def test_failed_capture_automatically_recreates_transport_without_reboot(recovering_appliance, driver):
     node, guest, transcripts, connected = recovering_appliance
     if driver == "cisco_viptela":

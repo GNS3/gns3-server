@@ -39,6 +39,7 @@ from urllib.parse import parse_qs
 from uuid import UUID
 
 import bcrypt
+import requests
 from fastapi import APIRouter
 from fastapi.responses import Response
 from mcp.server.mcpserver import MCPServer
@@ -47,6 +48,7 @@ from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gns3server.agent.gns3_copilot.gns3_client.api_handlers import (
+    VALID_NODE_FIELDS,
     available_filters_handler,
     create_ellipse_drawing_handler,
     create_link_handler,
@@ -107,14 +109,12 @@ from .appliances import (
 )
 from .computes import (
     get_compute_handler,
-    get_compute_images_handler,
     list_computes_handler,
 )
 from .console_exec import DEFAULT_TIMEOUT_S, DIRECT_LINES, FULL_LINES, MAX_TIMEOUT_S, console_exec
 from .device_config import (
     device_config_send_handler,
     device_show_run_handler,
-    vpcs_config_set_handler,
 )
 from .drawings import (
     delete_drawing_handler,
@@ -127,7 +127,6 @@ from .images import (
     get_image_handler,
     get_images_handler,
     install_images_handler,
-    prune_images_handler,
 )
 from .locators import add_did_you_mean, resolve_locators
 from .projects import (
@@ -167,6 +166,8 @@ from .snapshots import (
     restore_snapshot_handler,
 )
 from .templates import (
+    TEMPLATE_DEFAULT_FIELDS,
+    TEMPLATE_FIELDS_HELP,
     create_template_handler,
     delete_template_handler,
     get_template_handler,
@@ -443,21 +444,33 @@ def _gns3_ctx() -> dict[str, Any]:
 
 
 def _run_handler_sync(handler, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """Run a synchronous Gns3Connector handler in a thread."""
+    """Run a synchronous Gns3Connector handler in a thread.
+
+    Transport failures (connection refused, read timeout, HTTP error
+    status — every requests.RequestException) come back as an in-band
+    ``{"error": ...}`` result instead of escaping as an exception the
+    mcpserver framework would wrap into a bare "Error executing tool
+    ..." with the actionable facts (host, URL, reason) buried in the
+    server log. The tool result is the only channel the AI reads, so
+    the failure facts must be in it (upstream issue #3315).
+    """
     ctx = _gns3_ctx()
 
     def run(h, p):
         return h(p, ctx)
 
-    # Name-shaped project_id/node_id values become UUIDs before the handler
-    # runs; a name that matches nothing fails fast with the known names.
-    resolved_params, resolution_error = resolve_locators(params, run)
-    if resolved_params is None:
-        result = resolution_error
-    else:
-        result = handler(resolved_params, ctx)
-        # backstop for UUID transcription slips: "Did you mean ...?"
-        result = add_did_you_mean(result, resolved_params, run)
+    try:
+        # Name-shaped project_id/node_id values become UUIDs before the handler
+        # runs; a name that matches nothing fails fast with the known names.
+        resolved_params, resolution_error = resolve_locators(params, run)
+        if resolved_params is None:
+            result = resolution_error
+        else:
+            result = handler(resolved_params, ctx)
+            # backstop for UUID transcription slips: "Did you mean ...?"
+            result = add_did_you_mean(result, resolved_params, run)
+    except requests.RequestException as e:
+        result = {"error": f"{type(e).__name__}: {e}"}
     return [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)}]
 
 
@@ -742,6 +755,11 @@ async def project_share_delete(
 
 # ── Node tools ────────────────────────────────────────────────────────
 
+# Field list advertised in the node tools' 'fields' parameter descriptions,
+# derived from the projection whitelist so the descriptions can never drift
+# from what node_list / node_get actually accept.
+_NODE_FIELDS = ", ".join(sorted(VALID_NODE_FIELDS))
+
 
 @mcp.tool()
 async def node_list(
@@ -749,7 +767,7 @@ async def node_list(
     fields: Annotated[
         list[str] | None,
         Field(
-            description='Optional: return only these fields per node. e.g. ["name","status"]. Available: name, status, node_type, console, console_type, console_host, node_id, project_id, compute_id, symbol, x, y, z, locked, ports, properties, command_line, node_directory, label, tags, template_id, width, height, aux, aux_type'
+            description=f'Optional: return only these fields per node. e.g. ["name","status"]. Available: {_NODE_FIELDS}'
         ),
     ] = None,
 ) -> list[dict[str, Any]]:
@@ -763,9 +781,7 @@ async def node_get(
     node_id: Annotated[str, Field(description="Node name or UUID")],
     fields: Annotated[
         list[str] | None,
-        Field(
-            description='Optional: return only these fields. e.g. ["name","status"]. Available: name, status, node_type, console, console_type, console_host, node_id, project_id, compute_id, symbol, x, y, z, locked, ports, properties, command_line, node_directory, label, tags, template_id, width, height, aux, aux_type'
-        ),
+        Field(description=f'Optional: return only these fields. e.g. ["name","status"]. Available: {_NODE_FIELDS}'),
     ] = None,
 ) -> list[dict[str, Any]]:
     """Get detailed information about a specific node. Use fields=[] to return only what you need."""
@@ -850,11 +866,7 @@ async def node_create(
         list[str] | None,
         Field(
             description="Response fields to include (default: [node_id, name, node_type, status, console]). "
-            "Available: compute_id, name, node_type, node_id, console, console_type, "
-            "console_auto_start, aux, aux_type, properties, label, symbol, x, y, z, "
-            "locked, port_name_format, port_segment_size, first_port_name, "
-            "custom_adapters, tags, template_id, project_id, node_directory, "
-            "status, command_line, width, height, ports, console_host"
+            f"Available: {_NODE_FIELDS}",
         ),
     ] = None,
 ) -> list[dict[str, Any]]:
@@ -1206,9 +1218,8 @@ async def template_list(
     fields: Annotated[
         list[str] | None,
         Field(
-            description="Response fields to include (default: [template_id, name, template_type, category, default_name_format]). "
-            "Available: template_id, name, version, category, default_name_format, symbol, "
-            "template_type, compute_id, usage, tags, builtin, created_at, updated_at"
+            description=f"Response fields to include (default: {', '.join(TEMPLATE_DEFAULT_FIELDS)}). "
+            f"Available: {TEMPLATE_FIELDS_HELP}"
         ),
     ] = None,
 ) -> list[dict[str, Any]]:
@@ -1309,31 +1320,6 @@ async def compute_get(
     for a registered remote compute.
     """
     return await asyncio.to_thread(_run_handler_sync, get_compute_handler, {"compute_id": compute_id})
-
-
-@mcp.tool()
-async def compute_images(
-    emulator: Annotated[str, Field(description="Emulator type (e.g. qemu, iou, docker)")],
-    compute_id: Annotated[
-        str,
-        Field(
-            description="Compute ID: 'local' (default) for the built-in local compute, or a compute UUID from compute_list"
-        ),
-    ] = "local",
-) -> list[dict[str, Any]]:
-    """List available images for an emulator on a compute node.
-
-    Accepts 'local' for the built-in local compute or a UUID from compute_list
-    for a registered remote compute.
-    """
-    return await asyncio.to_thread(
-        _run_handler_sync,
-        get_compute_images_handler,
-        {
-            "emulator": emulator,
-            "compute_id": compute_id,
-        },
-    )
 
 
 # ── Node file tools ────────────────────────────────────────────────────
@@ -2299,17 +2285,6 @@ async def image_delete(
 
 
 @mcp.tool()
-async def image_prune() -> list[dict[str, Any]]:
-    """Remove images not referenced by any template.
-
-    NOTE: Only images that are not used by any template will be removed.
-    If all images are still referenced by templates, no images are deleted.
-    Use image_list to see which images exist and check if they are in use.
-    """
-    return await asyncio.to_thread(_run_handler_sync, prune_images_handler, {})
-
-
-@mcp.tool()
 async def image_install() -> list[dict[str, Any]]:
     """Scan uploaded images and auto-create templates by matching image checksums against known appliance definitions.
 
@@ -2363,9 +2338,14 @@ async def device_config_send(
 
     Devices must be started first (use node_start or node_start_all).
     Device type is read from the 'netmiko_device_type' field of each node's
-    template or node. Supported types: cisco_ios_telnet, cisco_xr_telnet,
-    gns3_huawei_telnet_ce, gns3_ruijie_telnet, gns3_vpcs_telnet
-    (see GET /v3/netmiko/device_types). Nodes also need console_type 'telnet'.
+    template or node. Execution dispatches to per-device-type executor
+    modules (e.g. 'cisco_ios_telnet' for IOS/IOL): a device type without a
+    module fails with a per-device error pointing at the plugin directory.
+    See GET /v3/netmiko/device_types for the executable list with
+    descriptions.
+    Nodes also need console_type 'telnet'
+    or 'docker_exec' (a docker_exec console is a real telnet endpoint on the
+    wire).
 
     Error contract: every failure is reported in-band as an entry with
     status "failed" and an "error" message (per-device entries also carry
@@ -2400,7 +2380,9 @@ async def device_show_run(
     """Run read-only diagnostic (show) commands on network devices via console.
 
     Two modes:
-      1. Direct commands: each device has commands=[...] (read-only show/display/ping/traceroute only)
+      1. Direct commands: each device has commands=[...] (read-only show/display/ping only;
+         traceroute/tracepath/tracert, debug, test and 'ping -f' are blocked by the
+         command filter and reported back in 'blocked_commands' / 'blocked_info')
       2. Jinja2 template: provide template + vars per device
 
     Use this to inspect device status, view configurations, or verify changes.
@@ -2410,10 +2392,14 @@ async def device_show_run(
     - Devices must be started first (use node_start or node_start_all).
     - Each node's template or node must have a supported 'netmiko_device_type'
       set (e.g. 'cisco_ios_telnet'; see GET /v3/netmiko/device_types).
-      Nodes without it fail with a per-device error listing the supported types.
-    - Console type must be 'telnet' (the GNS3 'ssh' console type is not a real
-      SSH endpoint; vnc/spice/http/none consoles cannot be automated).
-      Docker/Linux nodes are not supported (use node_console_exec instead).
+      Execution dispatches to per-device-type executor modules: a type
+      without a module fails with a per-device error pointing at the plugin
+      directory.
+    - Console type must be 'telnet' or 'docker_exec' (a docker_exec console
+      is a real telnet endpoint on the wire — vendor NOS Docker nodes work).
+      The GNS3 'ssh' console type is not a real SSH endpoint, and vnc/spice/
+      http/none consoles cannot be automated — for those use node_console_exec
+      or node_file_* tools instead.
 
     Error contract: every failure is reported in-band as an entry with
     status "failed" and an "error" message (per-device entries also carry
@@ -2423,42 +2409,6 @@ async def device_show_run(
     if template is not None:
         params["template"] = template
     return await asyncio.to_thread(_run_handler_sync, device_show_run_handler, params)
-
-
-@mcp.tool()
-async def vpcs_config_set(
-    project_id: Annotated[str, Field(description="Project name or UUID")],
-    device_configs: Annotated[
-        list[dict[str, Any]],
-        Field(
-            description=(
-                "List of VPCS config objects. Each entry MUST be an object like "
-                '{"device_name": "PC1", "commands": ["ip 10.0.0.1/24 10.0.0.254", "save"]}; '
-                "never pass plain device-name strings"
-            )
-        ),
-    ],
-) -> list[dict[str, Any]]:
-    """Configure VPCS devices (set IP addresses, gateway, etc.).
-
-    Only VPCS nodes are accepted: any other node type in device_configs fails
-    with a per-device error instead of typing VPCS syntax into its CLI.
-    Every failure is reported in-band as an entry with status "failed"
-    and an "error" message.
-
-    VPCS-specific configuration commands:
-      - ip <address>/<mask> <gateway>   Set IP and gateway
-      - save                            Save config to startup.vpc
-      - ping <target>                   Test connectivity
-    """
-    return await asyncio.to_thread(
-        _run_handler_sync,
-        vpcs_config_set_handler,
-        {
-            "project_id": project_id,
-            "device_configs": device_configs,
-        },
-    )
 
 
 @mcp.tool()

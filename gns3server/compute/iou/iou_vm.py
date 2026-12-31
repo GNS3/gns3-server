@@ -297,7 +297,7 @@ class IOUVM(KernelDatapathMixin, BaseNode):
             output = await gns3server.utils.asyncio.subprocess_check_output(
                 *self._loader, self._path, "-h", cwd=self.working_dir, stderr=True
             )
-            match = re.search(r"-n <n>\s+Size of nvram in Kb \(default ([0-9]+)KB\)", output)
+            match = re.search(r"-n <n>\s+Size of nvram in Kb \(default ([0-9]+)KB?\)", output)
             if match:
                 self.nvram = int(match.group(1))
             match = re.search(r"-m <n>\s+Megabytes of router memory \(default ([0-9]+)MB\)", output)
@@ -311,7 +311,8 @@ class IOUVM(KernelDatapathMixin, BaseNode):
 
     async def create(self):
 
-        await self.update_default_iou_values()
+        if self.use_default_iou_values:
+            await self.update_default_iou_values()
 
     async def _check_requirements(self):
         """
@@ -508,22 +509,20 @@ class IOUVM(KernelDatapathMixin, BaseNode):
     @iourc_content.setter
     def iourc_content(self, value):
 
+        iourc_path = os.path.join(self.temporary_directory, "iourc")
         if value:
-            # If we don't save the value in the ~/ the licence is lost at project
-            # reload
-            path = os.path.join(os.path.expanduser("~/"), ".iourc")
+            # The IOU license is sent by the controller when the IOU VM node is started.
+            # Save it in the temporary directory to be used by the IOU VM.
             try:
-                with open(path, "wb") as f:
+                with open(iourc_path, "wb") as f:
                     f.write(value.encode("utf-8"))
             except OSError as e:
-                raise IOUError(f"Could not write the iourc file {path}: {e}")
-
-            path = os.path.join(self.temporary_directory, "iourc")
+                raise IOUError(f"Could not write the iourc file {iourc_path}: {e}")
+        elif os.path.isfile(iourc_path):
             try:
-                with open(path, "wb") as f:
-                    f.write(value.encode("utf-8"))
+                os.remove(iourc_path)
             except OSError as e:
-                raise IOUError(f"Could not write the iourc file {path}: {e}")
+                raise IOUError(f"Could not remove the iourc file {iourc_path}: {e}")
 
     @property
     def license_check(self):

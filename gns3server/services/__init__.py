@@ -16,18 +16,22 @@
 
 from .access_tickets import AccessTicketService
 from .authentication import AuthService
+from .image_prune_tokens import ImagePruneTokenStore
 from .ldap import LDAPService, LDAPUserProfile
 
 auth_service = AuthService()
 access_ticket_service = AccessTicketService()
+image_prune_token_store = ImagePruneTokenStore()
 ldap_service = LDAPService()
 
 __all__ = [
     "AccessTicketService",
     "AuthService",
+    "ImagePruneTokenStore",
     "LDAPService",
     "LDAPUserProfile",
     "access_ticket_service",
     "auth_service",
+    "image_prune_token_store",
     "ldap_service",
 ]

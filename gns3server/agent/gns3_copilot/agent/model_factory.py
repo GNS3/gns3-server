@@ -66,6 +66,15 @@ DEFAULT_REQUEST_TIMEOUT_S = 120.0
 # ~20 minutes before surfacing an error.
 DEFAULT_MAX_RETRIES = 4
 
+# Title generation is cosmetic (a session label) and gets a much shorter
+# leash than chat: at the chat defaults a wedged endpoint can sit ~10
+# minutes before surfacing an error, while a failed title simply falls
+# back to one derived from the first user message. 30s x 3 attempts keeps
+# even a wedged endpoint under ~1.5 minutes; a stricter stored
+# request_timeout still wins.
+TITLE_REQUEST_TIMEOUT_S = 30.0
+TITLE_MAX_RETRIES = 2
+
 
 def _request_controls(llm_config: Optional[dict[str, Any]]) -> dict[str, Any]:
     """Build timeout/retry/usage kwargs for the chat model.
@@ -195,7 +204,9 @@ def create_title_model(
 
     This creates a model instance suitable for generating conversation titles.
     It uses the same configuration as the base model; no sampling parameters
-    are sent, so every provider runs at its default temperature.
+    are sent, so every provider runs at its default temperature. Providers
+    that accept request controls get a short title budget (see
+    TITLE_REQUEST_TIMEOUT_S): a failed title falls back to a derived one.
 
     Args:
         llm_config: Configuration dictionary from database
@@ -225,6 +236,13 @@ def create_title_model(
         raise ValueError("LLM configuration requires 'provider' field")
 
     try:
+        controls = _request_controls(llm_config)
+        if controls:
+            # Only providers that accept timeout/retry kwargs get the title
+            # budget; the others keep provider defaults (unchanged behavior).
+            controls["timeout"] = min(controls["timeout"], TITLE_REQUEST_TIMEOUT_S)
+            controls["max_retries"] = TITLE_MAX_RETRIES
+
         # Prepare parameters for init_chat_model
         init_params: dict[str, Any] = {
             "model": config_vars["model_name"],
@@ -233,7 +251,7 @@ def create_title_model(
             "base_url": config_vars["base_url"],
             "configurable_fields": "any",
             "config_prefix": "foo",
-            **_request_controls(llm_config),
+            **controls,
         }
 
         # Disable DeepSeek thinking mode to avoid reasoning_content handling issues

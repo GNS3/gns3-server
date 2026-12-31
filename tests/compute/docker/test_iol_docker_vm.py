@@ -219,8 +219,9 @@ async def test_create_auto_adds_config_and_tmp_run_volumes(compute_project, mana
                 assert len(tmp_mounts) == 1
                 assert tmp_mounts[0]["Source"] == _wiring_dir(vm)
                 assert not any(t.startswith("/gns3volumes/") for t in targets)
-                vol_env = [v for v in sent["Env"] if v.startswith("GNS3_VOLUMES=")][0]
-                assert "/config" in vol_env and "/tmp/run" in vol_env
+                # GNS3_VOLUMES feeds the init.sh ownership-restore loop
+                # (the volumes themselves are bound at their real paths)
+                assert "GNS3_VOLUMES=/config:/tmp/run" in sent["Env"]
 
 
 @pytest.mark.asyncio

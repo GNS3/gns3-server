@@ -19,7 +19,7 @@ import configparser
 import os
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from gns3server.config import Config, ConfigConflictError, ServerConfig
 
@@ -126,28 +126,6 @@ def test_server_settings(settings: dict, exception_expected: bool):
         ServerConfig(**server_settings)
 
 
-@pytest.mark.parametrize(
-    "settings, exception_expected",
-    (
-        ({"vmnet_start_range": 0}, True),
-        ({"vmnet_start_range": 256}, True),
-        ({"vmnet_end_range": 0}, True),
-        ({"vmnet_end_range": 256}, True),
-        ({"vmnet_start_range": 2, "vmnet_end_range": 10}, False),
-        ({"vmnet_start_range": 5, "vmnet_end_range": 3}, True),
-    ),
-)
-def test_vmware_settings(settings: dict, exception_expected: bool):
-
-    vmware_settings = {"VMware": settings}
-
-    if exception_expected:
-        with pytest.raises(ValidationError):
-            ServerConfig(**vmware_settings)
-    else:
-        ServerConfig(**vmware_settings)
-
-
 def test_update_config_writes_ini_types(tmpdir):
 
     path = str(tmpdir / "server.conf")
@@ -189,6 +167,24 @@ def test_update_config_writes_ini_types(tmpdir):
         "Server.port",
         "Server.report_errors",
     ]
+
+
+def test_update_config_keeps_command_line_and_generated_server_settings(tmpdir):
+
+    path = write_config(tmpdir, {"Server": {"name": "a"}})
+    config = Config(files=[path])
+    config.override_server_settings(host="127.0.0.1", port=3180, compute_password=SecretStr("generated"))
+
+    config.update_config({"Server": {"name": "b"}})
+
+    assert config.settings.Server.name == "b"
+    assert config.settings.Server.host == "127.0.0.1"
+    assert config.settings.Server.port == 3180
+    assert config.settings.Server.compute_password.get_secret_value() == "generated"
+
+    config.update_config({"Server": {"compute_password": "chosen"}})
+
+    assert config.settings.Server.compute_password.get_secret_value() == "chosen"
 
 
 def test_update_config_null_removes_option(tmpdir):
