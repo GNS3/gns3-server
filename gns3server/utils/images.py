@@ -172,8 +172,9 @@ def md5sum(path, stopped_event=None):
     if path is None or len(path) == 0 or not os.path.exists(path):
         return None
 
+    path_md5sum = path + '.md5sum'
     try:
-        with open(path + '.md5sum') as f:
+        with open(path_md5sum) as f:
             md5 = f.read().strip()
             if len(md5) == 32:
                 return md5
@@ -181,26 +182,31 @@ def md5sum(path, stopped_event=None):
     except (OSError, UnicodeDecodeError):
         pass
 
+    digest = None
     try:
-        m = hashlib.md5()
-        log.debug("Calculating MD5 sum of `{}`".format(path))
-        with open(path, 'rb') as f:
-            while True:
-                if stopped_event is not None and stopped_event.is_set():
-                    log.error("MD5 sum calculation of `{}` has stopped due to cancellation".format(path))
-                    return
-                buf = f.read(DEFAULT_BUFFER_SIZE)
-                if not buf:
-                    break
-                m.update(buf)
-        digest = m.hexdigest()
-    except OSError as e:
-        log.error("Can't create digest of %s: %s", path, str(e))
-        return None
+        with open(path_md5sum + '.new', 'w+') as d:
+            try:
+                m = hashlib.md5()
+                log.debug("Calculating MD5 sum of `{}`".format(path))
+                with open(path, 'rb') as f:
+                    while True:
+                        if stopped_event is not None and stopped_event.is_set():
+                            log.error("MD5 sum calculation of `{}` has stopped due to cancellation".format(path))
+                            os.remove(path_md5sum + '.new')
+                            return None
+                        buf = f.read(DEFAULT_BUFFER_SIZE)
+                        if not buf:
+                            break
+                        m.update(buf)
+                digest = m.hexdigest()
+            except OSError as e:
+                log.error("Can't create digest of %s: %s", path, str(e))
+                os.remove(path_md5sum + '.new')
+                return None
+            d.write(digest)
 
-    try:
-        with open('{}.md5sum'.format(path), 'w+') as f:
-            f.write(digest)
+        os.replace(path_md5sum + '.new', path_md5sum)
+
     except OSError as e:
         log.error("Can't write digest of %s: %s", path, str(e))
 
