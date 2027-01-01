@@ -32,6 +32,7 @@ from gns3server.services.configurations.sets.selections import remap_nodes
 from gns3server.services.configurations.shared.errors import ConfigurationError
 
 from ..utils.asyncio import aiozipstream, wait_run_in_executor
+from ..utils.images import ELF_HEADER_PREFIX_SIZE, elf_image_type
 from .controller_error import ControllerError
 from .quota_usage import QUOTA_COUNTED_TYPES, reserve_import
 from .topology import load_topology
@@ -399,10 +400,7 @@ async def _import_images(controller, images_path):
                 await wait_run_in_executor(shutil.move, path, dst)
                 try:
                     with open(dst, "rb") as f:
-                        # read the first 7 bytes of the file.
-                        elf_header_start = f.read(7)
-                        # IOU images must start with the ELF magic number, be 32-bit or 64-bit, little endian and have an ELF version of 1
-                        if elf_header_start == b"\x7fELF\x01\x01\x01" or elf_header_start == b"\x7fELF\x02\x01\x01":
+                        if elf_image_type(f.read(ELF_HEADER_PREFIX_SIZE)) == "iou":
                             os.chmod(dst, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
                 except OSError as e:
                     continue
