@@ -2802,14 +2802,17 @@ class QemuVM(KernelDatapathMixin, BaseNode):
         ]
         return options
 
-    async def _network_options(self, pcie_enabled=None):
+    async def _network_options(self, additional_options=()):
 
         network_options = []
         network_options.extend(
             ["-net", "none"]
         )  # we do not want any user networking back-end if no adapter is connected.
-        if pcie_enabled is None:
-            pcie_enabled = self._uses_pcie_network_layout()
+        pcie_enabled = self._uses_pcie_network_layout(additional_options)
+        malta = (
+            self.platform in ("mips", "mipsel", "mips64", "mips64el")
+            and self._machine_type(additional_options) == "malta"
+        )
 
         # PCIe network layout support:
         # x86 guests (i386 and x86_64) default to q35; ARM64 guests default to virt.
@@ -2885,13 +2888,20 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             else:
                 bridge_id = math.floor(pci_device_id / 32)
                 if pci_bridges_created < bridge_id:
-                    network_options.extend(["-device", f"i82801b11-bridge,id=dmi_pci_bridge{bridge_id}"])
-                    network_options.extend(
-                        [
-                            "-device",
-                            f"pci-bridge,id=pci-bridge{bridge_id},bus=dmi_pci_bridge{bridge_id},chassis_nr=0x1,addr=0x{bridge_id},shpc=off",
-                        ]
-                    )
+                    if malta:
+                        # Malta has a conventional PCI root bus and no Intel DMI bridge.
+                        # Let QEMU choose a free slot alongside the onboard devices.
+                        network_options.extend(
+                            ["-device", f"pci-bridge,id=pci-bridge{bridge_id},chassis_nr={bridge_id},shpc=off"]
+                        )
+                    else:
+                        network_options.extend(["-device", f"i82801b11-bridge,id=dmi_pci_bridge{bridge_id}"])
+                        network_options.extend(
+                            [
+                                "-device",
+                                f"pci-bridge,id=pci-bridge{bridge_id},bus=dmi_pci_bridge{bridge_id},chassis_nr=0x1,addr=0x{bridge_id},shpc=off",
+                            ]
+                        )
                     pci_bridges_created += 1
                 addr = pci_device_id % 32
                 device_string = f"{device_string},bus=pci-bridge{bridge_id},addr=0x{addr:02x}"
@@ -3137,7 +3147,7 @@ class QemuVM(KernelDatapathMixin, BaseNode):
             )
         command.extend(["-boot", f"order={self._boot_priority}"])
         # Reserve root-port addresses before other devices receive automatic PCI addresses.
-        command.extend(await self._network_options(self._uses_pcie_network_layout(additional_opt_list)))
+        command.extend(await self._network_options(additional_opt_list))
         command.extend(self._cdrom_option())
         command.extend(await self._disk_options())
         # After the node's own disks: virtio disks get their PCI slots in command-line order, and the
