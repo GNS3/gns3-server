@@ -53,6 +53,9 @@ log = logging.getLogger(__name__)
 # Include the first ISO 9660 volume descriptor in image type detection.
 IMAGE_HEADER_SIZE = 16 * 2048 + 7
 
+# Through e_machine (offset 18, two bytes) in both ELF32 and ELF64.
+ELF_HEADER_PREFIX_SIZE = 20
+
 # A Docker image reference: name, optional registry, tag and digest. Callers
 # must also reject ".." (not expressible here, the pydantic regex engine has no
 # lookaround) so a name cannot escape the daemon API path it is interpolated
@@ -123,6 +126,18 @@ def _canonical_docker_repository(repository: str) -> str:
     return f"docker.io/{repository}"
 
 
+def elf_image_type(header: bytes) -> str | None:
+    if header[:7] == b"\x7fELF\x01\x02\x01":
+        return "ios"
+    if header[:7] in (b"\x7fELF\x01\x01\x01", b"\x7fELF\x02\x01\x01"):
+        # A little-endian MIPS kernel shares its ELF identification bytes with IOU.
+        # ET_EXEC (2) and EM_MIPS (8) distinguish it from an x86 IOU executable.
+        if header[16:20] == b"\x02\x00\x08\x00":
+            return "qemu"
+        return "iou"
+    return None
+
+
 async def list_images(image_type):
     """
     Scan directories for available image for a given type.
@@ -170,23 +185,16 @@ async def list_images(image_type):
 
                 try:
                     with open(os.path.join(root, filename), "rb") as f:
-                        # read the first 7 bytes of the file.
-                        elf_header_start = f.read(7)
-                    if image_type == "dynamips" and elf_header_start != b"\x7fELF\x01\x02\x01":
-                        # IOS images must start with the ELF magic number, be 32-bit, big endian and have an ELF version of 1
+                        header = f.read(ELF_HEADER_PREFIX_SIZE)
+                    elf_type = elf_image_type(header)
+                    if image_type == "dynamips" and elf_type != "ios":
                         log.warning(f"IOS image {filename} does not start with a valid ELF magic number, skipping...")
                         continue
-                    elif (
-                        image_type == "iou"
-                        and elf_header_start != b"\x7fELF\x02\x01\x01"
-                        and elf_header_start != b"\x7fELF\x01\x01\x01"
-                    ):
-                        # IOU images must start with the ELF magic number, be 32-bit or 64-bit, little endian and have an ELF version of 1
+                    elif image_type == "iou" and elf_type != "iou":
                         log.warning(f"IOU image {filename} does not start with a valid ELF magic number, skipping...")
                         continue
-                    elif image_type == "qemu" and elf_header_start[:4] == b"\x7fELF":
-                        # QEMU images should not start with an ELF magic number
-                        log.warning(f"QEMU image {filename} starts with an ELF magic number, skipping...")
+                    elif image_type == "qemu" and header.startswith(b"\x7fELF") and elf_type != "qemu":
+                        log.warning(f"QEMU image {filename} starts with an unexpected ELF header, skipping...")
                         continue
 
                     images.append(
@@ -422,14 +430,10 @@ class ImageChangedError(InvalidImageError):
 
 def check_valid_image_header(path: str, data: bytes, allow_raw_image: bool = False) -> str:
 
-    if data[:7] == b"\x7fELF\x01\x02\x01":
-        # for IOS images: file must start with the ELF magic number, be 32-bit, big endian and have an ELF version of 1
-        return "ios"
-    elif data[:7] == b"\x7fELF\x01\x01\x01" or data[:7] == b"\x7fELF\x02\x01\x01":
-        # for IOU images: file must start with the ELF magic number, be 32-bit or 64-bit, little endian and
-        # have an ELF version of 1 (normal IOS images are big endian!)
-        return "iou"
-    elif data[:4] == b"QFI\xfb" or data[:4] == b"KDMV":
+    elf_type = elf_image_type(data)
+    if elf_type:
+        return elf_type
+    if data[:4] == b"QFI\xfb" or data[:4] == b"KDMV":
         # for Qemy images: file must be QCOW2 or VMDK
         return "qemu"
     elif data[16 * 2048 + 1 : 16 * 2048 + 6] == b"CD001":
@@ -438,6 +442,14 @@ def check_valid_image_header(path: str, data: bytes, allow_raw_image: bool = Fal
         if allow_raw_image is True:
             return "qemu"
         raise InvalidImageError(f"{path}: could not detect image type, please make sure it is a valid image")
+
+
+def _image_header_size(prefix: bytearray) -> int:
+    if prefix.startswith(b"\x7fELF"):
+        return ELF_HEADER_PREFIX_SIZE
+    if prefix.startswith((b"QFI\xfb", b"KDMV")):
+        return 7
+    return IMAGE_HEADER_SIZE
 
 
 async def write_image(
@@ -460,9 +472,7 @@ async def write_image(
     prefix = bytearray()
     async for chunk in iterator:
         prefix.extend(chunk)
-        # Known disk formats keep their original early detection behavior.
-        header_size = 7 if prefix.startswith((b"\x7fELF", b"QFI\xfb", b"KDMV")) else IMAGE_HEADER_SIZE
-        if len(prefix) >= header_size:
+        if len(prefix) >= _image_header_size(prefix):
             break
     if len(prefix) < 7:
         raise InvalidImageError("The image content is empty or too small to be valid")

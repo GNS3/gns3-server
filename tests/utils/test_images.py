@@ -220,6 +220,53 @@ async def test_list_images(tmpdir, config):
     ]
 
 
+@pytest.mark.parametrize(
+    ("elf_class", "encoding", "machine", "expected"),
+    [
+        (1, 1, 8, "qemu"),  # MIPS little-endian vmlinux
+        (2, 1, 8, "qemu"),
+        (1, 2, 8, "ios"),  # Big-endian MIPS IOS
+        (1, 1, 3, "iou"),  # i386
+        (2, 1, 62, "iou"),  # x86-64
+    ],
+)
+def test_elf_image_architecture(elf_class, encoding, machine, expected):
+    from gns3server.utils.images import check_valid_image_header
+
+    ident = b"\x7fELF" + bytes([elf_class, encoding, 1]) + bytes(9)
+    order = "little" if encoding == 1 else "big"
+    header = ident + (2).to_bytes(2, order) + machine.to_bytes(2, order) + bytes(44)
+    assert check_valid_image_header("image", header) == expected
+
+
+@pytest.mark.asyncio
+async def test_mipsel_kernel_upload_and_discovery(tmp_path, config):
+    from unittest.mock import AsyncMock
+
+    from gns3server.utils.images import discover_images, write_image
+
+    root = tmp_path / "images"
+    config.settings.Server.images_path = str(root)
+    config.settings.Server.additional_images_paths = []
+    content = b"\x7fELF\x01\x01\x01" + bytes(9) + b"\x02\x00\x08\x00" + bytes(32)
+
+    async def stream():
+        # The first seven bytes alone also match an IOU executable.
+        yield content[:7]
+        yield content[7:19]
+        yield content[19:]
+
+    repo = AsyncMock()
+    repo.get_image_by_checksum.return_value = None
+    repo.save_verified_image.side_effect = lambda image: image
+    result = await write_image("vmlinux", str(root / "vmlinux"), stream(), repo)
+    kernel = root / "QEMU" / "vmlinux"
+    assert result["image_type"] == "qemu"
+    assert kernel.read_bytes() == content
+    assert [image["path"] for image in await discover_images("qemu")] == [str(kernel)]
+    assert [image["filename"] for image in await list_images("qemu")] == ["vmlinux"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("subdirectory", [None, "installers/linux"])
 async def test_iso_upload_and_discovery(tmp_path, config, subdirectory):
