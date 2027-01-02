@@ -1240,6 +1240,47 @@ async def test_build_command_custom_machine_uses_legacy_network_layout(vm):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("guest_platform", "options", "count"),
+    [
+        ("mipsel", "-M malta", 0),
+        ("mipsel", "-M malta", 1),
+        ("mipsel", "-M malta -machine accel=tcg", 5),
+        ("mips", "-machine type=malta,accel=tcg", 1),
+        ("mips64el", "-machine malta", 33),
+        ("mips64", "-machine malta", 1),
+    ],
+)
+async def test_build_command_malta_pci_bridges(vm, guest_platform, options, count):
+
+    vm._platform = guest_platform
+    vm._options = options
+    vm.adapters = count
+    with asyncio_patch("asyncio.create_subprocess_exec", return_value=MagicMock()):
+        cmd = await vm._build_command()
+
+    assert not any("dmi_pci_bridge" in arg or arg.startswith("i82801b11-bridge,") for arg in cmd)
+    assert [arg for arg in cmd if arg.startswith("pci-bridge,")] == [
+        f"pci-bridge,id=pci-bridge{i},chassis_nr={i},shpc=off" for i in range(1, (count + 31) // 32 + 1)
+    ]
+    nics = [arg for arg in cmd if arg.startswith("e1000,")]
+    assert len(nics) == count
+    for i, nic in enumerate(nics):
+        assert f",bus=pci-bridge{i // 32 + 1},addr=0x{i % 32:02x},netdev=gns3-{i}" in nic
+
+
+@pytest.mark.asyncio
+async def test_build_command_other_mips_machine_keeps_legacy_layout(vm):
+
+    vm._platform = "mipsel"
+    vm._options = "-M mipssim"
+    vm.adapters = 1
+    with asyncio_patch("asyncio.create_subprocess_exec", return_value=MagicMock()):
+        cmd = await vm._build_command()
+    assert "i82801b11-bridge,id=dmi_pci_bridge1" in cmd
+
+
+@pytest.mark.asyncio
 async def test_build_command_custom_adapter_without_type(vm):
     """
     A custom adapter that only renames a port is saved with "adapter_type": null:
