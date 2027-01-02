@@ -848,8 +848,9 @@ async def _forward_node_console_websocket(websocket: WebSocket, node: Node, comp
     except ValueError:
         pass
 
+    compute_ws_scheme = "wss" if compute.protocol == "https" else "ws"
     ws_console_compute_url = (
-        f"{websocket.url.scheme}://{compute_host}:{compute.port}/v3/compute/projects/"
+        f"{compute_ws_scheme}://{compute_host}:{compute.port}/v3/compute/projects/"
         f"{node.project.id}/{node.node_type}/nodes/{node.id}/{compute_path}"
     )
 
@@ -989,8 +990,9 @@ async def vnc_console(
     except ValueError:
         pass
 
+    compute_ws_scheme = "wss" if compute.protocol == "https" else "ws"
     vnc_console_compute_url = (
-        f"{websocket.url.scheme}://{compute_host}:{compute.port}/v3/compute/projects/"
+        f"{compute_ws_scheme}://{compute_host}:{compute.port}/v3/compute/projects/"
         f"{node.project.id}/{node.node_type}/nodes/{node.id}/console/vnc"
     )
 

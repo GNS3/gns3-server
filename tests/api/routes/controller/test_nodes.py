@@ -1132,6 +1132,53 @@ class TestNodeConsoleWebSocketRoutes:
             classmethod(lambda cls: SimpleNamespace(ws_connect=ws_connect)),
         )
 
+    @pytest.mark.parametrize(
+        "handler, compute_path",
+        [
+            (ws_console, "console/ws"),
+            (ws_aux_console, "aux/ws"),
+            (vnc_console, "console/vnc"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "client_scheme, compute_protocol, expected_scheme",
+        [
+            ("wss", "http", "ws"),
+            ("ws", "https", "wss"),
+            ("wss", "https", "wss"),
+            ("ws", "http", "ws"),
+        ],
+    )
+    async def test_console_ws_scheme_follows_compute_protocol(
+        self,
+        compute_credentials,
+        node: Node,
+        monkeypatch,
+        handler,
+        compute_path: str,
+        client_scheme: str,
+        compute_protocol: str,
+        expected_scheme: str,
+    ) -> None:
+        """
+        The controller -> compute WebSocket URL must use the compute protocol's
+        scheme, not the scheme of the client-facing request: behind a
+        TLS-terminating reverse proxy the client connects over wss while the
+        compute may still be HTTP.
+        """
+        node.compute.protocol = compute_protocol
+        captured: dict = {}
+        self._capturing_ws_connect(monkeypatch, [], captured)
+        websocket = FakeClientWebSocket()
+        websocket.url = SimpleNamespace(scheme=client_scheme)
+
+        await handler(websocket, current_user=MagicMock(), node=node)
+
+        assert captured["url"] == (
+            f"{expected_scheme}://127.0.0.1:3080/v3/compute/projects/"
+            f"{node.project.id}/{node.node_type}/nodes/{node.id}/{compute_path}"
+        )
+
     async def test_console_ws_authenticates_with_compute_credentials(
         self, compute_credentials, project: Project, controller, monkeypatch
     ) -> None:
